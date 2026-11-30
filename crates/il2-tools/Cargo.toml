@@ -13,4 +13,7 @@ il2-sfs = { path = "../il2-sfs" }
 il2-vfs = { path = "../il2-vfs" }
 il2-formats = { path = "../il2-formats" }
 il2-data = { path = "../il2-data" }
+il2-render = { path = "../il2-render" }
+glam = "0.30"
+image = { version = "0.25", default-features = false, features = ["png"] }
 clap = { version = "4", features = ["derive", "env"] }

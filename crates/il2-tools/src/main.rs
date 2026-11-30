@@ -1,3 +1,4 @@
+mod gltf;
 mod names;
 
 use clap::{Parser, Subcommand};
@@ -32,6 +33,18 @@ enum Cmd {
         #[arg(long, default_value = "names.txt")]
         names: PathBuf,
     },
+    /// Export aircraft models as glTF (`<class>.glb` + `index.json`) into `out`. The files are
+    /// derived from your install: keep them on your computer, don't share them.
+    ExportAircraft {
+        #[arg(long)]
+        out: PathBuf,
+        /// Only these classes (e.g. air.BF_109F4); repeatable.
+        #[arg(long = "class")]
+        classes: Vec<String>,
+        /// Also aircraft without a cockpit (AI-only).
+        #[arg(long)]
+        include_ai: bool,
+    },
     /// Recover archive path names and write them, one per line, to `out`.
     Names {
         /// Extra candidate names, one per line.
@@ -53,6 +66,25 @@ fn archives(root: &Path) -> std::io::Result<Vec<PathBuf>> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Cmd::ExportAircraft { out, classes, include_ai } = &cli.cmd {
+        let vfs = match il2_vfs::Vfs::open_install(&cli.root) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("{}: {e}", cli.root.display());
+                return ExitCode::FAILURE;
+            }
+        };
+        return match gltf::export(&vfs, out, classes, *include_ai) {
+            Ok((n, failed)) => {
+                println!("done: {n} aircraft exported, {failed} skipped");
+                if n > 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+            }
+            Err(e) => {
+                eprintln!("export failed: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let paths = match archives(&cli.root) {
         Ok(p) => p,
         Err(e) => {
@@ -178,6 +210,7 @@ fn main() -> ExitCode {
                 failures += f;
             }
         }
+        Cmd::ExportAircraft { .. } => unreachable!("handled above"),
         Cmd::Names { seeds, out } => {
             let vfs = match il2_vfs::Vfs::open_install(&cli.root) {
                 Ok(v) => v,

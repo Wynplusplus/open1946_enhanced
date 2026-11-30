@@ -1,0 +1,52 @@
+name: Tools release
+# Builds the `il2` asset tool (incl. `il2 export-aircraft`) for Linux and Windows on a
+# `tools-v*` tag and publishes it with SHA-256 sums. Game files are never part of this.
+on:
+  push:
+    tags: ['tools-v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            exe: il2
+            asset: il2-linux-x86_64
+          - os: windows-2022
+            exe: il2.exe
+            asset: il2-windows-x86_64.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: cargo build --release -p il2-tools
+      - name: Unit tests
+        run: cargo test --release -p il2-tools
+      - name: Collect
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "target/release/${{ matrix.exe }}" "dist/${{ matrix.asset }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: (cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${GITHUB_REF_NAME}" dist/* --repo "${GITHUB_REPOSITORY}" --title "OpenIL2 tools ${GITHUB_REF_NAME#tools-v}" --notes "il2 asset tool, including \`il2 export-aircraft\` (aircraft models from your own IL-2 1946 install as glTF). The exported files come from your game install; keep them on your computer."
