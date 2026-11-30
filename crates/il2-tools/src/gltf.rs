@@ -88,7 +88,13 @@ struct MatKey {
     cutoff: f32,
     blend: BlendMode,
     unlit: bool,
+    /// Decals drawn with a depth offset in the game (`tfDepthOffset`): glTF has no polygon
+    /// offset, so these surfaces are lifted off the skin along their normals instead.
+    decal: bool,
 }
+
+/// How far decal surfaces are lifted (m): enough to win the depth test at combat distances.
+const DECAL_LIFT: f32 = 0.004;
 
 /// Builds a `.glb` from loaded mesh data and its node tree. `names`/`parents` come from the
 /// hierarchy (`Rig`); `mesh.node_init` holds each node's rest transform in model space.
@@ -109,7 +115,7 @@ pub fn build_glb(
                 continue;
             }
         }
-        let key = MatKey { texture: b.texture, cutoff: b.alpha_cutoff, blend: b.blend, unlit: b.unlit };
+        let key = MatKey { texture: b.texture, cutoff: b.alpha_cutoff, blend: b.blend, unlit: b.unlit, decal: b.depth_offset };
         let m = match mats.iter().position(|k| *k == key) {
             Some(i) => i,
             None => {
@@ -137,12 +143,13 @@ pub fn build_glb(
         let mut index_bytes = Vec::with_capacity(tris.len() * 4);
         for &g in tris {
             let next = remap.len() as u32;
+            let lift = if mats[*m].decal { DECAL_LIFT } else { 0.0 };
             let local = *remap.entry(g).or_insert_with(|| {
                 let v = &mesh.vertices[g as usize];
-                let p = Vec3::from(v.pos);
+                let p = Vec3::from(v.pos) + Vec3::from(v.normal).normalize_or_zero() * lift;
                 lo = lo.min(p);
                 hi = hi.max(p);
-                pos.extend(v.pos.iter().flat_map(|f| f.to_le_bytes()));
+                pos.extend(p.to_array().iter().flat_map(|f| f.to_le_bytes()));
                 let n = Vec3::from(v.normal).normalize_or_zero();
                 nrm.extend(n.to_array().iter().flat_map(|f| f.to_le_bytes()));
                 uv.extend(v.uv.iter().flat_map(|f| f.to_le_bytes()));
@@ -345,6 +352,8 @@ pub fn export(vfs: &Vfs, out: &Path, only: &[String], include_ai: bool) -> Resul
             let mut loader = Loader::new(vfs);
             loader.season = season.clone();
             loader.fallback_seasons = ["summer", "winter", "desert"].iter().map(|s| s.to_string()).collect();
+            // Spinning-propeller discs start hidden; viewers swap them in at speed.
+            loader.also_hidden = vec!["proprot".into()];
             let mesh = loader.load_hier(&him, false)?;
             for w in &loader.warnings {
                 eprintln!("warning {class}: {w}");

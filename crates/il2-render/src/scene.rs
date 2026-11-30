@@ -92,6 +92,9 @@ pub struct Loader<'a> {
     /// Face groups whose material name ends with this (lower-case) are left out: cockpits draw
     /// their `_night` materials only with the panel lights on.
     pub skip_suffix: Option<String>,
+    /// Hidden nodes whose (lower-case) name starts with one of these are loaded anyway, e.g.
+    /// `proprot` for the spinning-propeller discs a viewer swaps in at speed.
+    pub also_hidden: Vec<String>,
 }
 
 impl<'a> Loader<'a> {
@@ -106,6 +109,7 @@ impl<'a> Loader<'a> {
             warnings: Vec::new(),
             replace: HashMap::new(),
             skip_suffix: None,
+            also_hidden: Vec::new(),
         }
     }
 
@@ -443,7 +447,14 @@ impl<'a> Loader<'a> {
         let visible: Vec<bool> = hier
             .nodes
             .iter()
-            .map(|n| show_hidden || !n.hidden)
+            .map(|n| {
+                show_hidden
+                    || !n.hidden
+                    || self
+                        .also_hidden
+                        .iter()
+                        .any(|p| n.name.to_ascii_lowercase().starts_with(p.as_str()))
+            })
             .collect();
         let base = out.node_init.len();
         // Earlier nodes without explicit transforms are identity.
