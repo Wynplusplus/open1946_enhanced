@@ -78,6 +78,10 @@ pub struct Loader<'a> {
     pub vfs: &'a Vfs,
     /// Camouflage sub-directory tried first for textures (e.g. `summer`).
     pub season: Option<String>,
+    /// Further camouflage sub-directories tried when `season` has none of a texture. Multi-skin
+    /// models (`…(Multi1)`) ship a 1×1 placeholder `skin1o.tga` next to the mesh and the real
+    /// skins only in such sub-directories, which the game swaps in at runtime.
+    pub fallback_seasons: Vec<String>,
     textures: HashMap<String, usize>,
     images: Vec<Image>,
     materials: HashMap<String, Option<MatInfo>>,
@@ -95,6 +99,7 @@ impl<'a> Loader<'a> {
         Self {
             vfs,
             season: None,
+            fallback_seasons: Vec::new(),
             textures: HashMap::new(),
             images: vec![Image::solid([255, 0, 255, 255])],
             materials: HashMap::new(),
@@ -121,15 +126,39 @@ impl<'a> Loader<'a> {
             return i;
         }
         // Season-specific skins replace the base texture of the same name, like the game does.
-        let seasonal = self
+        // The first real (larger than 2×2) image wins: the preferred season, then the fallbacks,
+        // then the base file; a placeholder is used only when nothing better exists.
+        let dir = dir_of(path).to_owned();
+        let file = path[dir.len()..].to_owned();
+        let mut candidates: Vec<String> = self
             .season
-            .as_ref()
-            .map(|s| format!("{}{s}/{}", dir_of(path), &path[dir_of(path).len()..]));
-        let data = seasonal
-            .and_then(|p| self.vfs.read(&p).ok())
-            .map(Ok)
-            .unwrap_or_else(|| self.vfs.read(path).map_err(|e| e.to_string()));
-        let img = data.and_then(|d| decode_image(&d, path));
+            .iter()
+            .chain(self.fallback_seasons.iter())
+            .map(|s| format!("{dir}{s}/{file}"))
+            .collect();
+        candidates.push(path.to_owned());
+        let mut img: Result<Image, String> = Err(String::from("not found"));
+        let mut placeholder: Option<Image> = None;
+        for p in &candidates {
+            let Ok(d) = self.vfs.read(p) else { continue };
+            match decode_image(&d, path) {
+                Ok(i) if i.width > 2 || i.height > 2 => {
+                    img = Ok(i);
+                    break;
+                }
+                Ok(i) => {
+                    placeholder.get_or_insert(i);
+                }
+                Err(e) => img = Err(e),
+            }
+        }
+        if img.is_err() {
+            if let Some(p) = placeholder {
+                img = Ok(p);
+            } else if let Err(e) = self.vfs.read(path).map_err(|e| e.to_string()) {
+                img = Err(e);
+            }
+        }
         let idx = match img {
             Ok(img) => {
                 self.images.push(img);

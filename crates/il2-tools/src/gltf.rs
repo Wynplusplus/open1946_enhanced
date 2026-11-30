@@ -339,9 +339,16 @@ pub fn export(vfs: &Vfs, out: &Path, only: &[String], include_ai: bool) -> Resul
         let result = (|| -> Result<Entry, String> {
             let assets = classes.aircraft(class).ok_or("no class")?;
             let him = assets.meshes.first().ok_or("no mesh")?.clone();
+            if std::env::var("IL2_EXPORT_DEBUG").is_ok() {
+                eprintln!("meshes {class}: {:?}", assets.meshes);
+            }
             let mut loader = Loader::new(vfs);
             loader.season = season.clone();
+            loader.fallback_seasons = ["summer", "winter", "desert"].iter().map(|s| s.to_string()).collect();
             let mesh = loader.load_hier(&him, false)?;
+            for w in &loader.warnings {
+                eprintln!("warning {class}: {w}");
+            }
             let images = loader.take_images();
             let rig = loader.hier_rig(&him)?;
             let hooks = loader.hier_hooks(&him).unwrap_or_default();
