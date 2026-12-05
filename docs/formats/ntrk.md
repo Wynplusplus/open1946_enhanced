@@ -309,3 +309,10 @@ creation order (`u16` each, 0 = invalid), up to 64 per message.
 Not yet replayed: the ground units' correction messages and the
 recording pilot's key events. `F8` (or `--view-plane n`) points the outside cameras at
 another aircraft.
+
+## Batches (`*.TRK`)
+
+The shipped `records/*.TRK` files are not recordings but playlists: a `[batch]` line followed
+by one track file name per line (`!ALL.TRK` lists 46). Names are matched case-insensitively
+(`SPB1.ntrk` is `spb1.ntrk` on disk). `openil2 --play X.TRK` plays each track in turn, each in
+its own run with the same viewing options and `--exit-at-end`.

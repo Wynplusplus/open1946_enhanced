@@ -109,6 +109,9 @@ struct Args {
     /// Play back a track recorded with `--record`, or an original `.ntrk` track.
     #[arg(long)]
     play: Option<std::path::PathBuf>,
+    /// Leave when the track being played ends (instead of holding its last seconds).
+    #[arg(long)]
+    exit_at_end: bool,
     /// Time runs this many times faster (track playback, automated runs).
     #[arg(long, default_value_t = 1.0)]
     time_scale: f64,
@@ -536,6 +539,7 @@ fn record_options() -> Vec<String> {
         "--capture-at",
         "--capture-prefix",
         "--view-plane",
+        "--exit-at-end",
         "--host",
         "--join",
         "--name",
@@ -746,6 +750,7 @@ struct Game {
     in_cockpit: bool,
     /// The aircraft the outside cameras look at: 0 own, n = AI aircraft n − 1 (F8 cycles).
     view_target: usize,
+    exit_at_end: bool,
     head: (f64, f64),
     view: view::WorldView,
     env: il2_render::Environment,
@@ -1037,6 +1042,9 @@ impl Game {
                 }
             }
             if pb.idx >= n && pb.t > pb.track.frames[n - 1].t + 3.0 {
+                if self.exit_at_end {
+                    self.quit_after = Some(self.clock);
+                }
                 self.hud.message("End of track");
                 pb.t = pb.track.frames[n - 1].t - 2.9;
             }
@@ -2328,6 +2336,13 @@ fn main() {
         survey(&vfs, &fms);
         return;
     }
+    // A batch of tracks (`records/*.TRK`, `[batch]` + one track per line): each plays in turn.
+    if let Some(p) = args.play.clone() {
+        if let Some(list) = track_batch(&p) {
+            play_batch(&p, &list);
+            return;
+        }
+    }
     // A track: set the flight up from the options it was recorded with.
     let mut playback_track = None;
     if let Some(p) = args.play.clone() {
@@ -2353,6 +2368,7 @@ fn main() {
         args.capture_at = old.capture_at;
         args.capture_prefix = old.capture_prefix;
         args.view_plane = old.view_plane;
+        args.exit_at_end = old.exit_at_end;
         if old.orbit.is_some() {
             args.orbit = old.orbit;
         }
@@ -3110,6 +3126,7 @@ fn main() {
         cockpit: None,
         in_cockpit: args.view_plane == 0,
         view_target: args.view_plane,
+        exit_at_end: args.exit_at_end,
         head: (0.0, 0.0),
         view,
         env,
@@ -3195,6 +3212,56 @@ fn main() {
         let report = objectives::report(&game.objectives, &met, game.sim.structure.destroyed);
         if let Err(e) = std::fs::write(path, report) {
             eprintln!("result {}: {e}", path.display());
+        }
+    }
+}
+
+/// The tracks a `[batch]` file lists, or `None` when `path` is not one.
+fn track_batch(path: &std::path::Path) -> Option<Vec<String>> {
+    let text = std::fs::read(path).ok()?;
+    let text = String::from_utf8_lossy(&text);
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    if !lines.next()?.eq_ignore_ascii_case("[batch]") {
+        return None;
+    }
+    Some(lines.map(str::to_owned).collect())
+}
+
+/// Plays a batch's tracks one after another, each in its own run of this program with the same
+/// options; names resolve next to the batch file, ignoring case.
+fn play_batch(batch: &std::path::Path, list: &[String]) {
+    let dir = batch.parent().unwrap_or(std::path::Path::new("."));
+    let files: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+        .map(|d| d.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    let exe = std::env::current_exe().unwrap_or_else(|_| "openil2".into());
+    // This run's options, without the batch itself.
+    let mut options = Vec::new();
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        if a == "--play" {
+            it.next();
+        } else if !a.starts_with("--play=") && a != "--exit-at-end" {
+            options.push(a);
+        }
+    }
+    for name in list {
+        let Some(track) = files.iter().find(|f| {
+            f.file_name()
+                .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name))
+        }) else {
+            eprintln!("batch {}: {name} not found", batch.display());
+            continue;
+        };
+        eprintln!("batch: playing {}", track.display());
+        let status = std::process::Command::new(&exe)
+            .args(&options)
+            .arg("--play")
+            .arg(track)
+            .arg("--exit-at-end")
+            .status();
+        if let Err(e) = status {
+            fail(format!("batch: {e}"));
         }
     }
 }
