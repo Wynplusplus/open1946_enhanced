@@ -88,6 +88,11 @@ pub struct Traffic {
     /// Airfields holding their runway for an aircraft cleared to land (`landingRequest`,
     /// seconds left), keyed by the touchdown point.
     landing_hold: HashMap<(i64, i64), f64>,
+    /// `Airport.takeoffRequest`: seconds a runway (keyed by its takeoff point) stays held after a
+    /// clearance (300 ticks).
+    takeoff_hold: HashMap<(i64, i64), f64>,
+    /// The player's place in the takeoff queue: metres down the runway from its start.
+    pub player_queue_shift: Option<f64>,
 }
 
 /// The airfield a landing pilot uses (`landingRequest` is per airport; OpenIL2 keys it by the
@@ -193,6 +198,8 @@ impl Traffic {
             clouds: (0, 1000.0),
             gtarg: HashMap::new(),
             landing_hold: HashMap::new(),
+            takeoff_hold: HashMap::new(),
+            player_queue_shift: None,
         };
         t.love = vfs
             .read("DT.dll")
@@ -339,6 +346,7 @@ impl Traffic {
                 }
             }
         }
+        t.queue_takeoffs(m, field, runways);
         eprintln!(
             "AI: {} aircraft in {} classes",
             t.planes.len(),
@@ -406,6 +414,8 @@ impl Traffic {
             clouds: (0, 1000.0),
             gtarg: HashMap::new(),
             landing_hold: HashMap::new(),
+            takeoff_hold: HashMap::new(),
+            player_queue_shift: None,
             planes: vec![AiPlane {
                 name: "target".into(),
                 army: 1,
@@ -759,7 +769,7 @@ impl Traffic {
             contacts.push((0, player.0, player.1, player.2));
         }
         for (n, p) in self.planes.iter().enumerate() {
-            if !p.sim.structure.destroyed && !p.removed && !matches!(p.pilot.phase, Phase::Lineup(_)) {
+            if !p.sim.structure.destroyed && !p.removed && !matches!(p.pilot.phase, Phase::Lineup(_) | Phase::Start) {
                 contacts.push((1 + n, p.sim.pos, p.sim.vel, p.army));
             }
         }
@@ -882,12 +892,23 @@ impl Traffic {
                     k,
                     q.sim.pos,
                     matches!(q.pilot.phase, Phase::Landing { .. }) && q.pilot.lcur > 5,
-                    matches!(q.pilot.phase, Phase::Lineup(_) | Phase::Takeoff { .. }),
+                    matches!(q.pilot.phase, Phase::Lineup(_) | Phase::Start | Phase::Takeoff { .. }),
                 )
             })
             .collect();
-        for h in self.landing_hold.values_mut() {
+        for h in self.landing_hold.values_mut().chain(self.takeoff_hold.values_mut()) {
             *h -= dt;
+        }
+        // Friendly aircraft for the takeoff clearance: the player too.
+        let mut friends: Vec<(usize, DVec3, u8)> = self
+            .planes
+            .iter()
+            .enumerate()
+            .filter(|(_, q)| !q.removed)
+            .map(|(k, q)| (1 + k, q.sim.pos, q.army))
+            .collect();
+        if player.3 {
+            friends.push((0, player.0, player.2));
         }
         for (n, p) in self.planes.iter_mut().enumerate() {
             if p.removed {
@@ -1256,6 +1277,29 @@ impl Traffic {
                     p.pilot.ct.gear = 0.0;
                 }
             }
+            // `canTakeoff`: nobody of ours closer than we are to a point 60 m ahead (within 70 m),
+            // and the runway not held; the clearance holds it 300 ticks.
+            if p.pilot.to_request && !p.pilot.to_cleared {
+                let ahead = p.sim.pos + p.sim.ori * DVec3::new(60.0, 0.0, 0.0);
+                let mine = (p.sim.pos - ahead).length();
+                let blocked = friends.iter().any(|f| {
+                    f.0 != 1 + n && f.2 == p.army && {
+                        let d = (f.1 - ahead).length();
+                        d < 70.0 && d < mine
+                    }
+                });
+                let key = p.pilot.to_line.map(|(o, _)| ((o.x / 100.0).round() as i64, (o.y / 100.0).round() as i64));
+                let held = key.and_then(|k| self.takeoff_hold.get(&k)).is_some_and(|&h| h > 0.0);
+                if !blocked && !held {
+                    p.pilot.to_cleared = true;
+                    if let Some(k) = key {
+                        self.takeoff_hold.insert(k, 300.0 * il2_fm::sim::TICK);
+                    }
+                }
+            }
+            if let Some(e) = p.pilot.start_engine.take() {
+                p.sim.toggle_engine(e, true);
+            }
             if p.pilot.rail && alive {
                 // The runtime's final on rails: the flight model is skipped.
                 let g = field.height_at(p.sim.pos.x, p.sim.pos.y);
@@ -1348,10 +1392,10 @@ impl Traffic {
                 }
             }
             p.airframe.update(&mut p.sim, field, dt);
-            if !std::env::var("IL2_TRACE_AI").is_ok_and(|n| n == p.name) {
+            if !std::env::var("IL2_TRACE_AI").is_ok_and(|n| n.split(',').any(|n| n == p.name)) {
                 p.airframe.messages.clear();
             }
-            if std::env::var("IL2_TRACE_AI").is_ok_and(|n| n == p.name) {
+            if std::env::var("IL2_TRACE_AI").is_ok_and(|n| n.split(',').any(|n| n == p.name)) {
                 p.trace_t += dt;
                 if p.trace_t >= 2.0 {
                     p.trace_t = 0.0;
@@ -1731,7 +1775,7 @@ fn opening_attack(
     for &m in &plan[1..] {
         p.man.push(m);
     }
-    if std::env::var("IL2_TRACE_AI").is_ok_and(|n| n == p.name) {
+    if std::env::var("IL2_TRACE_AI").is_ok_and(|n| n.split(',').any(|n| n == p.name)) {
         eprintln!("{} opening {plan:?} {cover:?}", p.name);
     }
     cover
@@ -2109,6 +2153,73 @@ fn spawn_on_deck(
     Some((sim, p))
 }
 
+impl Traffic {
+    /// `AirportStatic.setTakeoff`: everyone taking off from a runway stands on its centre line,
+    /// in mission order; each newcomer takes the runway's start and moves those already there
+    /// `2·radius + 20` m (its own radius) down the runway, so the first listed is in front.
+    fn queue_takeoffs(
+        &mut self,
+        m: &Mission,
+        field: &HeightField,
+        runways: &[il2_formats::statics::Placed],
+    ) {
+        let mut queues: HashMap<(i64, i64), (glam::DVec2, f64, Vec<(Option<usize>, f64)>)> =
+            HashMap::new();
+        for wing in &m.wings {
+            let Some(w0) = wing.waypoints.first().filter(|w| w.kind.starts_with("TAKEOFF")) else {
+                continue;
+            };
+            if w0.target.as_ref().is_some_and(|(t, _)| t.ends_with("_Chief")) {
+                continue;
+            }
+            let Some((x, y, heading)) = world::takeoff_spot(runways, w0.x, w0.y) else {
+                continue;
+            };
+            let key = ((x / 100.0).round() as i64, (y / 100.0).round() as i64);
+            let q = queues
+                .entry(key)
+                .or_insert_with(|| (glam::DVec2::new(x, y), heading, Vec::new()));
+            let is_player = m.player_wing.as_deref() == Some(&wing.name);
+            for i in 0..wing.planes as usize {
+                let k = self.planes.iter().position(|p| p.wing == wing.name && p.slot == i);
+                let r = match k {
+                    Some(k) => {
+                        let ac = &self.planes[k].sim.ac;
+                        0.5 * ac.wingspan.max(ac.length)
+                    }
+                    None if is_player && i == m.player_num as usize => self
+                        .planes
+                        .iter()
+                        .find(|p| p.wing == wing.name)
+                        .map_or(6.0, |p| 0.5 * p.sim.ac.wingspan.max(p.sim.ac.length)),
+                    None => continue,
+                };
+                if k.is_some_and(|k| self.planes[k].pilot.phase != Phase::Start) {
+                    continue;
+                }
+                q.2.push((k, r));
+            }
+        }
+        for (start, heading, list) in queues.into_values() {
+            let f = glam::DVec2::new(heading.cos(), heading.sin());
+            let mut shift = 0.0;
+            for &(k, r) in list.iter().rev() {
+                let at = start + f * shift;
+                match k {
+                    Some(k) => {
+                        let p = &mut self.planes[k];
+                        let dz = p.sim.pos.z - field.height_at(p.sim.pos.x, p.sim.pos.y);
+                        p.sim.pos = DVec3::new(at.x, at.y, field.height_at(at.x, at.y) + dz);
+                        p.pilot.to_heavy = p.stores.iter().any(|s| s.trigger == 3 && s.count > 0);
+                    }
+                    None => self.player_queue_shift = Some(shift),
+                }
+                shift += 2.0 * r + 20.0;
+            }
+        }
+    }
+}
+
 /// Where and how a wing's `i`-th aircraft starts: lined up on the runway for a `TAKEOFF` waypoint
 /// (each one 40 m further back, 15 s later), else in the air at the first waypoint in echelon.
 fn spawn(
@@ -2139,8 +2250,11 @@ fn spawn(
                 h,
                 pitch,
             );
+            let mut sim = sim;
+            sim.set_engines_cold();
             let mut p = AiPilot::new(way, 0, i, skill);
-            p.phase = Phase::Lineup(3.0 + 15.0 * i as f64);
+            p.phase = Phase::Start;
+            p.to_line = Some((glam::DVec2::new(x, y), heading));
             return (sim, p);
         }
     }

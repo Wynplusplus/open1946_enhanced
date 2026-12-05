@@ -54,13 +54,41 @@ OpenIL2 additions (own design):
 - More than 100 m below the target, the throttle is at least 0.9.
 
 ## Takeoff
-OpenIL2's own takeoff pilot, until the runtime's `TAKEOFF` maneuver is ported. Aircraft of a
-flight whose first waypoint is `TAKEOFF` line up at the airfield's takeoff spot, each 40 m behind
-the one before and staggered sideways. They start rolling 15 s apart: full power, flaps 0.2,
-rudder holding the runway heading, tail up from 0.6·`v_r`, lift-off at `v_r = 1.2·VminFLAPS`
-(elevator `0.5 + 0.08·(8° − pitch)`). They climb straight out to 200 m, then follow the waypoints
-after the takeoff ones. Flights starting in the air begin at their first waypoint in echelon
-(40 m back, 30 m to the side per aircraft).
+**Land runways** (the runtime's `AirportStatic.setTakeoff` and the `TAKEOFF` maneuver, 26,
+with `START_ENGINE`, 64). The runway is the one whose end is nearest the first waypoint; the run
+starts at the far end (the opposite end, or 1000 m back without one).
+
+- **Queue**: every aircraft taking off from that runway, the player's too, stands on the centre
+  line facing down the runway, in mission order. Each newcomer takes the runway's start and
+  moves those already there `2·radius + 20` m further down (its own radius: half the larger of
+  span and length), so the first listed stands in front.
+- **Engines**: off at first, brakes on, flaps 0.4. The maneuver's clock runs at a quarter of
+  game time. Past 1 s of it the pilot starts with a 5 % chance per tick (else once the clock
+  passes a random 7 + index/4 … 10 s). Then each engine in turn: 5 % a tick to switch it on
+  (elevator 0.5, brakes on), the next once it runs.
+- **Clearance** (`canTakeoff`), from 8 s of the clock (counted again from the engine start):
+  no friendly aircraft nearer than we are to a point 60 m ahead, within 70 m of it, and the
+  runway not held. Cleared, the runway is held 300 ticks (9 s).
+- **Run**: 110 % power; brakes off once the power passes 40 % (until then elevator full up).
+  The nose is held at a pitch target of `(AOACritH₀ − 2°)·v/v₁`, with
+  `v₁ = (Vmin + VminFLAPS)/2·√(mass/(empty mass + full fuel))` (nose-wheel types: `[Gear] Pitch
+  + 4°`), between 1° and `AOACritH₀ − 2°`. The elevator moves at 3 per second towards
+  `k·(pitch − target) + 1.5·pitch rate + 0.5·pitch acceleration`, `k` = −0.7 below the target,
+  −0.1 above. Rudder `8·heading error` (radians; brakes on past 1 rad), plus, above 30 %
+  power, `0.25·offset` from the centre line (m, left positive; at most ±1.5, faded out by
+  `3 − 3·|error|`). Ailerons `−0.05·bank + 0.3·pitch rate`: as the runtime has it, the roll
+  term reads the pitch rate. Gear up above 5 m.
+- **Done** at 120 m, or above `1.8·Vmin`, or above 80 m and `1.6·Vmin`, or above 40 m and
+  `1.3·Vmin` once the clock passes 60 + 3·index s (all heights and speeds ×1.7 with bombs
+  aboard): flaps and gear up, on to the waypoints after the takeoff ones.
+
+**Carriers**: OpenIL2's own takeoff pilot, until `AirportCarrier` is ported. Aircraft start
+15 s apart in their deck slots: full power, flaps 0.2, rudder holding the heading, tail up from
+0.6·`v_r`, lift-off at `v_r = 1.2·VminFLAPS` (elevator `0.5 + 0.08·(8° − pitch)`). They climb
+straight out to 200 m.
+
+Flights starting in the air begin at their first waypoint in echelon (40 m back, 30 m to the
+side per aircraft).
 
 ## Landing
 **Land runways** (the runtime's `Airport.makeLandWay`, `AirportStatic.landWay`, `AutopilotAI`

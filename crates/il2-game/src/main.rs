@@ -2737,6 +2737,9 @@ fn main() {
     let (h, pitch) = assets.parked;
     let mut sim = match start {
         Start::Takeoff { x, y, heading } => {
+            // In the takeoff queue with the AI (`AirportStatic.setTakeoff`).
+            let d = traffic.as_ref().and_then(|t| t.player_queue_shift).unwrap_or(0.0);
+            let (x, y) = (x + d * heading.cos(), y + d * heading.sin());
             world::spawn_on_ground(assets.fm.clone(), &field, x, y, heading, h, pitch)
         }
         Start::Air { pos, toward, speed } => world::spawn_at(assets.fm.clone(), pos, toward, speed),
@@ -3489,11 +3492,20 @@ fn ai_takeoff_test(a: &world::AircraftAssets) -> String {
         0,
         2,
     );
-    pilot.phase = ai::Phase::Lineup(1.0);
+    // The runtime's takeoff from a cold start: engines, clearance (nobody else here), the run.
+    sim.set_engines_cold();
+    pilot.phase = ai::Phase::Start;
+    pilot.to_line = Some((glam::DVec2::ZERO, 0.0));
     let mut out = String::new();
     let mut t = 0.0;
-    while t < 120.0 {
+    while t < 180.0 {
         let inputs = pilot.update(&sim, 0.0, &flat, TICK);
+        if let Some(e) = pilot.start_engine.take() {
+            sim.toggle_engine(e, true);
+        }
+        if pilot.to_request {
+            pilot.to_cleared = true;
+        }
         sim.tick(&inputs, &flat);
         pilot.constrain(&mut sim, 0.0);
         t += TICK;

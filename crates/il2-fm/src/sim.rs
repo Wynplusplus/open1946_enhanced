@@ -134,6 +134,21 @@ impl Sim {
         }
     }
 
+    /// Starts or stops engine `i` alone (the AI starts its engines one by one).
+    pub fn toggle_engine(&mut self, i: usize, at_airfield: bool) {
+        let env = EngineEnv {
+            dt: TICK,
+            speed: self.vel.length(),
+            altitude: self.pos.z,
+            at_airfield,
+            vmax_h: self.ac.vmax_h,
+            overheat: false,
+        };
+        if let (Some(p), Some(st)) = (self.ac.engines.get(i), self.engines.get_mut(i)) {
+            st.toggle(p, &env);
+        }
+    }
+
     /// Sets the propeller lever (0..1), or `None` for automatic.
     pub fn set_prop(&mut self, l: Option<f64>) {
         for st in self.engines.iter_mut().filter(|st| !st.prop_lever_cut) {

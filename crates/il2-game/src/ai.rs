@@ -30,6 +30,9 @@ fn wrap(a: f64) -> f64 {
 pub enum Phase {
     /// On the runway, waiting `f64` seconds for the aircraft ahead.
     Lineup(f64),
+    /// On a land runway before the takeoff run (the runtime's `TAKEOFF` maneuver, 26): engines
+    /// off, then started one by one, then waiting for clearance.
+    Start,
     /// Rolling: straight down the runway on `heading` (radians, counter-clockwise from east).
     Takeoff { heading: f64 },
     /// Following waypoints.
@@ -84,6 +87,23 @@ pub struct AiPilot {
     pub rail: bool,
     /// Asking the airfield to land (points 6 and 7, `landingFeedback`).
     pub feedback_due: bool,
+    /// Takeoff from a land runway: the runway line (a point on it and its heading, `rwLoc`).
+    pub to_line: Option<(glam::DVec2, f64)>,
+    /// The takeoff maneuver's clock (`mn_time`, a quarter of game time).
+    to_t: f64,
+    /// Starting engine `n` (`START_ENGINE`, 64).
+    to_engine: Option<usize>,
+    /// Engine `n` to be switched on now (done by the caller).
+    pub start_engine: Option<usize>,
+    /// Engines running, the 8 s wait is over: asking for the runway.
+    pub to_request: bool,
+    /// Cleared for the takeoff run (`canTakeoff`).
+    pub to_cleared: bool,
+    /// Bombs aboard: the climb-out ends later (factor 1.7).
+    pub to_heavy: bool,
+    /// Pitch rate of the last step (for its change).
+    to_wy: f64,
+    rng: u64,
 }
 
 /// A point of the landing circuit: position and speed (m/s).
@@ -185,6 +205,15 @@ impl AiPilot {
             straight_in: false,
             rail: false,
             feedback_due: false,
+            to_line: None,
+            to_t: 0.0,
+            to_engine: None,
+            start_engine: None,
+            to_request: false,
+            to_cleared: false,
+            to_heavy: false,
+            to_wy: 0.0,
+            rng: 0x9e37_79b9_7f4a_7c15 ^ ((index as u64 + 1) * 0x2545_f491),
         }
     }
 
@@ -192,6 +221,151 @@ impl AiPilot {
     fn target(&self) -> Option<DVec3> {
         let w = self.way.get(self.cur)?;
         Some(DVec3::new(w.x, w.y, w.z))
+    }
+
+    /// Uniform in `a..b`.
+    fn rnd(&mut self, a: f64, b: f64) -> f64 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        a + (b - a) * ((self.rng >> 11) as f64 / (1u64 << 53) as f64)
+    }
+
+    /// True with probability `p` per game tick, over `dt` seconds.
+    fn per_tick(&mut self, p: f64, dt: f64) -> bool {
+        let q = 1.0 - (1.0 - p).powf(dt / il2_fm::sim::TICK);
+        self.rnd(0.0, 1.0) < q
+    }
+
+    /// The runtime's `TAKEOFF` (26) before the run: brakes on, engines off until the pilot gets
+    /// round to it (5 % a tick after 1 s, or past 7 + index/4 … 10 s, of the maneuver clock),
+    /// then `START_ENGINE` (64) starts them one at a time (5 % a tick each), then 8 s more and
+    /// the runway asked for. The clearance itself is given by the caller (`to_cleared`).
+    fn start(&mut self, s: &Sim, dt: f64) -> Inputs {
+        self.start_engine = None;
+        self.ct = Inputs {
+            throttle: 0.0,
+            gear: 1.0,
+            brakes: 1.0,
+            flaps: 0.4,
+            tail_lock: true,
+            ..Default::default()
+        };
+        self.to_t += 0.25 * dt;
+        let stage = |n: usize| s.engines.get(n).map_or(6, |e| e.stage);
+        if let Some(n) = self.to_engine {
+            self.ct.elevator = 0.5;
+            if stage(n) == 0 && self.per_tick(0.05, dt) {
+                self.start_engine = Some(n);
+            }
+            if stage(n) == 6 {
+                if n + 1 < s.engines.len() {
+                    self.to_engine = Some(n + 1);
+                } else {
+                    self.to_engine = None;
+                    self.to_t = 0.0;
+                }
+            }
+            return self.ct;
+        }
+        if stage(0) == 0 {
+            let wait = self.rnd(7.0 + 0.25 * self.index as f64, 10.0);
+            if (self.to_t > 1.0 && self.per_tick(0.05, dt)) || self.to_t > wait {
+                self.to_engine = Some(0);
+            }
+            return self.ct;
+        }
+        // Engines turning: hold until 8 s (of the maneuver clock) have passed, then ask.
+        self.to_request = self.to_t >= 8.0;
+        if self.to_cleared {
+            self.to_request = false;
+            self.to_t = 0.0;
+            self.phase = Phase::Takeoff {
+                heading: self.to_line.map_or(0.0, |l| l.1),
+            };
+        }
+        self.ct
+    }
+
+    /// The runtime's takeoff run (`TAKEOFF`, 26, once cleared), on a land runway: 110 % power,
+    /// brakes off at 40 %, rudder `8·heading error` plus `0.25·offset` from the runway line,
+    /// the nose held at a pitch rising with speed, gear up at 5 m; done at 120 m, or fast enough
+    /// for the height (`docs/behavior/ai.md`, "Takeoff").
+    fn takeoff_run(&mut self, s: &Sim, ground: f64, heading: f64, dt: f64) -> Inputs {
+        let (origin, _) = self.to_line.unwrap_or((s.pos.truncate(), heading));
+        self.to_t += 0.25 * dt;
+        let alt = s.pos.z - ground;
+        let v = s.vel.length();
+        self.ct.throttle = 1.1;
+        self.ct.tail_lock = false;
+        if self.ct.flaps == 0.0 {
+            self.ct.flaps = 0.4;
+        }
+        let wy = s.w.y;
+        let awy = (wy - self.to_wy) / dt.max(1e-6);
+        self.to_wy = wy;
+        if s.ct.throttle > 0.4 {
+            self.ct.brakes = 0.0;
+            let ac = &s.ac;
+            let crit = ac.wing.cfg[0].aoa_crit_h;
+            let full = ac.mass_empty + ac.fuel_max;
+            let v1 = 0.5 * (ac.vmin + ac.vmin_flaps) * (s.mass() / full).sqrt();
+            let nose_wheel = ac
+                .gear
+                .iter()
+                .any(|g| g.kind == il2_fm::ContactKind::Castor && g.pos.x > 0.0);
+            let target = if nose_wheel {
+                ac.gear_pitch + 4.0
+            } else {
+                (crit - 2.0) * (v / v1)
+            }
+            .max(1.0)
+            .min(crit - 2.0);
+            let p = pitch(s);
+            let k = if p < target { -0.7 } else { -0.1 };
+            let d = k * (p - target) + 1.5 * wy + 0.5 * awy;
+            self.ct.elevator += (d - self.ct.elevator) * (3.0 * dt).min(1.0);
+            self.ct.elevator = self.ct.elevator.clamp(-1.0, 1.0);
+        } else {
+            self.ct.brakes = 1.0;
+            self.ct.elevator = 1.0;
+        }
+        let fwd = s.ori * DVec3::X;
+        let f = fwd.truncate().normalize_or_zero();
+        let h0 = glam::DVec2::new(heading.cos(), heading.sin());
+        let diff = h0.perp_dot(f).atan2(h0.dot(f));
+        if s.engines.first().is_some_and(|e| e.stage == 6) {
+            self.ct.rudder = 8.0 * diff;
+            if diff.abs() >= 1.0 {
+                self.ct.brakes = 1.0;
+            } else if s.ct.throttle > 0.3 {
+                // Left of the line (positive offset): right rudder.
+                let off = h0.perp_dot(s.pos.truncate() - origin);
+                let fade = (3.0 - 3.0 * diff.abs()).min(1.0);
+                self.ct.rudder += (0.25 * off * fade).clamp(-1.5, 1.5);
+            }
+            self.ct.rudder = self.ct.rudder.clamp(-1.0, 1.0);
+        }
+        // As the runtime has it: the roll damping reads the pitch rate.
+        self.ct.aileron = (-0.05 * s.bank_deg() + 0.3 * wy).clamp(-1.0, 1.0);
+        if alt > 5.0 {
+            self.ct.gear = 0.0;
+        }
+        let f = if self.to_heavy { 1.7 } else { 1.0 };
+        let vmin = s.ac.vmin;
+        if alt > 120.0 * f
+            || v > vmin * 1.8 * f
+            || (alt > 80.0 * f && v > vmin * 1.6 * f)
+            || (alt > 40.0 * f && v > vmin * 1.3 * f && self.to_t > 60.0 + 3.0 * self.index as f64)
+        {
+            self.ct.flaps = 0.0;
+            self.ct.gear = 0.0;
+            self.phase = Phase::Cruise;
+            while self.cur + 1 < self.way.len() && self.way[self.cur].kind.starts_with("TAKEOFF") {
+                self.cur += 1;
+            }
+        }
+        self.ct
     }
 
     /// Full power down the runway heading; the tail comes up, the aircraft lifts off at 1.2 times its
@@ -280,6 +454,10 @@ impl AiPilot {
                     }
                 };
                 return self.ct;
+            }
+            Phase::Start => return self.start(s, dt),
+            Phase::Takeoff { heading } if self.to_line.is_some() => {
+                return self.takeoff_run(s, ground, heading, dt)
             }
             Phase::Takeoff { heading } => return self.takeoff(s, ground, heading),
             Phase::Landing { at, heading } => {
