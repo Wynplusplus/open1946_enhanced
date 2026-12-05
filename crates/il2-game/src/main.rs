@@ -1614,6 +1614,25 @@ impl Game {
                     &|n| names.get(n).cloned(),
                 );
                 t.update_trails(&mut self.view.effects);
+                for (at, power) in std::mem::take(&mut t.booms) {
+                    eprintln!("aircraft explosion of {power:.1} kg TNT at {at:.0?}");
+                    if let Some(g) = self.ground.as_mut() {
+                        for k in g.explode(at, power) {
+                            eprintln!("ground unit destroyed at {k:.0?}");
+                        }
+                    }
+                    self.view
+                        .objects
+                        .explode(at, power, 20.0, &mut self.combat.rng);
+                    particles::impact(
+                        &mut self.view.effects,
+                        at,
+                        particles::Impact::Blast { power },
+                        false,
+                        true,
+                        &mut self.combat.rng,
+                    );
+                }
             }
             self.acc -= TICK;
         }

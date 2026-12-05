@@ -225,8 +225,11 @@ pub struct World<'a> {
     pub torpedo: Option<crate::weapons::TorpedoSpec>,
     /// Open water below us.
     pub over_water: bool,
-    /// Bombs left on the racks.
+    /// Bombs left on the racks, and whether they are small (under 10 kg: cassette bombs).
     pub has_bombs: bool,
+    pub small_bombs: bool,
+    /// Rockets left.
+    pub has_rockets: bool,
     /// The current waypoint is a bombing point without a particular target, and the
     /// horizontal distance to it.
     pub bomb_point: Option<f64>,
@@ -348,6 +351,10 @@ pub struct Maneuver {
     wander_new: DVec3,
     /// Torpedo run: the side we come in from, and the aim's scatter.
     direc: bool,
+    /// Control steps until the next rocket (`rocketsDelay`).
+    rockets_delay: i32,
+    /// Diving into the target (`kamikaze`).
+    pub kamikaze: bool,
     /// The pilot is done with the waypoint (the caller moves on).
     pub next_waypoint: bool,
     follow_targ_shift: DVec3,
@@ -447,6 +454,8 @@ impl Maneuver {
             wander: DVec3::ZERO,
             wander_new: DVec3::ZERO,
             direc: false,
+            rockets_delay: 0,
+            kamikaze: false,
             next_waypoint: false,
             follow_targ_shift: DVec3::ZERO,
             follow_cur_shift: DVec3::ZERO,
@@ -1278,7 +1287,7 @@ impl Maneuver {
                     }
                 }
             }
-            43 | 50 | 51 => {
+            43 | 46 | 50 | 51 | 52 => {
                 let Some(gt) = world.ground_target else {
                     self.next_waypoint = true;
                     self.task = TASK_FLY_WAYPOINT;
@@ -1287,7 +1296,11 @@ impl Maneuver {
                     return;
                 };
                 let (tp, tv) = (gt.pos, gt.vel);
-                if self.maneuver == 51 {
+                if self.maneuver == 46 {
+                    self.ground_attack_kamikaze(fm, world, gt, dt);
+                } else if self.maneuver == 52 {
+                    self.ground_attack_cassette(fm, world, gt, dt);
+                } else if self.maneuver == 51 {
                     self.ground_attack_torpedo(fm, world, gt, dt);
                 } else if self.maneuver == 50 {
                     self.ground_attack_dive_bomber(fm, world, tp, tv, dt);
@@ -2297,6 +2310,226 @@ impl Maneuver {
         }
     }
 
+    /// `groundAttackCassette` (52): small bombs strewn in a low level pass along the target's
+    /// line, from 3 km behind and 250 m up, down to 45 m over it.
+    fn ground_attack_cassette(&mut self, fm: &mut Fm, world: &World, gt: GroundTarget, dt: f64) {
+        self.max_g = 5.0;
+        self.max_aoa = 8.0;
+        self.set_speed_mode(4);
+        self.sm_const_speed = 120.0;
+        let rel = gt.pos - fm.s.pos;
+        let flat = rel.truncate().length();
+        if self.submaneuver == 3
+            && self.sub_man_count > 0
+            && self.sub_man_count < 45
+            && flat > 200.0
+        {
+            // Slide sideways onto the line.
+            let along = self.vxy * self.vxy.dot(rel);
+            let off = rel - along;
+            let l = off.length();
+            let k = if l > 150.0 { 7.5 / l } else { 0.05 };
+            fm.s.vel += DVec3::new(off.x * k, off.y * k, 0.0);
+        }
+        if flat <= 200.0 {
+            self.sub_man_count = 50;
+        }
+        if self.first {
+            self.vtarg = gt.pos;
+            self.submaneuver = 0;
+        }
+        if self.sub_man_count == 0 {
+            match self.submaneuver {
+                1 => {
+                    let mut d = gt.vel;
+                    if d.length() < 0.5 {
+                        d = rel;
+                    }
+                    let d = d.normalize_or_zero();
+                    self.vxy = d;
+                    self.vtarg.x -= d.x * 3000.0;
+                    self.vtarg.y -= d.y * 3000.0;
+                    self.vtarg.z += 250.0;
+                }
+                2 => {
+                    self.vtarg = gt.pos - DVec3::new(self.vxy.x, self.vxy.y, 0.0) * 1000.0;
+                    self.vtarg.z += 50.0;
+                }
+                3 => {
+                    self.check_ground = false;
+                    self.vtarg = gt.pos + DVec3::new(self.vxy.x, self.vxy.y, 0.0) * 1000.0;
+                    self.vtarg.z += 50.0;
+                }
+                _ => {}
+            }
+        }
+        let ve = self.vtarg - fm.s.pos;
+        let dist = ve.length();
+        self.aim(fm, ve);
+        if self.alt < 10.0 {
+            self.push(NONE);
+            self.push(PULL_UP);
+            self.pop();
+        }
+        match self.submaneuver {
+            0 => {
+                self.set_speed_mode(9);
+                self.sub_man_count += 1;
+                if self.sub_man_count > 60 {
+                    self.submaneuver += 1;
+                    self.sub_man_count = 0;
+                }
+            }
+            1 => {
+                self.set_speed_mode(9);
+                self.sub_man_count += 1;
+                if dist < 1000.0 {
+                    self.submaneuver += 1;
+                    self.sub_man_count = 0;
+                }
+            }
+            2 => {
+                self.set_speed_mode(6);
+                self.sub_man_count += 1;
+                if dist < 155.0 {
+                    self.submaneuver += 1;
+                    self.sub_man_count = 0;
+                }
+                if self.sub_man_count > 320 {
+                    self.push(NONE);
+                    self.push(10);
+                    self.pop();
+                }
+            }
+            _ => {
+                self.set_speed_mode(6);
+                self.sub_man_count += 1;
+                // Settle at 45 m, wings level and without sideslip.
+                fm.s.vel.z *= 0.8;
+                let mut b = fm.s.ori.inverse() * fm.s.vel;
+                b.y *= 0.9;
+                fm.s.vel = fm.s.ori * b;
+                let k = (self.sub_man_count as f64).max(100.0);
+                let c = if self.alt > 45.0 { 0.002 } else { 0.005 };
+                fm.s.vel.z -= c * (self.alt - 45.0) * k;
+                let h = self.alt.max(0.0);
+                if dist < 1080.0 + fm.speed() * (2.0 * h / 9.81).sqrt() {
+                    self.bombs_out = true;
+                }
+                if self.ve.x < 0.0 || dist < 350.0 || self.sub_man_count > 160 {
+                    self.next_waypoint = true;
+                    self.push(NONE);
+                    self.push(10);
+                    self.push(10);
+                    self.pop();
+                }
+            }
+        }
+        if self.submaneuver == 0 {
+            self.ve = DVec3::X;
+        }
+        self.turn_to_direction(fm, dt);
+    }
+
+    /// `groundAttackKamikaze` (46): a wide run-in 1.5 km out and 500 m up, beside the target,
+    /// then a dive into it with every trigger held inside 50 m.
+    fn ground_attack_kamikaze(&mut self, fm: &mut Fm, world: &World, gt: GroundTarget, dt: f64) {
+        self.kamikaze = true;
+        if self.submaneuver == 0 && self.sub_man_count == 0 {
+            self.set_bull_time(world, 0.0);
+        }
+        self.max_aoa = 15.0;
+        let sk = self.skill as f64;
+        match self.submaneuver {
+            0 | 1 => {
+                self.check_ground = true;
+                if self.submaneuver == 0 && self.sub_man_count == 0 {
+                    self.rockets_delay = 0;
+                    self.vtarg = gt.pos;
+                    let mut d = fm.s.vel;
+                    d.x += self.rnd.range(-100.0, 100.0);
+                    d.y += self.rnd.range(-100.0, 100.0);
+                    d.z = 0.0;
+                    if d.length() < 1.0e-4 {
+                        d = gt.pos - fm.s.pos;
+                        d.z = 0.0;
+                    }
+                    let d = d.normalize_or_zero();
+                    self.vtarg.x -= d.x * 1500.0;
+                    self.vtarg.y -= d.y * 1500.0;
+                    self.vtarg.z += 400.0;
+                    self.const_vtarg = self.vtarg;
+                    let to = (self.const_vtarg - fm.s.pos).normalize_or_zero();
+                    let c = to.cross(d);
+                    let e = to - d;
+                    self.vtarg.z += 100.0;
+                    if c.z > 0.0 {
+                        self.vtarg.x += e.y * 1000.0;
+                        self.vtarg.y -= e.x * 1000.0;
+                    } else {
+                        self.vtarg.x -= e.y * 1000.0;
+                        self.vtarg.y += e.x * 1000.0;
+                    }
+                    self.const_vtarg1 = self.vtarg;
+                }
+                let point = if self.submaneuver == 0 {
+                    self.const_vtarg1
+                } else {
+                    self.const_vtarg
+                };
+                let rel = point - fm.s.pos;
+                let d = rel.length();
+                if self.submaneuver == 0 && fm.to_body(rel).x < 0.0 {
+                    self.push(NONE);
+                    self.push(8);
+                    self.pop();
+                    self.dont_switch = true;
+                    return;
+                }
+                self.aim(fm, rel);
+                self.set_speed_mode(6);
+                self.far_turn_to_direction(fm, 4.0);
+                self.sub_man_count += 1;
+                if d < 300.0 {
+                    self.submaneuver += 1;
+                    self.gattack_counter += 1;
+                    self.sub_man_count = 0;
+                }
+                if self.submaneuver == 1 && self.sub_man_count > 700 {
+                    self.submaneuver += 1;
+                    self.sub_man_count = 0;
+                }
+                if self.sub_man_count > 1000 {
+                    self.sub_man_count = 0;
+                }
+            }
+            _ => {
+                self.check_ground = false;
+                let mut ve = gt.pos - fm.s.pos;
+                let d = ve.length();
+                ve += (gt.vel - fm.s.vel) * (d * self.bull_time * 0.3333 * sk);
+                let up = (0.3 * (d - 1000.0)).clamp(0.0, 300.0);
+                ve.z += up + self.rnd.range(-3.0, 3.0) * (3 - self.skill) as f64;
+                let body = fm.to_body(ve);
+                if d < 50.0 && body.y.abs() < 40.0 && body.z.abs() < 30.0 {
+                    self.triggers = [true; 4];
+                }
+                if body.x < -50.0 {
+                    self.push(NONE);
+                    self.push(55);
+                    self.push(10);
+                    self.pop();
+                    self.dont_switch = true;
+                    return;
+                }
+                self.aim(fm, ve);
+                self.attack_turn(fm, d, dt, 4.0 + sk * 2.0, false);
+                self.set_speed_mode(4);
+                self.sm_const_speed = 130.0;
+            }
+        }
+    }
+
     /// `groundAttackTorpedo` (51): swing out 3 km to the target's beam, come in at the drop
     /// height and speed, lead the ship by the torpedo's run and drop inside 800 m, then break
     /// away level.
@@ -2719,6 +2952,9 @@ impl Maneuver {
                 }
             }
             _ => {
+                if self.rockets_delay > 0 {
+                    self.rockets_delay -= 1;
+                }
                 if self.sub_man_count > 100 {
                     self.check_ground = false;
                 }
@@ -2763,6 +2999,10 @@ impl Maneuver {
                         }
                         if d < 550.0 {
                             self.triggers[1] = true;
+                        }
+                        if world.has_rockets && self.rockets_delay < 1 && d < 570.0 {
+                            self.triggers[2] = true;
+                            self.rockets_delay += 30;
                         }
                     }
                 }

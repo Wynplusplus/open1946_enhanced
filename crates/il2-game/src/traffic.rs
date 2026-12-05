@@ -71,6 +71,8 @@ pub struct Traffic {
     player_slot: Option<usize>,
     /// Enemy flights each flight has seen (`AirGroup.enemies`), by flight.
     known: HashMap<String, std::collections::HashSet<String>>,
+    /// Explosions of aircraft flown into their targets this step (point, kg TNT).
+    pub booms: Vec<(DVec3, f64)>,
 }
 
 /// Regiment name -> army (1 red, 2 blue) from `PaintSchemes/regiments.ini`.
@@ -122,6 +124,7 @@ impl Traffic {
             player_wing: m.player_wing.clone(),
             player_slot: Some(m.player_num as usize),
             known: HashMap::new(),
+            booms: Vec::new(),
         };
         let mut by_class: HashMap<String, usize> = HashMap::new();
         for wing in &m.wings {
@@ -310,6 +313,7 @@ impl Traffic {
             player_wing: None,
             player_slot: None,
             known: HashMap::new(),
+            booms: Vec::new(),
             planes: vec![AiPlane {
                 name: "target".into(),
                 army: 1,
@@ -727,6 +731,12 @@ impl Traffic {
                 .and_then(|g| g.spec.bullets.first())
                 .map(|b| b.speed);
             let has_bombs = p.stores.iter().any(|s| s.trigger == 3 && s.count > 0);
+            let small_bombs = p
+                .stores
+                .iter()
+                .find(|s| s.trigger == 3 && s.count > 0)
+                .is_some_and(|s| s.spec.mass < 10.0 && s.spec.torpedo.is_none());
+            let has_rockets = p.stores.iter().any(|s| s.trigger == 2 && s.count > 0);
             // The ground target of a `GATTACK` waypoint (a named object or column), and the
             // bombing point of one without a target.
             let w = p.pilot.way.get(p.pilot.cur).cloned();
@@ -806,10 +816,16 @@ impl Traffic {
                         p.ground_name = way_name.clone();
                         p.man.clear_stack();
                         let dive = has_bombs && p.man.dive_bomber && p.sim.pos.z - g > 1200.0;
-                        // Torpedoes go for ships (`TORPEDO_ATTACK`, 51).
+                        // Torpedoes go for ships (`TORPEDO_ATTACK`, 51); small bombs are strewn
+                        // (52); a ground attack with no waypoint after it is a kamikaze dive (46).
                         let torp = torpedo.is_some() && gt.ship;
-                        p.man.set_maneuver(if torp {
+                        let last = p.pilot.cur + 1 >= p.pilot.way.len();
+                        p.man.set_maneuver(if last {
+                            46
+                        } else if torp {
                             51
+                        } else if has_bombs && small_bombs {
+                            52
                         } else if dive {
                             50
                         } else {
@@ -837,6 +853,8 @@ impl Traffic {
                     torpedo: torpedo.clone(),
                     over_water: field.is_water(p.sim.pos.x, p.sim.pos.y),
                     has_bombs,
+                    small_bombs,
+                    has_rockets,
                     bomb_point,
                 };
                 // The maneuvers run always (bomb release on the route, timers); their controls
@@ -918,6 +936,26 @@ impl Traffic {
                 }
             }
             p.sim.tick(&inputs, &crate::ground::Surface(field, ships));
+            // A kamikaze explodes with its load on the ship it reaches, or where it strikes
+            // within 40 m of its target.
+            if alive && p.man.kamikaze {
+                let gnd = field.height_at(p.sim.pos.x, p.sim.pos.y);
+                let on_ship = ships
+                    .and_then(|g| g.ship_at(p.sim.pos))
+                    .filter(|c| p.sim.pos.z - c.z < 30.0);
+                let near = ground_target.is_some_and(|t| {
+                    (t.pos - p.sim.pos).length() < 40.0 && p.sim.pos.z - gnd < 3.0
+                });
+                if on_ship.is_some() || near {
+                    let load: f64 = p
+                        .stores
+                        .iter()
+                        .map(|s| s.spec.power * s.count.max(0) as f64)
+                        .sum();
+                    self.booms.push((p.sim.pos, load + 10.0));
+                    p.sim.cut_part(il2_fm::damage::CF);
+                }
+            }
             let a = &self.classes[p.class].assets;
             for ev in std::mem::take(&mut p.sim.systems.events) {
                 crate::system_event(&mut p.airframe, &mut p.sim, a, &ev);
@@ -950,7 +988,7 @@ impl Traffic {
                 let bomb = man_fire[3];
                 weapons::release(
                     &mut p.stores,
-                    &[false, false, false, bomb],
+                    &[false, false, man_fire[2], bomb],
                     p.sim.pos,
                     p.sim.ori,
                     p.sim.vel,

@@ -459,6 +459,21 @@ waypoint moves on. The maneuver depends on what the pilot carries:
     they go back to the route.
   - Below the drop height their sink is checked by a quarter of the shortfall per step. Below
     8 m, or below 20 m within 75 m of the aim, they pull up.
+- **Small bombs** (under 10 kg): `CASSETTE` (52).
+  - The pilot flies on for a second, then to a point 3 km behind the target along its course
+    (or along our bearing to a stationary one) and 250 m up.
+  - From 1 km out it goes to a point 1 km short of the target, 50 m up, at full power.
+  - Within 155 m it starts the pass. It levels at 45 m by pulling the climb rate toward it,
+    damps sideslip, and slides onto the target's line while more than 200 m off.
+  - It strews the bombs from `1080 m + speed·√(2h/g)` out, and ends the pass past the target,
+    within 350 m, or after 160 steps (10, 10).
+- **A ground attack with no waypoint after it** is a kamikaze dive (46), whatever the load.
+  - The pilot picks a run-in point 1.5 km back along its course (±100 m of jitter), 500 m up and
+    1 km to the side, then turns over the target's point, 400 m up.
+  - It dives at 130 m/s with a gunnery lead, holds every trigger inside 50 m, and, in OpenIL2,
+    explodes with its remaining load (plus 10 kg) on the ship it reaches, or where it strikes
+    within 40 m of the target.
+- **Strafers with rockets** fire them inside 570 m when on aim, 30 control steps apart.
 - **Other aircraft without bombs** keep to the route.
 
 A bombing waypoint without a target makes a level bomber release on the route when the
