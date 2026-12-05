@@ -5,6 +5,7 @@ pub mod anim;
 pub mod classfile;
 pub mod container;
 pub mod keys;
+pub mod markings;
 mod pe;
 
 use il2_formats::SectFile;

@@ -259,6 +259,7 @@ impl Forest {
             out.vertices.extend(v);
             out.indices.extend(i.iter().map(|i| i + base));
             out.batches.push(Batch {
+                clamp: false,
                 first,
                 count: out.indices.len() as u32 - first,
                 texture,

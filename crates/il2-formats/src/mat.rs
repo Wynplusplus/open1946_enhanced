@@ -15,6 +15,8 @@ pub struct Layer {
     pub depth_offset: bool,
     pub color_scale: [f32; 4],
     pub tex_coord_scale: [f32; 4],
+    /// `tfWrapX 0` and `tfWrapY 0`: texture coordinates clamp instead of repeating.
+    pub clamp: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -116,6 +118,8 @@ impl Material {
                         || flag(chain, "General", "tfDepthOffset").unwrap_or(false),
                     color_scale: vec4(chain, &s, "ColorScale", [1.0; 4]),
                     tex_coord_scale: vec4(chain, &s, "TextureCoordScale", [0.0, 0.0, 1.0, 1.0]),
+                    clamp: flag(chain, &s, "tfWrapX") == Some(false)
+                        && flag(chain, &s, "tfWrapY") == Some(false),
                 }
             })
             .collect();

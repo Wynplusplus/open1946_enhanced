@@ -499,6 +499,7 @@ mod tests {
             indices: vec![0, 1, 2, 3, 4, 5],
             batches: vec![
                 Batch {
+                    clamp: false,
                     first: 0,
                     count: 3,
                     texture: 0,
@@ -509,6 +510,7 @@ mod tests {
                     lod: None,
                 },
                 Batch {
+                    clamp: false,
                     first: 3,
                     count: 3,
                     texture: 0,

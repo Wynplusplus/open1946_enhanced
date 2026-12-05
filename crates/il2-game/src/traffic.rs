@@ -97,9 +97,21 @@ impl Traffic {
         let mut by_class: HashMap<String, usize> = HashMap::new();
         for wing in &m.wings {
             let is_player = m.player_wing.as_deref() == Some(&wing.name);
-            let class = match by_class.get(&wing.class) {
+            // One model per class and regiment: the regiment decides the markings.
+            let key = format!(
+                "{}|{}",
+                wing.class,
+                &wing.name[..wing.name.len().saturating_sub(2)]
+            );
+            let class = match by_class.get(&key) {
                 Some(&c) => c,
-                None => match world::load_aircraft_with(vfs, fms, &wing.class, false) {
+                None => match world::load_aircraft_painted(
+                    vfs,
+                    fms,
+                    &wing.class,
+                    false,
+                    &world::markings(vfs, fms, &wing.class, &wing.name, 0, false),
+                ) {
                     Ok(mut assets) => {
                         let mesh = std::mem::take(&mut assets.mesh);
                         t.classes.push(ClassAssets {
@@ -107,7 +119,7 @@ impl Traffic {
                             mesh: Some(mesh),
                             gpu: None,
                         });
-                        by_class.insert(wing.class.clone(), t.classes.len() - 1);
+                        by_class.insert(key, t.classes.len() - 1);
                         t.classes.len() - 1
                     }
                     Err(e) => {

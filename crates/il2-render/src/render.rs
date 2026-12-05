@@ -168,6 +168,9 @@ pub struct Batch {
     pub unlit: bool,
     /// `(LOD group, level)`; the batch is drawn only when that level is selected for the group.
     pub lod: Option<(u32, u8)>,
+    /// Texture coordinates clamp to the edge instead of repeating (`tfWrapX 0`, `tfWrapY 0`):
+    /// decals placed over larger faces.
+    pub clamp: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -252,6 +255,7 @@ pub struct Renderer {
     instance_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    clamp_sampler: wgpu::Sampler,
 }
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -725,6 +729,15 @@ impl Renderer {
             anisotropy_clamp: 8,
             ..Default::default()
         });
+        let clamp_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 8,
+            ..Default::default()
+        });
         Self {
             window,
             surface,
@@ -752,6 +765,7 @@ impl Renderer {
             instance_layout,
             texture_layout,
             sampler,
+            clamp_sampler,
         }
     }
 
@@ -806,6 +820,7 @@ impl Renderer {
         alpha_cutoff: f32,
         blended: bool,
         unlit: bool,
+        clamp: bool,
     ) -> wgpu::BindGroup {
         let params = self
             .device
@@ -829,7 +844,11 @@ impl Renderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: wgpu::BindingResource::Sampler(if clamp {
+                        &self.clamp_sampler
+                    } else {
+                        &self.sampler
+                    }),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -952,14 +971,20 @@ impl Renderer {
             .iter()
             .map(|t| self.upload_texture(t))
             .collect();
-        let mut keys: Vec<(usize, u32, bool, bool)> = Vec::new();
+        let mut keys: Vec<(usize, u32, bool, bool, bool)> = Vec::new();
         let mut materials = Vec::new();
         let batches = mesh
             .batches
             .iter()
             .map(|b| {
                 let blended = b.blend != BlendMode::Opaque;
-                let key = (b.texture, b.alpha_cutoff.to_bits(), blended, b.unlit);
+                let key = (
+                    b.texture,
+                    b.alpha_cutoff.to_bits(),
+                    blended,
+                    b.unlit,
+                    b.clamp,
+                );
                 let idx = keys.iter().position(|k| *k == key).unwrap_or_else(|| {
                     keys.push(key);
                     materials.push(self.material_bind_group(
@@ -967,6 +992,7 @@ impl Renderer {
                         b.alpha_cutoff,
                         blended,
                         b.unlit,
+                        b.clamp,
                     ));
                     keys.len() - 1
                 });
@@ -1130,6 +1156,7 @@ impl Renderer {
                 vertices: vec![v(-h, -h), v(h, -h), v(h, h), v(-h, h)],
                 indices: vec![0, 1, 2, 0, 2, 3],
                 batches: vec![Batch {
+                    clamp: false,
                     first: 0,
                     count: 6,
                     texture: 0,

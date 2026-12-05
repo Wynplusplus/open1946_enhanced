@@ -1860,6 +1860,63 @@ pub fn run_hit_bone(
     r.map(|_| ()).map_err(|_| last_abort())
 }
 
+/// Runs a paint scheme's `prepareNum(Class, HierMesh, Regiment, squadron, wing, number)` from
+/// the install (`docs/behavior/markings.md`). `pool` holds the scheme class first, then its
+/// superclasses and helpers. The host answers the regiment's questions (receiver `regiment`) and
+/// sees every `changeMat` on `this`, which is where the scheme's choices come out.
+pub fn run_paint_scheme(
+    pool: &[ClassFile],
+    host: &mut dyn Host,
+    aircraft_class: &str,
+    squadron: i32,
+    wing: i32,
+    number: i32,
+) -> Result<(), String> {
+    const DESC: &str =
+        "(Ljava/lang/Class;Lcom/maddox/il2/engine/HierMesh;Lcom/maddox/il2/ai/Regiment;III)V";
+    let mut m = Machine {
+        chain: pool,
+        arrays: vec![vec![0.0; 3], vec![0.0; 3]],
+        oarrays: Vec::new(),
+        objects: Vec::new(),
+        out: BTreeMap::new(),
+        budget: 2_000_000,
+        statics: HashMap::new(),
+        fields: HashMap::new(),
+        clinit_done: HashSet::new(),
+        lenient: true,
+        record: &[],
+        recorded: Vec::new(),
+        world: None,
+        interps: Vec::new(),
+        missing: HashSet::new(),
+        pc: 0,
+        soft_error: None,
+        host: Some(host),
+        shot_obj: None,
+    };
+    let first = pool.first().ok_or("empty pool")?;
+    let (cf, meth) = m
+        .resolve(Some(&first.this_class), "prepareNum", DESC)
+        .ok_or_else(|| "no prepareNum".to_owned())?;
+    m.call(
+        cf,
+        meth,
+        vec![
+            V::This,
+            V::Str(aircraft_class.to_owned()),
+            V::Hier,
+            V::Sym("regiment".into()),
+            V::I(squadron),
+            V::I(wing),
+            V::I(number),
+        ],
+        0,
+    )
+    .map(|_| ())
+    .map_err(|_| last_abort())
+}
+
 /// Whether the class (or a superclass short of `Aircraft`) overrides `hitBone`.
 pub fn has_hit_bone(chain: &[ClassFile]) -> bool {
     const DESC: &str = "(Ljava/lang/String;Lcom/maddox/il2/ai/Shot;Lcom/maddox/JGP/Point3d;)V";

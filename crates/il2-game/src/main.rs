@@ -2484,7 +2484,14 @@ fn main() {
     if args.at.is_some() {
         start = Start::Default;
     }
-    let assets = world::load_aircraft(&vfs, &fms, &args.aircraft).unwrap_or_else(|e| fail(e));
+    // The player's aircraft wears its flight's markings and its own number.
+    let paint = mission
+        .as_ref()
+        .and_then(|m| Some((m.player()?, m.player_num)))
+        .map(|(w, n)| world::markings(&vfs, &fms, &args.aircraft, &w.name, n as usize, true))
+        .unwrap_or_default();
+    let assets = world::load_aircraft_painted(&vfs, &fms, &args.aircraft, true, &paint)
+        .unwrap_or_else(|e| fail(e));
     let fmd_name = il2_data::Classes::new(&vfs, &fms.keys)
         .aircraft(&args.aircraft)
         .map(|c| c.flight_model)

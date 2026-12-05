@@ -263,6 +263,62 @@ pub fn load_aircraft_with(
     class: &str,
     with_cockpit: bool,
 ) -> Result<AircraftAssets, String> {
+    load_aircraft_painted(vfs, fms, class, with_cockpit, &Paint::new())
+}
+
+/// Paint-scheme materials for the loader (`Loader::paint`).
+pub type Paint = std::collections::HashMap<String, (Vec<String>, Vec<[f32; 3]>)>;
+
+/// The markings of plane `index` (from 0) of mission wing `wing` (`USN_VT_9A02`: regiment
+/// `USN_VT_9A`, squadron 0, flight 2), from the class's paint scheme in the install
+/// (`docs/behavior/markings.md`). Without `numbers` the per-plane numbers are left off (AI
+/// aircraft of a class share one model).
+pub fn markings(
+    vfs: &Vfs,
+    fms: &il2_data::FlightModels,
+    class: &str,
+    wing: &str,
+    index: usize,
+    numbers: bool,
+) -> Paint {
+    let mut out = Paint::new();
+    let digits: Vec<i32> = wing
+        .chars()
+        .rev()
+        .take(2)
+        .filter_map(|c| c.to_digit(10).map(|d| d as i32))
+        .collect();
+    let [flight, squadron] = digits[..] else {
+        return out;
+    };
+    let Some(reg) = il2_data::markings::Regiment::load(vfs, &wing[..wing.len() - 2]) else {
+        return out;
+    };
+    let classes = il2_data::Classes::new(vfs, &fms.keys);
+    match classes.markings(class, &reg, squadron, flight, flight * 4 + index as i32 + 1) {
+        Ok(changes) => {
+            for c in changes {
+                out.insert(c.material.to_ascii_lowercase(), (c.textures, c.colors));
+            }
+        }
+        Err(e) => eprintln!("markings {class} {wing}: {e}"),
+    }
+    if !numbers {
+        for m in ["overlay1", "overlay2", "overlay3", "overlay4"] {
+            out.insert(m.into(), (vec!["null.tga".into()], vec![[1.0; 3]]));
+        }
+    }
+    out
+}
+
+/// Like `load_aircraft_with`, with the paint scheme's materials.
+pub fn load_aircraft_painted(
+    vfs: &Vfs,
+    fms: &il2_data::FlightModels,
+    class: &str,
+    with_cockpit: bool,
+    paint: &Paint,
+) -> Result<AircraftAssets, String> {
     let classes = il2_data::Classes::new(vfs, &fms.keys);
     let info = classes
         .aircraft(class)
@@ -276,6 +332,7 @@ pub fn load_aircraft_with(
     let tracks = classes.animations(class);
     let mut loader = Loader::new(vfs);
     loader.season = Some("summer".into());
+    loader.paint = paint.clone();
     // Every node is loaded, hidden damage states too; `hidden` says which show at first.
     let mut mesh = loader.load_hier(&him, true)?;
     let rig = loader.hier_rig(&him)?;

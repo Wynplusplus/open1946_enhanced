@@ -28,6 +28,8 @@ pub fn attaching_to_mat4(m: &[f32; 12]) -> Mat4 {
 #[derive(Clone, Copy)]
 struct MatInfo {
     texture: usize,
+    /// `tfWrapX 0` and `tfWrapY 0`: the texture clamps.
+    clamp: bool,
     alpha_cutoff: f32,
     blend: BlendMode,
     depth_offset: bool,
@@ -95,6 +97,25 @@ pub struct Loader<'a> {
     /// Hidden nodes whose (lower-case) name starts with one of these are loaded anyway, e.g.
     /// `proprot` for the spinning-propeller discs a viewer swaps in at speed.
     pub also_hidden: Vec<String>,
+    /// Paint-scheme materials (the runtime's `PaintScheme.changeMat`), by lower-case material
+    /// name (`overlay6`): decal textures relative to `PaintSchemes/Decals/`, one or two layers,
+    /// with their colour scales; `null.tga` hides the material.
+    pub paint: HashMap<String, (Vec<String>, Vec<[f32; 3]>)>,
+}
+
+/// Resolves `.` and `..` in a `/`-separated path.
+fn normalize_path(p: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for part in p.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                out.pop();
+            }
+            x => out.push(x),
+        }
+    }
+    out.join("/")
 }
 
 impl<'a> Loader<'a> {
@@ -110,6 +131,7 @@ impl<'a> Loader<'a> {
             replace: HashMap::new(),
             skip_suffix: None,
             also_hidden: Vec::new(),
+            paint: HashMap::new(),
         }
     }
 
@@ -181,6 +203,9 @@ impl<'a> Loader<'a> {
     fn material(&mut self, path: &str) -> Option<MatInfo> {
         let stem = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
         let stem = stem.strip_suffix(".mat").unwrap_or(&stem);
+        if let Some((textures, colors)) = self.paint.get(stem).cloned() {
+            return Some(self.paint_material(&textures, &colors));
+        }
         if let Some(other) = self
             .replace
             .get(stem)
@@ -230,6 +255,7 @@ impl<'a> Loader<'a> {
                 };
                 MatInfo {
                     texture,
+                    clamp: l.clamp,
                     alpha_cutoff: l.alpha_test.unwrap_or(0.0),
                     blend: if l.blend_add {
                         BlendMode::Additive
@@ -245,6 +271,72 @@ impl<'a> Loader<'a> {
         };
         self.materials.insert(key, tex);
         tex
+    }
+
+    /// A paint-scheme material: `PaintSchemes/base1.mat` (one decal) or `base2.mat` (two, the second
+    /// drawn over the first), alpha-tested and pulled towards the camera over the skin. The
+    /// decals are tinted by their colour scales.
+    fn paint_material(&mut self, textures: &[String], colors: &[[f32; 3]]) -> MatInfo {
+        let key = format!("#paint{textures:?}{colors:?}").to_ascii_lowercase();
+        let texture = if let Some(&i) = self.textures.get(&key) {
+            i
+        } else {
+            let mut out: Option<Image> = None;
+            for (i, t) in textures.iter().enumerate() {
+                if t.to_ascii_lowercase().ends_with("null.tga") {
+                    continue;
+                }
+                let path = normalize_path(&format!("PaintSchemes/Cache/../Decals/{t}"));
+                let img = match self
+                    .vfs
+                    .read(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|d| decode_image(&d, &path))
+                {
+                    Ok(img) => img,
+                    Err(e) => {
+                        self.warnings.push(format!("decal {path}: {e}"));
+                        continue;
+                    }
+                };
+                let c = colors.get(i).copied().unwrap_or([1.0; 3]);
+                let mut img = img;
+                for px in img.rgba.chunks_mut(4) {
+                    for k in 0..3 {
+                        px[k] = (px[k] as f32 * c[k]).round().min(255.0) as u8;
+                    }
+                }
+                out = Some(match out {
+                    None => img,
+                    Some(mut base) => {
+                        let img = resize(img, base.width);
+                        if img.width == base.width && img.height == base.height {
+                            for (b, o) in base.rgba.chunks_mut(4).zip(img.rgba.chunks(4)) {
+                                let a = o[3] as f32 / 255.0;
+                                for k in 0..3 {
+                                    b[k] =
+                                        (b[k] as f32 * (1.0 - a) + o[k] as f32 * a).round() as u8;
+                                }
+                                b[3] = b[3].max(o[3]);
+                            }
+                        }
+                        base
+                    }
+                });
+            }
+            self.images
+                .push(out.unwrap_or_else(|| Image::solid([0, 0, 0, 0])));
+            self.textures.insert(key, self.images.len() - 1);
+            self.images.len() - 1
+        };
+        MatInfo {
+            texture,
+            clamp: true,
+            alpha_cutoff: 0.5,
+            blend: BlendMode::Opaque,
+            depth_offset: true,
+            unlit: false,
+        }
     }
 
     /// Appends all LODs of a mesh, transformed by `xf`, as one LOD group bound to `node`.
@@ -304,6 +396,7 @@ impl<'a> Loader<'a> {
                     .material(&format!("{dir}{mat_name}.mat"))
                     .unwrap_or(MatInfo {
                         texture: 0,
+                        clamp: false,
                         alpha_cutoff: 0.0,
                         blend: BlendMode::Opaque,
                         depth_offset: false,
@@ -314,6 +407,7 @@ impl<'a> Loader<'a> {
                     out.indices.extend(f.iter().map(|&i| base + i));
                 }
                 out.batches.push(Batch {
+                    clamp: info.clamp,
                     first,
                     count: out.indices.len() as u32 - first,
                     texture: info.texture,
@@ -507,6 +601,7 @@ impl<'a> Loader<'a> {
         out.indices
             .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
         out.batches.push(Batch {
+            clamp: false,
             first,
             count: 6,
             texture: info.texture,
@@ -581,6 +676,7 @@ impl Loader<'_> {
             vertices,
             indices,
             batches: vec![Batch {
+                clamp: false,
                 first: 0,
                 count,
                 texture,
