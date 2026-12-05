@@ -41,6 +41,8 @@ pub struct AiPlane {
     pub man: crate::maneuver::Maneuver,
     /// Ticks since the last task decision (`Pilot.update` decides every 8).
     decide: u32,
+    /// Tick counter for looking around (every 32 ticks).
+    look: u32,
     /// Smoke and fire of its damaged systems.
     trails: crate::smoke::Trails,
 }
@@ -52,6 +54,10 @@ pub struct Traffic {
     pub player_army: u8,
     /// Simulation time (s), for the pilots' aim error.
     clock: f64,
+    /// The player's flight.
+    pub player_wing: Option<String>,
+    /// Enemy flights each flight has seen (`AirGroup.enemies`), by flight.
+    known: HashMap<String, std::collections::HashSet<String>>,
 }
 
 /// Regiment name -> army (1 red, 2 blue) from `PaintSchemes/regiments.ini`.
@@ -100,6 +106,8 @@ impl Traffic {
             planes: Vec::new(),
             player_army,
             clock: 0.0,
+            player_wing: m.player_wing.clone(),
+            known: HashMap::new(),
         };
         let mut by_class: HashMap<String, usize> = HashMap::new();
         for wing in &m.wings {
@@ -197,6 +205,7 @@ impl Traffic {
                         (t.planes.len() as u64 + 1) * 7919,
                     ),
                     decide: 0,
+                    look: 0,
                     trails: Default::default(),
                 });
             }
@@ -259,6 +268,8 @@ impl Traffic {
             }],
             player_army: 2,
             clock: 0.0,
+            player_wing: None,
+            known: HashMap::new(),
             planes: vec![AiPlane {
                 name: "target".into(),
                 army: 1,
@@ -276,6 +287,7 @@ impl Traffic {
                 think: 0.0,
                 man: crate::maneuver::Maneuver::new(1, 1),
                 decide: 0,
+                look: 0,
                 trails: Default::default(),
             }],
         })
@@ -395,6 +407,70 @@ impl Traffic {
         }
     }
 
+    /// Group detection (`War.checkGroupsContact`, `VisCheck.checkGroup`): every 32 ticks each
+    /// AI pilot looks at a random aircraft of each enemy flight within 20 km; a sighting is
+    /// shared with friendly flights within 12 km. Flights beyond 20 km are forgotten.
+    fn detect(&mut self, others: &[crate::maneuver::Other]) {
+        use std::collections::HashSet;
+        let lead_pos = |wing: &str| {
+            others
+                .iter()
+                .find(|o| o.wing == wing && o.ok)
+                .map(|o| o.pos)
+        };
+        let wings: HashSet<&str> = others.iter().map(|o| o.wing.as_str()).collect();
+        for (w, set) in self.known.iter_mut() {
+            if let Some(me) = lead_pos(w) {
+                set.retain(|e| lead_pos(e).is_some_and(|p| (p - me).length_squared() < 4.0e8));
+            }
+        }
+        let mut seen: Vec<(String, String)> = Vec::new();
+        for (n, p) in self.planes.iter_mut().enumerate() {
+            p.look += 1;
+            if (p.look + n as u32) % 32 != 0 || p.sim.structure.destroyed {
+                continue;
+            }
+            for &w in &wings {
+                let members: Vec<&crate::maneuver::Other> = others
+                    .iter()
+                    .filter(|o| o.wing == w && o.ok && o.army != p.army)
+                    .collect();
+                if members.is_empty()
+                    || self.known.get(&p.wing).is_some_and(|k| k.contains(w))
+                    || (members[0].pos - p.sim.pos).length_squared() > 4.0e8
+                {
+                    continue;
+                }
+                let t = members[p.man.rnd.int(0, members.len() as i32 - 1) as usize];
+                let roll = p.man.rnd.range(0.0, 100.0);
+                if crate::maneuver::sees(p.sim.pos, p.sim.ori, p.man.sk.sight, t, roll) {
+                    seen.push((p.wing.clone(), w.to_owned()));
+                }
+            }
+        }
+        for (mine, enemy) in seen {
+            let me = lead_pos(&mine);
+            let army = others.iter().find(|o| o.wing == mine).map(|o| o.army);
+            self.known
+                .entry(mine.clone())
+                .or_default()
+                .insert(enemy.clone());
+            for o in others {
+                if Some(o.army) != army || o.wing == mine {
+                    continue;
+                }
+                if let (Some(a), Some(b)) = (me, lead_pos(&o.wing)) {
+                    if (b - a).length_squared() < 1.44e8 {
+                        self.known
+                            .entry(o.wing.clone())
+                            .or_default()
+                            .insert(enemy.clone());
+                    }
+                }
+            }
+        }
+    }
+
     /// Smoke and fire trails of the AI aircraft's damaged systems.
     pub fn update_trails(&mut self, fx: &mut crate::particles::Effects) {
         for p in &mut self.planes {
@@ -490,6 +566,9 @@ impl Traffic {
                 energy: 9.81 * player.0.z + 0.5 * player.1.length_squared(),
                 t_turn: 20.0,
                 vmax_allowed: 200.0,
+                wing: self.player_wing.clone().unwrap_or_else(|| "player".into()),
+                half_span: 5.5,
+                conspicuous: false,
             });
         }
         for (n, p) in self.planes.iter().enumerate() {
@@ -506,8 +585,14 @@ impl Traffic {
                 energy: 9.81 * p.sim.pos.z + 0.5 * p.sim.vel.length_squared(),
                 t_turn: p.sim.ac.t_turn,
                 vmax_allowed: p.sim.ac.vmax_allowed,
+                wing: p.wing.clone(),
+                half_span: p.sim.ac.wingspan * 0.5,
+                conspicuous: p.guns.iter().any(|g| g.firing)
+                    || p.sim.systems.tanks.iter().any(|&t| t > 4)
+                    || p.sim.systems.engines.iter().any(|&e| e > 3),
             });
         }
+        self.detect(&others);
         let mut messages: Vec<crate::maneuver::Message> = Vec::new();
         let time_ms = (self.clock * 1000.0) as u64;
         self.clock += dt;
@@ -532,7 +617,8 @@ impl Traffic {
                 && (p.decide >= 8 || p.man.get_maneuver() == 0)
             {
                 p.decide = 0;
-                decide(p, fighter, bullet_speed.is_some(), &others);
+                let known = self.known.get(&p.wing).cloned().unwrap_or_default();
+                decide(p, fighter, bullet_speed.is_some(), &others, &known);
             }
             let fly_maneuver = alive && p.pilot.phase == Phase::Cruise && !p.man.delegate();
             let mut man_fire = [false; 4];
@@ -550,6 +636,9 @@ impl Traffic {
                 };
                 let mut ct = p.pilot.ct;
                 messages.extend(p.man.update(&mut p.sim, &mut ct, &world, dt));
+                if std::mem::take(&mut p.man.bail_out) {
+                    p.sim.bail_out();
+                }
                 ct.gear = 0.0;
                 p.pilot.ct = ct;
                 man_fire = p.man.triggers;
@@ -783,7 +872,13 @@ impl Traffic {
 /// The task layer (`Pilot.setPriorities` / `setManeuverByTask`), until `AirGroup` and the
 /// native defence tables are ported: defend when the danger felt passes the skill threshold,
 /// fighters with ammunition attack the nearest enemy they see, otherwise fly the route.
-fn decide(p: &mut AiPlane, fighter: bool, has_guns: bool, others: &[crate::maneuver::Other]) {
+fn decide(
+    p: &mut AiPlane,
+    fighter: bool,
+    has_guns: bool,
+    others: &[crate::maneuver::Other],
+    known: &std::collections::HashSet<String>,
+) {
     use crate::maneuver::*;
     let n = p.man.task;
     let ok = |id: Option<usize>| {
@@ -830,12 +925,24 @@ fn decide(p: &mut AiPlane, fighter: bool, has_guns: bool, others: &[crate::maneu
         // A maneuver under way finishes before the next task.
         return;
     }
-    let contacts: Vec<(usize, DVec3, DVec3, u8)> = others
-        .iter()
-        .filter(|o| o.ok)
-        .map(|o| (o.id, o.pos, o.vel, o.army))
-        .collect();
-    let pick = engage(p, usize::MAX - 1, fighter, &contacts).filter(|(_, attack)| *attack);
+    // A fighter group goes for the flights it has seen (`AirGroup` attack task): the nearest
+    // aircraft of a known enemy flight, kept while it flies.
+    let keep = p.man.target.filter(|t| {
+        others
+            .iter()
+            .any(|o| o.id == *t && o.ok && known.contains(&o.wing))
+    });
+    let pick = keep.map(|t| (t, true)).or_else(|| {
+        others
+            .iter()
+            .filter(|o| o.ok && o.army != p.army && known.contains(&o.wing))
+            .min_by(|a, b| {
+                (a.pos - p.sim.pos)
+                    .length_squared()
+                    .total_cmp(&(b.pos - p.sim.pos).length_squared())
+            })
+            .map(|o| (o.id, true))
+    });
     match pick {
         Some((id, _)) if fighter && has_guns => {
             p.man.target = Some(id);
@@ -853,35 +960,51 @@ fn decide(p: &mut AiPlane, fighter: bool, has_guns: bool, others: &[crate::maneu
     }
 }
 
-/// OpenIL2's stand-in for the runtime's native `doFighterDefense` (not yet specified): turn on
-/// an attacker in front, break and turn when one is close behind, extend in a military turn
-/// with an energy lead.
+/// `Pilot.setManeuverByTask` for `DEFENCE`: the situation against the attacker `d`, then the
+/// runtime's fighter defence table (`defence_table.rs`). Bombers and transports (whose native
+/// tables are not ported yet) turn hard, or break when the attacker is close behind.
 fn defence(p: &mut AiPlane, d: &crate::maneuver::Other, fighter: bool) {
     use crate::maneuver::*;
+    let fwd = p.sim.ori * DVec3::X;
+    let mine = glam::DQuat::from_rotation_z(fwd.y.atan2(fwd.x));
     let rel = d.pos - p.sim.pos;
-    let heading =
-        glam::DQuat::from_rotation_z((p.sim.ori * DVec3::X).y.atan2((p.sim.ori * DVec3::X).x));
-    let local = heading.inverse() * rel;
     let dist = rel.length();
-    let on_back = local.x < 0.0 && dist < 2000.0;
-    let near = dist < 300.0;
-    let de = (9.81 * p.sim.pos.z + 0.5 * p.sim.vel.length_squared() - d.energy) * 0.1019;
+    let vec_danger = (mine.inverse() * rel).normalize_or_zero();
+    let on_me = (d.ori.inverse() * -rel).normalize_or_zero();
+    let closing = (mine.inverse() * (d.vel - p.sim.vel)).length();
+    let energy = 9.81 * p.sim.pos.z + 0.5 * p.sim.vel.length_squared();
+    let de = (energy - d.energy) * 0.1019;
+    let alt = p.man.alt();
     if !fighter {
-        p.man.set_maneuver(if on_back && near { 7 } else { 14 });
+        let on_back = vec_danger.x < 0.0 && dist < 2000.0;
+        p.man
+            .set_maneuver(if on_back && dist < 300.0 { 7 } else { 14 });
         return;
     }
-    if !on_back {
+    let speed_kmh = p.sim.vel.length() * 3.6;
+    let s = crate::defence_table::Situation {
+        de,
+        danger_x: vec_danger.x,
+        on_me_x: on_me.x,
+        dist,
+        closing,
+        alt,
+        skill: p.man.skill,
+        courage: p.man.sk.courage,
+        flying: p.man.sk.flying,
+        // The runtime compares the speed in km/h with `V_turn` in m/s (as is).
+        turn_better: p.sim.ac.t_turn < d.t_turn && (speed_kmh - p.sim.ac.v_turn).abs() < 100.0,
+        dive_better: false,
+    };
+    let rnd = &mut p.man.rnd;
+    let (n, ms) =
+        crate::defence_table::fighter_defence(&s, &mut |k| rnd.int(0, k as i32 - 1) as u32);
+    if ms[0] == ATTACK || ms[..n].contains(&ATTACK) || ms[..n].contains(&ATTACK_HARD) {
         p.man.target = Some(d.id);
-        p.man.set_maneuver(ATTACK);
-    } else if near {
-        p.man.set_maneuver(7);
-        p.man.push(14);
-    } else if de > 200.0 {
-        p.man.set_maneuver(15);
-    } else {
-        p.man.set_maneuver(14);
-        p.man.push(ATTACK);
-        p.man.target = Some(d.id);
+    }
+    p.man.set_maneuver(ms[0]);
+    for &m in &ms[1..n] {
+        p.man.push(m);
     }
 }
 

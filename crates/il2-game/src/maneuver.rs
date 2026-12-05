@@ -141,6 +141,54 @@ pub struct Other {
     pub energy: f64,
     pub t_turn: f64,
     pub vmax_allowed: f64,
+    /// Its flight (mission wing).
+    pub wing: String,
+    pub half_span: f64,
+    /// Smoking, burning or firing: easier to see.
+    pub conspicuous: bool,
+}
+
+/// `VisCheck.commonCheck` for group detection: whether `me` (sight sub-skill `sight`, nose
+/// along `fwd`) notices `t` this look. `p_rand` is a uniform 0..100 draw.
+pub fn sees(me_pos: DVec3, me_ori: DQuat, sight: i32, t: &Other, p_rand: f64) -> bool {
+    let rel = t.pos - me_pos;
+    let dist = rel.length();
+    let half = t.half_span.max(0.5);
+    let ang = half.atan2(dist) / half;
+    if ang < 1.5e-4 {
+        return false;
+    }
+    let mut k = (ang * 4000.0).powi(5).min(50.0);
+    if t.conspicuous {
+        k *= 10.0;
+    }
+    let dir = rel.normalize_or_zero();
+    let body = me_ori.inverse() * rel;
+    let bodyn = body.normalize_or_zero();
+    let horizon = me_pos.z * -1.296e-5;
+    let sky = dir.z >= horizon;
+    let f = if dir.z < -0.9 {
+        0.1
+    } else if bodyn.x > 0.9 {
+        if sky {
+            3.0
+        } else {
+            1.2
+        }
+    } else if bodyn.x > -0.5 {
+        if sky {
+            1.3
+        } else {
+            0.5
+        }
+    } else if sky {
+        0.2
+    } else {
+        0.05
+    };
+    let s = sight as f64;
+    let p = s * 0.3 * f + (s + 1.0) * 0.5 * f * k;
+    p_rand <= p
 }
 
 /// What the world offers a pilot this tick.
@@ -232,6 +280,13 @@ pub struct Maneuver {
     forw_accel: f64,
     /// Guns held this step (trigger groups 0..3).
     pub triggers: [bool; 4],
+    /// The pilot gave up and jumps (`hitDaSilk`); the caller bails the crew out.
+    pub bail_out: bool,
+    sin_kren: f64,
+    bank_angle: f64,
+    desired_alt: f64,
+    old_error: f64,
+    tmpi: i32,
     pub rnd: Rnd,
 }
 
@@ -291,8 +346,19 @@ impl Maneuver {
             prev_vx: 0.0,
             forw_accel: 0.0,
             triggers: [false; 4],
+            bail_out: false,
+            sin_kren: 0.0,
+            bank_angle: 0.0,
+            desired_alt: 0.0,
+            old_error: 0.0,
+            tmpi: 0,
             rnd,
         }
+    }
+
+    /// Height over the ground at the last step (`Alt`).
+    pub fn alt(&self) -> f64 {
+        self.alt
     }
 
     pub fn get_maneuver(&self) -> i32 {
@@ -1495,9 +1561,660 @@ impl Maneuver {
                     self.pop();
                 }
             }
+            9 => {
+                self.set_speed_mode(4);
+                self.sm_const_speed = 100.0;
+                let d = wrap180(if kren > 0.0 {
+                    kren - 50.0
+                } else {
+                    kren - 310.0
+                });
+                fm.ct.aileron = -0.01 * d;
+                // The runtime tests the load against the elevator value it just set (as is).
+                let e = (-10.0 - tang) * 0.05;
+                fm.ct.elevator = e;
+                if fm.overload() < 1.0 / e.to_radians().cos().abs().max(0.05) {
+                    fm.ct.elevator += dt;
+                } else {
+                    fm.ct.elevator -= dt;
+                }
+                if self.alt < 100.0 {
+                    self.push(LEVEL_PLANE);
+                    self.pop();
+                } else if self.mn_time > 5.0 {
+                    self.pop();
+                }
+            }
+            11 => {
+                self.set_speed_mode(8);
+                let fast_down = !(fm.s.vel.z > 0.0) && !(fm.speed() * 3.6 < 270.0);
+                let d = if kren.abs() >= 90.0 {
+                    fm.ct.aileron = 0.04 * (180.0 - kren.abs());
+                    if tang <= -25.0 {
+                        if fast_down {
+                            -0.04
+                        } else {
+                            0.04
+                        }
+                    } else {
+                        0.33
+                    }
+                } else {
+                    fm.ct.aileron = -0.04 * kren;
+                    if fast_down {
+                        0.04
+                    } else {
+                        -0.04
+                    }
+                };
+                fm.ct.elevator = fm.ct.elevator * 0.9 + d * 0.1;
+                if self.alt < 120.0 || self.mn_time > 4.0 {
+                    self.pop();
+                }
+            }
+            28 => {
+                // Wave-out: pull up hard, then push over into a dive.
+                if self.first {
+                    self.direction = self.rnd.range(-25.0, 25.0);
+                    self.set_speed_mode(6);
+                    fm.ct.rudder = self.rnd.range(-0.22, 0.22);
+                    self.submaneuver = 0;
+                    if fm.speed() < vmin * 1.5 {
+                        self.pop();
+                        return;
+                    }
+                }
+                fm.ct.aileron = -0.04 * (kren - self.direction);
+                let sk = self.skill as f64;
+                if self.submaneuver == 0 {
+                    self.max_aoa = 12.0 + sk;
+                    if !(fm.aoa() > self.max_aoa) && !(fm.ct.elevator > 1.0) {
+                        fm.ct.elevator += 3.3 * dt;
+                    } else {
+                        fm.ct.elevator -= 0.6 * dt;
+                    }
+                    if tang > 40.0 + 5.1 * sk {
+                        self.submaneuver += 1;
+                    }
+                } else {
+                    if self.submaneuver == 1 {
+                        self.direction = self.rnd.range(-25.0, 25.0);
+                        fm.ct.rudder = self.rnd.range(-0.75, 0.75);
+                        self.submaneuver += 1;
+                    }
+                    self.max_aoa = 12.0 + 5.0 * sk;
+                    if !(fm.aoa() < -self.max_aoa) && !(fm.ct.elevator < -1.0) {
+                        fm.ct.elevator -= 3.3 * dt;
+                    } else {
+                        fm.ct.elevator += 0.6 * dt;
+                    }
+                    if tang < -45.0 {
+                        self.pop();
+                        return;
+                    }
+                }
+                if self.mn_time > 3.0 {
+                    self.pop();
+                }
+            }
+            29 => {
+                // Sinus: hard turns against the attacker's turn, power off when he is close.
+                let Some(d) = self.danger.and_then(|d| world.get(d)).cloned() else {
+                    self.pop();
+                    return;
+                };
+                if self.first {
+                    self.set_speed_mode(9);
+                    self.sub_man_count = 0;
+                }
+                if self.sub_man_count == 0 {
+                    let dw = d.ori * d.w;
+                    let k = self.rnd.range(60.0, 90.0);
+                    self.sin_kren = if dw.z > 0.0 { -k } else { k };
+                }
+                let de = (fm.energy() - d.energy) * 0.1019;
+                if (fm.s.pos - d.pos).length_squared() < 5000.0 || de < -200.0 {
+                    self.set_speed_mode(8);
+                    fm.ct.throttle = 0.0;
+                } else {
+                    self.set_speed_mode(9);
+                }
+                fm.ct.flaps = if fm.speed() < 80.0 {
+                    1.0
+                } else if fm.speed() < 120.0 {
+                    0.33
+                } else {
+                    0.2
+                };
+                fm.ct.aileron = -0.08 * (kren + self.sin_kren);
+                fm.ct.elevator = 0.9;
+                fm.ct.rudder = 0.0;
+                self.sub_man_count += 1;
+                if self.sub_man_count > 15 {
+                    self.sub_man_count = 0;
+                }
+                if self.mn_time > 10.0 {
+                    self.pop();
+                }
+            }
+            30 => {
+                self.push(14);
+                self.push(18);
+                self.pop();
+            }
+            31 => {
+                self.push(14);
+                self.push(19);
+                self.pop();
+            }
+            32 => self.zigzag_spit(fm, world, dt),
+            33 => self.half_loop_down_135(fm, dt),
+            34 => {
+                // Hartmann redout: bunt into a steep dive.
+                if self.first {
+                    if self.alt < 500.0 {
+                        self.pop();
+                        return;
+                    }
+                    self.direction = tang;
+                    self.set_speed_mode(9);
+                }
+                let d = kren - if kren > 0.0 { 35.0 } else { -35.0 };
+                fm.ct.aileron = -0.04 * d;
+                fm.ct.rudder = if kren > 0.0 { 1.0 } else { -1.0 };
+                fm.ct.elevator = -1.0;
+                if self.direction > tang + 45.0 || tang < -60.0 || self.mn_time > 4.0 {
+                    self.pop();
+                }
+            }
+            35 => {
+                // A full roll.
+                if self.first {
+                    self.direction = kren;
+                    self.submaneuver = if kren > 0.0 { 1 } else { -1 };
+                    self.tmpi = 0;
+                    self.set_speed_mode(9);
+                }
+                fm.ct.aileron = self.submaneuver as f64;
+                fm.ct.rudder = 0.0;
+                let k = 0.01111 * (90.0 - kren.abs());
+                fm.ct.elevator = if kren > -90.0 && kren < 90.0 {
+                    -0.08 * k * (tang - 3.0)
+                } else {
+                    0.08 * k * (tang - 3.0)
+                };
+                if kren * self.direction < 0.0 {
+                    self.tmpi = 1;
+                }
+                let past = if self.submaneuver <= 0 {
+                    kren < self.direction
+                } else {
+                    kren > self.direction
+                };
+                if (self.tmpi == 1 && past) || self.mn_time > 17.5 {
+                    self.pop();
+                }
+            }
+            36 | 37 => {
+                if self.first {
+                    if fm.speed() < vmax * 0.5 {
+                        self.pop();
+                        return;
+                    }
+                    self.submaneuver = 0;
+                    self.direction = self.rnd.range(-30.0, 80.0);
+                    self.set_speed_mode(9);
+                }
+                self.max_aoa = if fm.s.vel.z > 0.0 { 14.0 } else { 24.0 };
+                match self.submaneuver {
+                    0 => {
+                        fm.ct.aileron = -0.04 * kren;
+                        fm.ct.rudder = -0.1 * fm.aos();
+                        if kren.abs() < 45.0 {
+                            self.submaneuver += 1;
+                        }
+                    }
+                    1 => {
+                        fm.ct.aileron = 0.0;
+                        if !(fm.overload() > self.max_g)
+                            && !(fm.aoa() > self.max_aoa)
+                            && !(fm.ct.elevator > 1.0)
+                        {
+                            fm.ct.elevator += 0.8 * dt;
+                        } else {
+                            fm.ct.elevator -= 0.4 * dt;
+                        }
+                        if tang > self.direction {
+                            self.submaneuver += 1;
+                        }
+                        if fm.speed() < vmin * 1.25 {
+                            self.pop();
+                        }
+                    }
+                    _ => {
+                        let next = if self.maneuver != 36 { 35 } else { 7 };
+                        self.push(next);
+                        self.pop();
+                    }
+                }
+            }
+            38 => {
+                if self.first {
+                    fm.ct.rudder = if kren > 0.0 { 1.0 } else { -1.0 };
+                }
+                fm.ct.aileron = (fm.ct.aileron - 0.02 * kren).clamp(-0.1, 0.1);
+                fm.ct.elevator =
+                    (fm.speed() * 3.6 - 180.0 - tang * 10.0 - fm.s.vel.z * 5.0) * 0.004;
+                if self.mn_time > 3.5 {
+                    self.pop();
+                }
+            }
+            39 => {
+                self.set_speed_mode(6);
+                fm.ct.aileron = -0.04 * kren;
+                fm.ct.elevator = -0.04 * (tang + 10.0);
+                fm.ct.rudder = if fm.ct.rudder > 0.1 {
+                    0.8
+                } else if fm.ct.rudder < -0.1 {
+                    -0.8
+                } else if kren > 0.0 {
+                    1.0
+                } else {
+                    -1.0
+                };
+                if fm.speed() > vmax || self.mn_time > 7.0 {
+                    self.pop();
+                }
+            }
+            40 => {
+                self.push(39);
+                self.push(GAIN);
+                self.pop();
+            }
+            41 => {
+                self.push(13);
+                self.push(18);
+                self.pop();
+            }
+            42 => {
+                self.push(19);
+                self.push(GAIN);
+                self.pop();
+            }
+            77 => self.turn_hard(fm, world, dt),
+            83 => {
+                // Barrel roll with full rudder, power off unless the attacker is close.
+                if self.first || self.sub_man_count == 0 {
+                    self.sub_man_count += 1;
+                    self.submaneuver = if kren > 0.0 { 1 } else { -1 };
+                    self.direction = self.rnd.range(0.25, 4.7);
+                    let close = self
+                        .danger
+                        .and_then(|d| world.get(d))
+                        .is_some_and(|d| (d.pos - fm.s.pos).length() <= 150.0);
+                    if close {
+                        self.set_speed_mode(9);
+                    } else {
+                        self.set_speed_mode(8);
+                        fm.ct.throttle = 0.0;
+                    }
+                    self.da = if kren < 0.0 { -1.0 } else { kren };
+                }
+                fm.ct.rudder = -(self.submaneuver as f64);
+                if fm.aoa() < fm.aoa_crit() * 0.8 {
+                    fm.ct.elevator = 1.0;
+                } else {
+                    fm.ct.elevator -= 0.1 * dt;
+                }
+                fm.ct.aileron = 0.5 + self.da / (2.0 + self.mn_time);
+                if self.mn_time > self.direction || self.alt < 100.0 {
+                    self.pop();
+                }
+            }
+            87 => self.ivan(fm, world, dt),
+            95 => {
+                // Panic: a hard turn, then maybe freeze or jump.
+                self.set_speed_mode(7);
+                self.sm_const_power = 0.98;
+                if fm.overload() < 1.0 / kren.to_radians().cos().abs().max(0.05) {
+                    fm.ct.elevator += dt;
+                }
+                let d = wrap180(if kren > 0.0 {
+                    kren - 70.0
+                } else {
+                    kren - 290.0
+                });
+                fm.ct.aileron = -0.015 * d;
+                fm.ct.rudder = -0.1 * fm.aos();
+                let ss = self.sk.sub_skill;
+                if self.mn_time > (16.0 - ss as f64) * 0.125 {
+                    if ss <= 7 && self.rnd.int(0, 1000) >= 50 - 3 * ss {
+                        if self.rnd.int(0, 1000) < 30 - 4 * ss
+                            || (self.rnd.int(0, 100) < 20 && self.alt < 200.0)
+                        {
+                            self.bail_out = true;
+                            self.task = TASK_NONE;
+                        } else if self.rnd.int(0, 1000) >= 50 - 3 * ss {
+                            self.pop();
+                        } else {
+                            self.push(96);
+                            self.pop();
+                        }
+                    } else {
+                        self.pop();
+                    }
+                }
+            }
+            96 => {
+                // Frozen: wings level, nose level.
+                fm.ct.aileron = -0.04 * kren;
+                fm.ct.elevator = -0.04 * tang;
+                fm.ct.rudder = 0.0;
+                let ss = self.sk.sub_skill;
+                if self.mn_time > (10.0 - ss as f64) * 0.5 {
+                    if self.rnd.int(0, 1000) < 20 - 4 * ss {
+                        self.bail_out = true;
+                        self.task = TASK_NONE;
+                    }
+                    self.pop();
+                }
+            }
             _ => {
                 // Not ported yet: back to what was below it.
                 self.pop();
+            }
+        }
+    }
+
+    /// `ZIGZAG_SPIT` (32): roll inverted, pull down, then reverse and climb away.
+    fn zigzag_spit(&mut self, fm: &mut Fm, world: &World, dt: f64) {
+        if self.first {
+            self.set_speed_mode(6);
+            self.submaneuver = 0;
+            self.direction = 178.0 - self.rnd.range(0.0, 8.0) * self.skill as f64;
+        }
+        self.max_aoa = if fm.s.vel.z > 0.0 { 14.0 } else { 24.0 };
+        let mut dist = 0.0;
+        let mut ve = DVec3::ZERO;
+        let mut vpl = DVec3::X;
+        let danger = self.danger.and_then(|d| world.get(d)).cloned();
+        if let Some(d) = &danger {
+            let rel = d.pos - fm.s.pos;
+            dist = rel.length();
+            ve = fm.to_body(rel);
+            vpl = fm.to_body(d.vel).normalize_or_zero();
+        }
+        let kren = fm.kren();
+        let tang = fm.tangage();
+        let sk = self.skill;
+        if self.submaneuver == 0 {
+            let d = -0.08 * wrap180(kren - 180.0);
+            fm.ct.aileron = d;
+            fm.ct.rudder = if d > 0.0 { 1.0 } else { -1.0 };
+            fm.ct.elevator = 0.011111111 * kren.abs();
+            if self.mn_time > 2.0 || kren.abs() > self.direction {
+                self.submaneuver += 1;
+                fm.ct.rudder = self.rnd.range(-0.5, 0.5);
+                self.direction = self.rnd.range(-60.0, -30.0);
+                self.mn_time = 0.5;
+            }
+        } else if self.submaneuver == 1 {
+            fm.ct.aileron = -0.04 * wrap180(kren - 180.0);
+            if tang > self.direction + 5.0 && fm.overload() < self.max_g && fm.aoa() < self.max_aoa
+            {
+                fm.ct.elevator = fm.ct.elevator.max(0.0) + dt;
+            } else {
+                fm.ct.elevator = fm.ct.elevator.min(0.0) - dt;
+            }
+            if self.mn_time > 2.0 && tang < self.direction + 20.0 {
+                self.submaneuver += 1;
+            }
+            if let Some(d) = &danger {
+                if sk >= 2 && tang < -30.0 && vpl.x > 0.9986295 {
+                    self.submaneuver += 1;
+                }
+                let d_tang = (d.ori * DVec3::X).z.clamp(-1.0, 1.0).asin().to_degrees();
+                if sk >= 3 && tang.abs() > 145.0 && d_tang.abs() > 135.0 && dist < 400.0 {
+                    self.submaneuver += 1;
+                }
+            }
+        } else {
+            if self.submaneuver == 2 {
+                self.direction = self.rnd.range(-60.0, 60.0);
+                self.set_speed_mode(6);
+                self.submaneuver += 1;
+            }
+            if self.submaneuver == 3 {
+                let d = kren - self.direction;
+                fm.ct.aileron = -0.04 * d;
+                fm.ct.rudder = if d > 0.0 { 1.0 } else { -1.0 };
+                fm.ct.elevator = 0.5;
+                if d.abs() < 4.0 + 3.0 * sk as f64 {
+                    self.submaneuver += 1;
+                }
+            } else {
+                if self.submaneuver == 4 {
+                    self.direction *= self.rnd.range(0.5, 1.0);
+                    self.set_speed_mode(6);
+                    self.submaneuver += 1;
+                }
+                fm.ct.aileron = -0.04 * (kren - self.direction);
+                fm.ct.rudder = -0.1 * fm.aos();
+                if !(fm.overload() > self.max_g)
+                    && !(fm.aoa() > self.max_aoa)
+                    && !(fm.ct.elevator > 1.0)
+                    && !(tang > 40.0)
+                {
+                    fm.ct.elevator += 1.6 * dt;
+                } else {
+                    fm.ct.elevator -= 0.8 * dt;
+                }
+                if tang > 80.0 || self.mn_time > 4.0 || fm.speed() < fm.s.ac.vmin * 1.5 {
+                    self.pop();
+                    return;
+                }
+                if danger.is_some() && (ve.z < -1.0 || dist > 600.0 || vpl.x < 0.78801) {
+                    self.pop();
+                    return;
+                }
+            }
+        }
+        if self.alt < -7.0 * fm.s.vel.z {
+            self.pop();
+        }
+    }
+
+    /// `HALF_LOOP_DOWN_135` (33): roll to 107–160° of bank and pull down through.
+    fn half_loop_down_135(&mut self, fm: &mut Fm, dt: f64) {
+        if self.first {
+            if self.alt < 1000.0 {
+                self.pop();
+                return;
+            }
+            self.submaneuver = 0;
+            let side = if self.rnd.uniform() < 0.5 { -1.0 } else { 1.0 };
+            self.direction = side * self.rnd.range(107.0, 160.0);
+        }
+        self.max_aoa = if fm.s.vel.z > 0.0 { 14.0 } else { 24.0 };
+        let kren = fm.kren();
+        let tang = fm.tangage();
+        let pull = |m: &Self, fm: &mut Fm, lim: f64, up: f64, down: f64| {
+            if !(fm.overload() > m.max_g) && !(fm.aoa() > m.max_aoa) && !(fm.ct.elevator > lim) {
+                fm.ct.elevator += up * dt;
+            } else {
+                fm.ct.elevator -= down * dt;
+            }
+        };
+        match self.submaneuver {
+            0 => {
+                if kren.abs() >= 45.0 {
+                    pull(self, fm, 1.0, 1.2, 0.2);
+                } else {
+                    fm.ct.elevator = 0.0055555557 * kren.abs();
+                }
+                let d = kren - self.direction;
+                fm.ct.aileron = -0.04 * d;
+                fm.ct.rudder = -0.1 * fm.aos();
+                if d.abs() < 4.0 + self.skill as f64 {
+                    self.submaneuver += 1;
+                }
+            }
+            1 => {
+                self.set_speed_mode(7);
+                self.sm_const_power = 0.5;
+                fm.ct.aileron = 0.0;
+                fm.ct.rudder = -0.1 * fm.aos();
+                pull(self, fm, 1.0, 1.2, 0.2);
+                if tang < -60.0 {
+                    self.submaneuver += 1;
+                }
+            }
+            _ => {
+                if tang > -45.0 {
+                    fm.ct.aileron = -0.04 * kren;
+                    self.set_speed_mode(9);
+                    self.max_aoa = 7.0;
+                }
+                fm.ct.rudder = -0.1 * fm.aos();
+                pull(self, fm, 1.0, 0.4, 0.8);
+                if tang > fm.aoa() - 10.0 || fm.s.vel.z > -1.0 {
+                    self.pop();
+                    return;
+                }
+            }
+        }
+        if self.alt < -7.0 * fm.s.vel.z {
+            self.pop();
+        }
+    }
+
+    /// `TURN_HARD` (77): a maximum-performance level turn at ±72° of bank, the bank trimmed to
+    /// hold the height it started at.
+    fn turn_hard(&mut self, fm: &mut Fm, world: &World, dt: f64) {
+        let _ = world;
+        let kren = fm.kren();
+        match self.submaneuver {
+            0 => {
+                self.desired_alt = fm.s.pos.z;
+                self.bank_angle = if self.rnd.int(0, 100) <= 50 {
+                    288.0
+                } else {
+                    72.0
+                };
+                self.submaneuver += 1;
+            }
+            1 => {
+                if self.rnd.int(0, 100) >= 30 {
+                    self.set_speed_mode(11);
+                } else {
+                    let k = self.rnd.range(0.4, 0.8);
+                    self.set_speed_mode(4);
+                    self.sm_const_speed = fm.s.ac.vmax * k;
+                }
+                self.submaneuver += 1;
+            }
+            _ => {
+                let err = fm.s.pos.z - self.desired_alt;
+                let trend = err - self.old_error;
+                self.old_error = err;
+                if fm.overload() < 2.5 + 1.0 / kren.to_radians().cos().abs().max(0.05)
+                    && fm.aoa() < fm.aoa_crit() * 0.95
+                {
+                    fm.ct.elevator = 1.0;
+                } else {
+                    fm.ct.elevator -= 0.1 * dt;
+                }
+                let more = |b: &mut f64, k: f64| {
+                    if *b > 180.0 {
+                        *b -= k;
+                    } else {
+                        *b += k;
+                    }
+                };
+                if err > 0.0 {
+                    if trend > 0.0 {
+                        more(&mut self.bank_angle, 0.5);
+                    } else if trend < 0.0 {
+                        more(&mut self.bank_angle, -0.4);
+                    }
+                } else if err < 0.0 {
+                    if trend < 0.0 {
+                        more(&mut self.bank_angle, -0.5);
+                    } else if trend > 0.0 {
+                        more(&mut self.bank_angle, 0.4);
+                    }
+                }
+                let mut d = kren - self.bank_angle;
+                if d < -180.0 {
+                    d += 360.0;
+                }
+                fm.ct.aileron = -0.01 * d;
+                fm.ct.rudder = -0.1 * fm.aos();
+            }
+        }
+        if fm.aoa() > fm.aoa_crit() {
+            self.pop();
+            return;
+        }
+        if self.mn_time > 20.0 {
+            self.mn_time = 0.0;
+            if self.danger_aggressiveness < 0.8 {
+                self.push(ATTACK_HARD);
+            }
+            self.pop();
+        }
+    }
+
+    /// `IVAN` (87): snap into a steep bank against the attacker's turn, pull, then push away.
+    fn ivan(&mut self, fm: &mut Fm, world: &World, dt: f64) {
+        let kren = fm.kren();
+        match self.submaneuver {
+            0 => {
+                if self.sub_man_count == 0 {
+                    if let Some(d) = self.danger.and_then(|d| world.get(d)) {
+                        let dw = d.ori * d.w;
+                        let k = self.rnd.range(75.0, 90.0);
+                        self.sin_kren = if dw.z > 0.0 { -k } else { k };
+                    }
+                }
+                self.set_speed_mode(8);
+                fm.ct.aileron = -0.2 * (kren + self.sin_kren);
+                self.sub_man_count += 1;
+                if self.sub_man_count > 16 + self.rnd.int(0, 14) {
+                    self.sub_man_count = 0;
+                    self.submaneuver += 1;
+                }
+            }
+            1 => {
+                self.sub_man_count += 1;
+                fm.ct.aileron = 0.0;
+                fm.ct.flaps = 0.2;
+                if fm.aoa() < fm.aoa_crit() * 0.8 {
+                    fm.ct.elevator = 1.0;
+                } else {
+                    fm.ct.elevator -= 0.02 * dt;
+                }
+                if self.sub_man_count > 32 {
+                    self.set_speed_mode(11);
+                }
+                if self.sub_man_count > 75 + self.rnd.int(0, 30) {
+                    self.sin_kren = self.rnd.range(-270.0, 90.0);
+                    fm.ct.flaps = 0.0;
+                    self.sub_man_count = 0;
+                    self.submaneuver += 1;
+                }
+            }
+            _ => {
+                self.sub_man_count += 1;
+                fm.ct.aileron = -0.2 * (kren + self.sin_kren);
+                self.set_speed_mode(8);
+                fm.ct.rudder = -fm.ct.aileron;
+                fm.ct.elevator = -1.0;
+                if self.sub_man_count > 18 + self.rnd.int(0, 18) {
+                    self.sub_man_count = 0;
+                    self.submaneuver = 0;
+                    self.pop();
+                }
             }
         }
     }

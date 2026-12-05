@@ -197,9 +197,58 @@ low 16 bits of the time in ms, it is `k·sin(0.003·t)` for axis 0 (vertical) an
 **Danger coefficient** `nDanCoeff(dE, a, d)`:
 `max(0, 7·10⁻⁵·(a − 0.7)) · max(0, 1500 − d) · clamp(1 + 0.00125·dE, 0.8, 1.3)`.
 
-`nShakeMe` adds small random moments (a hand-shake wobble). OpenIL2 leaves it out. The
-defence choices (`doFighterDefense`, `doStormovikDefense`, `doTransportDefense`) are native
-decision tables in `DT.dll` and still to be specified.
+`nShakeMe`, `nSmackMe` and `nFullPants` add small random moments or panic switches whose
+JNI arguments the decompile does not show. OpenIL2 leaves them out.
+
+### Fighter defence (`doFighterDefense`, native)
+
+Inputs from `Pilot.fighterDefence`:
+- `dE`, the energy lead in kgm/kg;
+- the danger's x in our heading frame and our x in its body frame (`onMe`);
+- distance, relative speed, height over the ground;
+- skill, courage, flying;
+- whether we turn better (`T_turn` smaller and `|km/h − V_turn| < 100`, the runtime comparing
+  km/h with m/s) and whether we dive better.
+
+The result is one to three maneuvers: the first is flown, the others are pushed (so they come
+back last first). All comparisons are in single precision.
+- **Skill 0**: danger ahead (x > 0.9) → `ATTACK`. Otherwise with `flying == 0` and a 1000-draw
+  below 30 the pilot panics: 95 with courage 2, else 96. Otherwise a 16-way draw.
+- **Skills 1–3**: a region picks a row, then one `rand() % n` draw picks the response. The
+  distance term `t(d)` is 0 within 200 m and beyond 800 m, else `d/300 − 0.6667` up to
+  500 m and `2.6667 − d/300` beyond.
+  - `dE > 500`: danger ahead → attack. Otherwise the row depends on whether
+    `onMe > 0.9` and `t² < 0.04`.
+  - `dE > 200`: the same, with `0.04 < t²`.
+  - `dE ≤ −250`: rows by height (≤ 350, ≤ 1100 or exactly 3500, below 3500, above).
+  - Otherwise: danger ahead → attack. Relative speed ≥ 50 or `onMe ≤ 0.8` gives two rows
+    (`onMe > 0.8` or not; the second is 67, followed by 85 when the pilot dives better).
+    Otherwise rows by `t² ≥ 0.04` and height (`> 3500`, `> 1100`, `≥ 350`, below; for small
+    `t²`, `1100 < h < 3500`, `≤ 350`, other).
+
+The rows themselves are measured data in `il2-game/src/defence_table.rs` (19 regions × 3
+skills × 2 × 2 flags × up to 18 draws). OpenIL2 measured them from the runtime's own
+function and checked the region rules and table against it on 200 000 random situations,
+boundaries included, with no difference. Better pilots chain more maneuvers (the count follows
+the skill in most rows). `TypeBNZFighter` is not yet known to OpenIL2, so "dives better" is
+false.
+
+### Seeing other flights (`War.checkGroupsContact`, `VisCheck`)
+
+Flights whose leaders are within 20 km may notice each other. Every 32 ticks each pilot looks
+at a random member of each enemy flight it hasn't seen (`commonCheck`):
+- apparent size `a = atan(halfspan/d)/halfspan`; nothing below 1.5·10⁻⁴;
+- `k = min((4000·a)⁵, 50)`, ×10 when the target smokes, burns or fires;
+- by where it is: steeply below 0.1; ahead (body x > 0.9) 3 against the sky, else 1.2; sides
+  (x > −0.5) 1.3 or 0.5; behind 0.2 or 0.05. "Against the sky" means the direction's z is at
+  least `−1.296·10⁻⁵·height`. A turret watching that way multiplies the factor.
+- It is seen when `U(0, 100) ≤ sight·0.3·f + (sight + 1)/2·f·k`.
+
+A sighting is shared with friendly flights within 12 km, and flights beyond 20 km are dropped.
+OpenIL2 does not yet model the sun's light, clouds or the own aircraft blocking the view.
+Fighters attack the nearest aircraft of a flight they know (in the runtime `AirGroup` picks
+target groups and assigns targets per aircraft; that part is still to port).
+
 
 ### Ported so far (`il2-game/src/maneuver.rs`)
 

@@ -5,6 +5,7 @@ mod blast;
 mod cockpit;
 mod damage;
 mod deck;
+mod defence_table;
 mod devicelink;
 mod dgen;
 mod effects;
