@@ -143,6 +143,9 @@ pub struct Other {
     pub vmax_allowed: f64,
     /// Its flight (mission wing).
     pub wing: String,
+    /// Busy with a maneuver of its own (not to be followed).
+    pub busy: bool,
+    pub aoa: f64,
     pub half_span: f64,
     /// Smoking, burning or firing: easier to see.
     pub conspicuous: bool,
@@ -282,6 +285,12 @@ pub struct Maneuver {
     pub triggers: [bool; 4],
     /// The pilot gave up and jumps (`hitDaSilk`); the caller bails the crew out.
     pub bail_out: bool,
+    /// The aircraft this one keeps formation on, its slot (`followOffset`: back, right, down,
+    /// metres) and the slow drift around it.
+    pub leader: Option<usize>,
+    pub follow_offset: DVec3,
+    follow_targ_shift: DVec3,
+    follow_cur_shift: DVec3,
     sin_kren: f64,
     bank_angle: f64,
     desired_alt: f64,
@@ -347,6 +356,10 @@ impl Maneuver {
             forw_accel: 0.0,
             triggers: [false; 4],
             bail_out: false,
+            leader: None,
+            follow_offset: DVec3::new(25.0, 25.0, 0.0),
+            follow_targ_shift: DVec3::ZERO,
+            follow_cur_shift: DVec3::ZERO,
             sin_kren: 0.0,
             bank_angle: 0.0,
             desired_alt: 0.0,
@@ -376,7 +389,7 @@ impl Maneuver {
 
     /// Whether the ported autopilot flies this step (waypoint and formation flight).
     pub fn delegate(&self) -> bool {
-        matches!(self.maneuver, NONE | WAYPOINT | FOLLOW | TAKEOFF)
+        matches!(self.maneuver, NONE | WAYPOINT | TAKEOFF)
     }
 
     fn is_tick(&self, n: u64, k: u64) -> bool {
@@ -1131,8 +1144,66 @@ impl Maneuver {
         let vmin = fm.s.ac.vmin;
         let vmax = fm.s.ac.vmax;
         match self.maneuver {
-            NONE | WAYPOINT | FOLLOW | TAKEOFF => {
+            NONE | WAYPOINT | TAKEOFF => {
                 self.set_speed_mode(3);
+            }
+            FOLLOW => self.follow(fm, world, dt),
+            45 => {
+                // Hang on: circle gently at the waypoint's height.
+                self.set_speed_mode(7);
+                self.sm_const_power = 0.8;
+                let d = wrap180(if kren > 0.0 {
+                    kren - 25.0
+                } else {
+                    kren - 335.0
+                });
+                fm.ct.aileron = -0.01 * d;
+                fm.ct.elevator = -0.04 * (tang - 1.0) + 0.002 * (world.way_z - fm.s.pos.z + 250.0);
+                if self.mn_time > 60.0 {
+                    self.mn_time = 0.0;
+                    self.pop();
+                }
+            }
+            48 => {
+                let k = self
+                    .rnd
+                    .range(1.0, 1.0 + 2.0 / (1.0 + self.sk.sub_skill as f64));
+                if self.mn_time >= k {
+                    self.pop();
+                }
+            }
+            53 => self.far_follow(fm, world),
+            82 => {
+                // Be near, low: stay with a slow or low leader.
+                let Some(l) = self.leader.and_then(|l| world.get(l)).cloned() else {
+                    self.set_maneuver(NONE);
+                    return;
+                };
+                let frame = Self::flight_frame(l.vel, 4.0);
+                let mut aim = l.pos - frame * (self.follow_offset - DVec3::new(300.0, 0.0, 0.0));
+                aim.z -= self.follow_offset.z;
+                let dist = (aim - fm.s.pos).length();
+                self.aim(fm, aim - fm.s.pos);
+                self.far_turn_to_direction(fm, 4.0);
+                let slow = l.vel.length() < fm.s.ac.vmin * 1.5;
+                self.set_speed_mode(if slow || dist > 200.0 { 10 } else { 1 });
+                self.tail_for_staying = Some(l.id);
+                self.tail_offset = -self.follow_offset;
+                if l.vel.length() < fm.s.ac.vmin * 1.35 && fm.s.vel.z < 0.0 {
+                    self.clear_stack();
+                    self.push(10);
+                    self.set_maneuver(PULL_UP);
+                } else {
+                    if fm.aoa() > 12.0 && self.alt > 15.0 {
+                        let a = fm.aoa();
+                        fm.or_increment(0.0, 12.0 - a, 0.0);
+                    }
+                    if (self.mn_time > 5.0 && (self.ve.x < 0.0 || dist > 3000.0))
+                        || self.mn_time > 15.0
+                    {
+                        self.pop();
+                    }
+                }
             }
             PULL_UP => {
                 if fm.speed() < vmax * 0.7 || tang > 8.0 {
@@ -1923,6 +1994,116 @@ impl Maneuver {
                 // Not ported yet: back to what was below it.
                 self.pop();
             }
+        }
+    }
+
+    /// The leader's flight-path frame (`setAT0(Vwld)`, raised by `pitch_up` degrees).
+    fn flight_frame(vel: DVec3, pitch_up: f64) -> DQuat {
+        let heading = vel.y.atan2(vel.x);
+        let climb = vel.z.atan2(vel.truncate().length());
+        DQuat::from_rotation_z(heading) * DQuat::from_rotation_y(-climb - pitch_up.to_radians())
+    }
+
+    /// `FOLLOW` (24): keep the slot behind the leader, aiming 300 m ahead of it.
+    fn follow(&mut self, fm: &mut Fm, world: &World, dt: f64) {
+        let Some(l) = self
+            .leader
+            .and_then(|l| world.get(l))
+            .filter(|l| l.ok && !l.busy)
+            .cloned()
+        else {
+            self.set_maneuver(NONE);
+            return;
+        };
+        let l_alt = l.pos.z - (world.height)(l.pos.x, l.pos.y);
+        if l.vel.length() < 30.0 || l_alt < 51.5 {
+            // The leader is landing or on the ground: stay near and low.
+            self.push_current();
+            self.push(82);
+            self.pop();
+            return;
+        }
+        let frame = Self::flight_frame(l.vel, l.aoa);
+        let drift = self.follow_targ_shift - self.follow_cur_shift;
+        if drift.length_squared() < 0.5 {
+            self.follow_targ_shift = DVec3::new(
+                self.rnd.range(0.0, 10.0),
+                self.rnd.range(-5.0, 5.0),
+                self.rnd.range(-3.5, 3.5),
+            );
+        }
+        self.follow_cur_shift += drift.normalize_or_zero() * 2.0 * dt;
+        let slot = |m: &Self, back: f64| {
+            let off = DVec3::new(
+                m.follow_offset.x - back,
+                m.follow_offset.y,
+                m.follow_offset.z,
+            ) + m.follow_cur_shift;
+            l.pos - frame * off
+        };
+        if std::env::var_os("IL2_TRACE_FOLLOW").is_some() && self.tick % 60 == 0 {
+            let err = fm.to_body(slot(self, 0.0) - fm.s.pos);
+            eprintln!(
+                "follow {}: slot error fwd {:+.0} left {:+.0} up {:+.0} m, mode {}",
+                world.my_id, err.x, err.y, err.z, self.speed_mode
+            );
+        }
+        let aim = slot(self, 300.0);
+        let dist = (aim - fm.s.pos).length();
+        let mut dir = aim - fm.s.pos;
+        if self.follow_offset.x > 600.0 {
+            dir = slot(self, 0.5 * self.follow_offset.x) - fm.s.pos;
+        }
+        self.aim(fm, dir);
+        if dist > 600.0 + self.ve.x * 400.0 {
+            self.push_current();
+            self.push(53);
+            self.pop();
+            return;
+        }
+        self.attack_turn(fm, dist, dt, 10.0, false);
+        self.set_speed_mode(10);
+        self.tail_for_staying = Some(l.id);
+        self.tail_offset = -self.follow_offset;
+    }
+
+    /// `FAR_FOLLOW` (53): catch up with the leader's slot from afar.
+    fn far_follow(&mut self, fm: &mut Fm, world: &World) {
+        let Some(l) = self
+            .leader
+            .and_then(|l| world.get(l))
+            .filter(|l| l.ok)
+            .cloned()
+        else {
+            self.set_maneuver(NONE);
+            return;
+        };
+        self.max_aoa = 5.0;
+        let frame = Self::flight_frame(l.vel, 4.0);
+        let off = self.follow_offset - DVec3::new(300.0, 0.0, 0.0);
+        let aim = l.pos - frame * off;
+        let dist = (aim - fm.s.pos).length();
+        self.aim(fm, aim - fm.s.pos);
+        let k = if fm.s.ac.vmax < 83.0 { 8.5 } else { 7.0 };
+        self.far_turn_to_direction(fm, k);
+        let de = (fm.energy() - l.energy) * 0.1019;
+        self.set_speed_mode(if de < -50.0 + self.follow_offset.z {
+            9
+        } else {
+            10
+        });
+        self.tail_for_staying = Some(l.id);
+        self.tail_offset = -self.follow_offset;
+        if dist < 500.0 + self.ve.x * 200.0 {
+            self.pop();
+            return;
+        }
+        if fm.aoa() > 12.0 && self.alt > 15.0 {
+            let a = fm.aoa();
+            fm.or_increment(0.0, 12.0 - a, 0.0);
+        }
+        if self.mn_time > 30.0 && (self.ve.x < 0.0 || dist > 10000.0) {
+            self.pop();
         }
     }
 

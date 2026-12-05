@@ -125,6 +125,8 @@ pub struct Mission {
     pub time_hours: f64,
     /// `[SEASON] Month`, `Day` if given.
     pub date: Option<(u32, u32)>,
+    /// `[SEASON] Year` (the runtime's `Mission.curYear`, 1940 without it).
+    pub year: u32,
     pub player_wing: Option<String>,
     /// The player's plane in the wing (`playerNum`).
     pub player_num: u32,
@@ -204,6 +206,10 @@ impl Mission {
                 let n = |k: &str| s.get_ci(k).and_then(atof).map(|v| v as u32);
                 Some((n("Month")?, n("Day").unwrap_or(15)))
             }),
+            year: f
+                .section_ci("SEASON")
+                .and_then(|s| s.get_ci("Year").and_then(atof))
+                .map_or(1940, |v| v as u32),
             player_wing: get("player").map(str::to_owned),
             player_num: get("playerNum").and_then(atof).map_or(0, |v| v as u32),
             wings,

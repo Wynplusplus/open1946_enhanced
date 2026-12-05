@@ -301,3 +301,42 @@ Otherwise a fighter with ammunition attacks the nearest enemy in sight, and anyo
 the route. Being shot at follows `Pilot.setAsDanger` (skill 0 notices 2 %, skill 1 3 %, skill
 2–3 after a second in the maneuver). Danger grows with `nDanCoeff` from every look an
 attacker takes.
+
+### Formations (`Formation.gather`, `FOLLOW`, `FAR_FOLLOW`)
+
+Each aircraft keeps formation on the nearest flying aircraft ahead of it in its flight. The
+chain re-forms as aircraft are lost, and the player's place counts as a link. Wingmen keep
+their leader's waypoint. Plane `k` (k ≥ 1, capped at 3) takes this slot behind the aircraft
+ahead (back, right, down, metres):
+
+| formation | slots |
+|---|---|
+| 2 echelon right | (25, 25, 0) |
+| 3 echelon left | (25, −25, 0) |
+| 4 line abreast | (1, 33, 0) |
+| 5 line astern | (80, 0, 10), unscaled |
+| 6 vic | (25, 25, 0), (0, −50, 0), (25, −25, 0) |
+| 7 finger four | (15, 30, 0), (25, −60, 0), (15, −20, 0) |
+| 8 diamond | (25, 25, 0), (0, −50, 0), (25, 25, 0) |
+| 9 javelin | (25, 25, −10), (0, −50, 20), (25, 25, −10) |
+| 10 line | (80, 0, 0), unscaled |
+
+A formation of 0 means the type's default:
+- finger four for Bf 109, Bf 110, Fw 190, P-38, P-47, P-51 and Tempest, and for Spitfires and
+  Hurricanes after 1941 (`[SEASON] Year`, default 1940);
+- vic for Il-2, Yak, Pe-2, Tu-2, the Japanese types, B-17, B-25 and B-29;
+- diamond for Ju 88, He 111 H-2 and Me 323;
+- echelon right otherwise.
+
+Slots are scaled by the type's spacing: Me 323 5, Pe-8/TB-3/B-17/B-29 3.5, Ta 152 2, SBD 1.8,
+TBF 1.9, Fw 190 1.4, single-engine (`Scheme1`) 1.2, others 2.2.
+
+`FOLLOW` aims 300 m ahead of the slot in the leader's flight-path frame (its velocity, raised
+by its AOA). A slow random drift of up to 10 m back, ±5 m sideways and ±3.5 m vertically is
+added. The pilot steers with the attack turn and holds the slot with speed mode 10 (throttle
+and a little speed bleed). More than `600 + 400·x` m out it switches to `FAR_FOLLOW`, which
+steers with the far turn at the leader's flight path +4° and boosts when 50 m of energy
+behind. A leader slower than 30 m/s or below 51.5 m sends the wingman to `BE_NEAR_LOW` (82).
+In the intro mission, wingmen settle within 5–15 m of their slots. Also ported: `HANG_ON`
+(45) and `DELAY` (48). Mission waypoints don't carry a formation for OpenIL2 yet, so the type
+default is used.

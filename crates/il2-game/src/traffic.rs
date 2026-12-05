@@ -43,6 +43,8 @@ pub struct AiPlane {
     decide: u32,
     /// Tick counter for looking around (every 32 ticks).
     look: u32,
+    /// Its place in the flight (0 leads).
+    slot: usize,
     /// An attack aircraft (`TypeStormovik`), and how many gunner positions it has.
     stormovik: bool,
     gunners: usize,
@@ -57,8 +59,9 @@ pub struct Traffic {
     pub player_army: u8,
     /// Simulation time (s), for the pilots' aim error.
     clock: f64,
-    /// The player's flight.
+    /// The player's flight and place in it.
     pub player_wing: Option<String>,
+    player_slot: Option<usize>,
     /// Enemy flights each flight has seen (`AirGroup.enemies`), by flight.
     known: HashMap<String, std::collections::HashSet<String>>,
 }
@@ -110,6 +113,7 @@ impl Traffic {
             player_army,
             clock: 0.0,
             player_wing: m.player_wing.clone(),
+            player_slot: Some(m.player_num as usize),
             known: HashMap::new(),
         };
         let mut by_class: HashMap<String, usize> = HashMap::new();
@@ -209,10 +213,15 @@ impl Traffic {
                     ),
                     decide: 0,
                     look: 0,
+                    slot: i,
                     stormovik: a.stormovik,
                     gunners: a.turret_arcs.as_ref().map_or(0, |t| t.len()),
                     trails: Default::default(),
                 });
+                if let Some(q) = t.planes.last_mut() {
+                    q.man.follow_offset =
+                        formation_offset(&classes_db.lineage(&wing.class), 0, i, m.year);
+                }
             }
         }
         eprintln!(
@@ -274,6 +283,7 @@ impl Traffic {
             player_army: 2,
             clock: 0.0,
             player_wing: None,
+            player_slot: None,
             known: HashMap::new(),
             planes: vec![AiPlane {
                 name: "target".into(),
@@ -293,6 +303,7 @@ impl Traffic {
                 man: crate::maneuver::Maneuver::new(1, 1),
                 decide: 0,
                 look: 0,
+                slot: 0,
                 stormovik: false,
                 gunners: 0,
                 trails: Default::default(),
@@ -411,6 +422,53 @@ impl Traffic {
     pub fn dmg_levels(&mut self, n: usize, levels: usize, chunk: &str) {
         if let Some(p) = self.planes.get_mut(n) {
             p.airframe.next_dmg_levels(&mut p.sim, levels, chunk);
+        }
+    }
+
+    /// Each aircraft keeps formation on the nearest flying aircraft ahead of it in its flight
+    /// (`AirGroup.formationUpdate`): the leader chain re-forms as aircraft are lost. Wingmen
+    /// keep their leader's waypoint.
+    fn chain_leaders(&mut self, others: &[crate::maneuver::Other]) {
+        let player_slot = self.player_slot;
+        let player_wing = self.player_wing.clone();
+        let mut cur_of: HashMap<(String, usize), usize> = HashMap::new();
+        for p in &self.planes {
+            cur_of.insert((p.wing.clone(), p.slot), p.pilot.cur);
+        }
+        let n = self.planes.len();
+        for k in 0..n {
+            let (wing, slot) = (self.planes[k].wing.clone(), self.planes[k].slot);
+            let mut leader = None;
+            for s in (0..slot).rev() {
+                if player_wing.as_deref() == Some(wing.as_str()) && Some(s) == player_slot {
+                    if others.iter().any(|o| o.id == 0 && o.ok) {
+                        leader = Some((0usize, s));
+                        break;
+                    }
+                    continue;
+                }
+                if let Some(j) = self
+                    .planes
+                    .iter()
+                    .position(|q| q.wing == wing && q.slot == s)
+                {
+                    if others.iter().any(|o| o.id == 1 + j && o.ok) {
+                        leader = Some((1 + j, s));
+                        break;
+                    }
+                }
+            }
+            let p = &mut self.planes[k];
+            p.man.leader = leader.map(|(id, _)| id);
+            if let Some((_, s)) = leader {
+                if p.pilot.phase == Phase::Cruise {
+                    if let Some(&c) = cur_of.get(&(wing.clone(), s)) {
+                        if c < p.pilot.way.len() {
+                            p.pilot.cur = c.max(p.pilot.cur.min(c));
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -574,6 +632,8 @@ impl Traffic {
                 t_turn: 20.0,
                 vmax_allowed: 200.0,
                 wing: self.player_wing.clone().unwrap_or_else(|| "player".into()),
+                busy: false,
+                aoa: 0.0,
                 half_span: 5.5,
                 conspicuous: false,
             });
@@ -593,6 +653,8 @@ impl Traffic {
                 t_turn: p.sim.ac.t_turn,
                 vmax_allowed: p.sim.ac.vmax_allowed,
                 wing: p.wing.clone(),
+                busy: !p.man.delegate() && p.man.get_maneuver() != crate::maneuver::FOLLOW,
+                aoa: p.sim.aoa,
                 half_span: p.sim.ac.wingspan * 0.5,
                 conspicuous: p.guns.iter().any(|g| g.firing)
                     || p.sim.systems.tanks.iter().any(|&t| t > 4)
@@ -600,6 +662,7 @@ impl Traffic {
             });
         }
         self.detect(&others);
+        self.chain_leaders(&others);
         let mut messages: Vec<crate::maneuver::Message> = Vec::new();
         let time_ms = (self.clock * 1000.0) as u64;
         self.clock += dt;
@@ -810,8 +873,8 @@ impl Traffic {
                     p.trace_t = 0.0;
                     let s = &p.sim;
                     eprintln!(
-                        "{} {:?} man {} task {} tgt {:?} dng {:?}/{:.2} wp {} pos {:.0} {:.0} {:.0} agl {:.0} {:.0} km/h pitch {:+.1} bank {:+.0} aoa {:+.1} ct a{:+.2} e{:+.2} r{:+.2} t{:.2} fire {fire} {}",
-                        p.name, p.pilot.phase, p.man.get_maneuver(), p.man.task, p.man.target, p.man.danger, p.man.danger_aggressiveness, p.pilot.cur, s.pos.x, s.pos.y, s.pos.z, s.pos.z - g, s.vel.length() * 3.6,
+                        "{} {:?} man {} task {} lead {:?} tgt {:?} dng {:?}/{:.2} wp {} pos {:.0} {:.0} {:.0} agl {:.0} {:.0} km/h pitch {:+.1} bank {:+.0} aoa {:+.1} ct a{:+.2} e{:+.2} r{:+.2} t{:.2} fire {fire} {}",
+                        p.name, p.pilot.phase, p.man.get_maneuver(), p.man.task, p.man.leader, p.man.target, p.man.danger, p.man.danger_aggressiveness, p.pilot.cur, s.pos.x, s.pos.y, s.pos.z, s.pos.z - g, s.vel.length() * 3.6,
                         (s.ori * DVec3::X).z.asin().to_degrees(), s.bank_deg(), s.aoa,
                         s.ct.aileron, s.ct.elevator, s.ct.rudder, s.ct.throttle,
                         p.airframe.messages.join(", ")
@@ -958,7 +1021,14 @@ fn decide(
             p.man.set_maneuver(ATTACK);
         }
         _ => {
-            if p.man.task != TASK_FLY_WAYPOINT || !p.man.delegate() {
+            // `setManeuverByTask`: wingmen keep formation, leaders fly the route.
+            if p.man.leader.is_some() {
+                if p.man.get_maneuver() != FOLLOW && p.man.get_maneuver() != 53 {
+                    p.man.set_task(TASK_STAY_FORMATION);
+                    p.man.clear_stack();
+                    p.man.set_maneuver(FOLLOW);
+                }
+            } else if p.man.task != TASK_FLY_WAYPOINT || !p.man.delegate() {
                 p.man.set_task(TASK_FLY_WAYPOINT);
                 p.man.clear_stack();
                 p.man.set_maneuver(WAYPOINT);
@@ -1060,6 +1130,122 @@ fn set_as_danger(p: &mut AiPlane, from: usize, army: u8, fighter: bool) {
         m.set_maneuver(NONE);
         m.clear_stack();
     }
+}
+
+/// `Formation.gather`: plane `k`'s slot behind the aircraft ahead of it (back, right, down;
+/// metres) for formation `f` (0 = the type's default), scaled by the type's spacing.
+pub fn formation_offset(lineage: &[String], f: u8, k: usize, year: u32) -> DVec3 {
+    let is = |n: &str| lineage.iter().any(|c| c.eq_ignore_ascii_case(n));
+    let any = |ns: &[&str]| ns.iter().any(|n| is(n));
+    let f = if f == 0 {
+        if any(&[
+            "BF_109", "BF_110", "FW_190", "P_38", "P_47", "P_51", "TEMPEST",
+        ]) || (is("SPITFIRE") && year > 1941)
+            || (is("Hurricane") && year > 1941)
+        {
+            7
+        } else if any(&["IL_2", "YAK", "PE_2", "TU_2"]) {
+            6
+        } else if any(&[
+            "A6M", "B5N", "D3A", "G4M", "KI_43", "KI_46", "KI_84", "N1K", "H8K", "KI_61",
+        ]) {
+            6
+        } else if any(&["JU_88", "HE_111H2", "ME_323"]) {
+            8
+        } else if any(&["PE_8xyz", "B_17", "B_25", "B_29"]) {
+            6
+        } else {
+            2
+        }
+    } else {
+        f
+    };
+    let k = k.min(3);
+    let pick = |t: [[f64; 3]; 4]| DVec3::from_array(t[k]);
+    let mut o = match f {
+        3 => DVec3::new(25.0, -25.0, 0.0),
+        4 => {
+            if k == 0 {
+                DVec3::new(25.0, 75.0, 0.0)
+            } else {
+                DVec3::new(1.0, 33.0, 0.0)
+            }
+        }
+        5 => {
+            // Line astern: no type spacing.
+            return if k == 0 {
+                DVec3::new(120.0, 0.0, 15.0)
+            } else {
+                DVec3::new(80.0, 0.0, 10.0)
+            };
+        }
+        6 => pick([
+            [55.0, 55.0, 0.0],
+            [25.0, 25.0, 0.0],
+            [0.0, -50.0, 0.0],
+            [25.0, -25.0, 0.0],
+        ]),
+        7 => pick([
+            [25.0, 25.0, 0.0],
+            [15.0, 30.0, 0.0],
+            [25.0, -60.0, 0.0],
+            [15.0, -20.0, 0.0],
+        ]),
+        8 => pick([
+            [75.0, 30.0, 0.0],
+            [25.0, 25.0, 0.0],
+            [0.0, -50.0, 0.0],
+            [25.0, 25.0, 0.0],
+        ]),
+        9 => pick([
+            [75.0, 30.0, 0.0],
+            [25.0, 25.0, -10.0],
+            [0.0, -50.0, 20.0],
+            [25.0, 25.0, -10.0],
+        ]),
+        10 => {
+            return if k == 0 {
+                DVec3::new(120.0, 0.0, 0.0)
+            } else {
+                DVec3::new(80.0, 0.0, 0.0)
+            };
+        }
+        11 => {
+            return pick([
+                [-360.0, 0.0, 0.0],
+                [240.0, 0.0, 0.0],
+                [120.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+            ]);
+        }
+        12 => {
+            return if k == 0 {
+                DVec3::new(120.0, 0.0, -5.0)
+            } else {
+                DVec3::new(280.0, 0.0, -20.0)
+            };
+        }
+        _ => DVec3::new(25.0, 25.0, 0.0),
+    };
+    let scale = if is("ME_323") {
+        5.0
+    } else if any(&["PE_8xyz", "TB_3", "B_17", "B_29"]) {
+        3.5
+    } else if is("TA_152H1") {
+        2.0
+    } else if is("SBD") {
+        1.8
+    } else if is("TBF") {
+        1.9
+    } else if is("FW_190") {
+        1.4
+    } else if is("Scheme1") {
+        1.2
+    } else {
+        2.2
+    };
+    o *= scale;
+    o
 }
 
 fn engage(
