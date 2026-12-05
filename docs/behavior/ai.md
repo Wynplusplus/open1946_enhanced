@@ -200,3 +200,34 @@ low 16 bits of the time in ms, it is `k·sin(0.003·t)` for axis 0 (vertical) an
 `nShakeMe` adds small random moments (a hand-shake wobble). OpenIL2 leaves it out. The
 defence choices (`doFighterDefense`, `doStormovikDefense`, `doTransportDefense`) are native
 decision tables in `DT.dll` and still to be specified.
+
+### Ported so far (`il2-game/src/maneuver.rs`)
+
+The maneuver stack and `set_flags`; the per-tick frame (AOA limits, stall, overspeed, the
+every-fourth-tick control update, with timers and control rates advanced by one tick's time,
+as the runtime does); `turnToDirection`, `farTurnToDirection`, `attackTurnToDirection` /
+`attackTurn` (with the hand-over to `ATTACK_HARD` when this pilot out-turns a target behind),
+`turnBaby`, `setTurn`; `doCheckGround` with `doGroundCheckFront` (the terrain ray sampled at
+16 points); `setSpeedControl` modes 1–11. In modes 1/10 OpenIL2 takes the base power as 0.6
+(the runtime uses the tail's own power for the same type) and leaves out the
+forward-acceleration term; engine overheat and radiator handling are not ported.
+Maneuvers: 0, 2, 3, 4, 6, 7, 8, 10, 12–20, 22, 23, 27 (`fighterVsFighter`), 57, 58, 60, 61,
+62 (`goodFighterVsFighter` with `boomAttack`), 84 (as `PULL_UP`: the native
+`nLandAvoidance` is not specified), 86, 101, 103–105. Others return to the maneuver below
+them. Waypoint and formation flight (21, 24) stay with the ported autopilot.
+
+Gun pass: the lead is `(target velocity − own) · distance · (bullTime + extra) · (1 + 0.15·sp)`,
+with `bullTime = 1/(muzzle speed + own speed)` and `extra = 5.3·10⁻⁴·(1 + 0.007·AOA)`. The aim
+error `nSD` is added. A closing target nearly head-on, with less than `1.5·(3 − skill)` s to
+go, makes the pilot break into a `TURN`. The guns fire within `5.5 + 2.5·gunnery` m of the aim
+point and under 600 m: machine guns inside `convAI + (4 − skill)·200/g`, cannon inside
+`convAI + (4 − skill)·75`. Bursts are rationed by a delay counter that grows with the target's
+rotation rate.
+
+OpenIL2 interim task layer (until `AirGroup` and the native defence tables are ported): every 8
+ticks a pilot whose danger passes `(1 − 0.12·skill)·U(0.95, 1.01)` defends (attack an
+attacker in front; break and turn from one close behind; military turn with an energy lead).
+Otherwise a fighter with ammunition attacks the nearest enemy in sight, and anyone else flies
+the route. Being shot at follows `Pilot.setAsDanger` (skill 0 notices 2 %, skill 1 3 %, skill
+2–3 after a second in the maneuver). Danger grows with `nDanCoeff` from every look an
+attacker takes.

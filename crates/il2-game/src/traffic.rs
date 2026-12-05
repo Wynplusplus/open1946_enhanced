@@ -37,6 +37,10 @@ pub struct AiPlane {
     /// Who it is fighting: contact id (0 player, 1 + n AI) and whether it attacks or evades.
     engaged: Option<(usize, bool)>,
     think: f64,
+    /// The runtime's maneuvers (`maneuver.rs`) flying combat; the autopilot flies the route.
+    pub man: crate::maneuver::Maneuver,
+    /// Ticks since the last task decision (`Pilot.update` decides every 8).
+    decide: u32,
     /// Smoke and fire of its damaged systems.
     trails: crate::smoke::Trails,
 }
@@ -46,6 +50,8 @@ pub struct Traffic {
     pub planes: Vec<AiPlane>,
     /// The player's side.
     pub player_army: u8,
+    /// Simulation time (s), for the pilots' aim error.
+    clock: f64,
 }
 
 /// Regiment name -> army (1 red, 2 blue) from `PaintSchemes/regiments.ini`.
@@ -93,6 +99,7 @@ impl Traffic {
             classes: Vec::new(),
             planes: Vec::new(),
             player_army,
+            clock: 0.0,
         };
         let mut by_class: HashMap<String, usize> = HashMap::new();
         for wing in &m.wings {
@@ -185,6 +192,11 @@ impl Traffic {
                     player_leads: is_player && m.player_num == 0,
                     engaged: None,
                     think: 0.0,
+                    man: crate::maneuver::Maneuver::new(
+                        wing.skills.get(i).copied().unwrap_or(1),
+                        (t.planes.len() as u64 + 1) * 7919,
+                    ),
+                    decide: 0,
                     trails: Default::default(),
                 });
             }
@@ -246,6 +258,7 @@ impl Traffic {
                 gpu: None,
             }],
             player_army: 2,
+            clock: 0.0,
             planes: vec![AiPlane {
                 name: "target".into(),
                 army: 1,
@@ -261,6 +274,8 @@ impl Traffic {
                 player_leads: false,
                 engaged: None,
                 think: 0.0,
+                man: crate::maneuver::Maneuver::new(1, 1),
+                decide: 0,
                 trails: Default::default(),
             }],
         })
@@ -460,6 +475,42 @@ impl Traffic {
                     .map(|q| (q.sim.pos, q.sim.vel))
             })
             .collect();
+        // What the maneuvers see of everyone (the player's attitude from its velocity; OpenIL2).
+        let mut others: Vec<crate::maneuver::Other> = Vec::new();
+        if player.3 {
+            others.push(crate::maneuver::Other {
+                id: 0,
+                pos: player.0,
+                vel: player.1,
+                ori: glam::DQuat::from_rotation_arc(DVec3::X, player.1.normalize_or(DVec3::X)),
+                w: DVec3::ZERO,
+                army: player.2,
+                ok: true,
+                fighter: true,
+                energy: 9.81 * player.0.z + 0.5 * player.1.length_squared(),
+                t_turn: 20.0,
+                vmax_allowed: 200.0,
+            });
+        }
+        for (n, p) in self.planes.iter().enumerate() {
+            let flown = p.sim.systems.crew[0] < 100 && !p.sim.systems.bailing_out;
+            others.push(crate::maneuver::Other {
+                id: 1 + n,
+                pos: p.sim.pos,
+                vel: p.sim.vel,
+                ori: p.sim.ori,
+                w: p.sim.w + p.sim.wtrue,
+                army: p.army,
+                ok: !p.sim.structure.destroyed && flown && !p.sim.systems.mortal,
+                fighter: self.classes[p.class].assets.fighter,
+                energy: 9.81 * p.sim.pos.z + 0.5 * p.sim.vel.length_squared(),
+                t_turn: p.sim.ac.t_turn,
+                vmax_allowed: p.sim.ac.vmax_allowed,
+            });
+        }
+        let mut messages: Vec<crate::maneuver::Message> = Vec::new();
+        let time_ms = (self.clock * 1000.0) as u64;
+        self.clock += dt;
         for (n, p) in self.planes.iter_mut().enumerate() {
             let g = field.height_at(p.sim.pos.x, p.sim.pos.y);
             let fighter = self.classes[p.class].assets.fighter;
@@ -467,10 +518,41 @@ impl Traffic {
             // A dead pilot or a crew bailing out leaves the aircraft to itself.
             let flown = p.sim.systems.crew[0] < 100 && !p.sim.systems.bailing_out;
             let alive = !p.sim.structure.destroyed && flown;
-            p.think -= dt;
-            if alive && p.pilot.phase == Phase::Cruise && p.think <= 0.0 {
-                p.think = 0.5;
-                p.engaged = engage(p, n, fighter, &contacts);
+            // The runtime's `Pilot` decides every 8 ticks: defend when the danger felt is high,
+            // fighters attack the target they picked, otherwise the route (`ai.md`).
+            p.decide += 1;
+            let bullet_speed = p
+                .guns
+                .iter()
+                .find(|g| g.ammo > 0)
+                .and_then(|g| g.spec.bullets.first())
+                .map(|b| b.speed);
+            if alive
+                && p.pilot.phase == Phase::Cruise
+                && (p.decide >= 8 || p.man.get_maneuver() == 0)
+            {
+                p.decide = 0;
+                decide(p, fighter, bullet_speed.is_some(), &others);
+            }
+            let fly_maneuver = alive && p.pilot.phase == Phase::Cruise && !p.man.delegate();
+            let mut man_fire = [false; 4];
+            if fly_maneuver {
+                let w = p.pilot.way.get(p.pilot.cur);
+                let world = crate::maneuver::World {
+                    others: &others,
+                    height: &ground,
+                    way_speed: w.map_or(0.0, |w| w.speed / 3.6),
+                    way_z: w.map_or(p.sim.pos.z, |w| w.z),
+                    bullet_speed,
+                    army: p.army,
+                    my_id: 1 + n,
+                    time_ms,
+                };
+                let mut ct = p.pilot.ct;
+                messages.extend(p.man.update(&mut p.sim, &mut ct, &world, dt));
+                ct.gear = 0.0;
+                p.pilot.ct = ct;
+                man_fire = p.man.triggers;
             }
             let contact = p.engaged.and_then(|(id, attack)| {
                 contacts
@@ -479,6 +561,10 @@ impl Traffic {
                     .map(|c| (Contact { pos: c.1, vel: c.2 }, attack))
             });
             let inputs = match (&contact, alive) {
+                _ if fly_maneuver => {
+                    fire = man_fire[0] || man_fire[1];
+                    p.pilot.ct
+                }
                 (Some((c, true)), true) => {
                     let speed = p
                         .guns
@@ -628,13 +714,41 @@ impl Traffic {
                     p.trace_t = 0.0;
                     let s = &p.sim;
                     eprintln!(
-                        "{} {:?} {:?} wp {} pos {:.0} {:.0} {:.0} agl {:.0} {:.0} km/h pitch {:+.1} bank {:+.0} aoa {:+.1} ct a{:+.2} e{:+.2} r{:+.2} t{:.2} fire {fire} {}",
-                        p.name, p.pilot.phase, p.engaged, p.pilot.cur, s.pos.x, s.pos.y, s.pos.z, s.pos.z - g, s.vel.length() * 3.6,
+                        "{} {:?} man {} task {} tgt {:?} dng {:?}/{:.2} wp {} pos {:.0} {:.0} {:.0} agl {:.0} {:.0} km/h pitch {:+.1} bank {:+.0} aoa {:+.1} ct a{:+.2} e{:+.2} r{:+.2} t{:.2} fire {fire} {}",
+                        p.name, p.pilot.phase, p.man.get_maneuver(), p.man.task, p.man.target, p.man.danger, p.man.danger_aggressiveness, p.pilot.cur, s.pos.x, s.pos.y, s.pos.z, s.pos.z - g, s.vel.length() * 3.6,
                         (s.ori * DVec3::X).z.asin().to_degrees(), s.bank_deg(), s.aoa,
                         s.ct.aileron, s.ct.elevator, s.ct.rudder, s.ct.throttle,
                         p.airframe.messages.join(", ")
                     );
                 }
+            }
+        }
+        // What the pilots' maneuvers did to others: danger felt, being shot at.
+        for m in messages {
+            match m {
+                crate::maneuver::Message::Danger {
+                    target,
+                    a,
+                    dist,
+                    from,
+                    de,
+                } if target >= 1 => {
+                    if let Some(q) = self.planes.get_mut(target - 1) {
+                        q.man.inc_danger(a, dist, from, de);
+                    }
+                }
+                crate::maneuver::Message::ShotAt { target, from } if target >= 1 => {
+                    let army_from = if from == 0 {
+                        Some(player.2)
+                    } else {
+                        self.planes.get(from - 1).map(|q| q.army)
+                    };
+                    if let (Some(q), Some(army)) = (self.planes.get_mut(target - 1), army_from) {
+                        let fighter = self.classes[q.class].assets.fighter;
+                        set_as_danger(q, from, army, fighter);
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -666,6 +780,141 @@ impl Traffic {
 
 /// Whom to fight (OpenIL2's own rules, `docs/behavior/ai.md`, "Air combat"): an enemy close
 /// behind is evaded; fighters attack the nearest enemy they see; others keep to their route.
+/// The task layer (`Pilot.setPriorities` / `setManeuverByTask`), until `AirGroup` and the
+/// native defence tables are ported: defend when the danger felt passes the skill threshold,
+/// fighters with ammunition attack the nearest enemy they see, otherwise fly the route.
+fn decide(p: &mut AiPlane, fighter: bool, has_guns: bool, others: &[crate::maneuver::Other]) {
+    use crate::maneuver::*;
+    let n = p.man.task;
+    let ok = |id: Option<usize>| {
+        id.and_then(|i| others.iter().find(|o| o.id == i))
+            .filter(|o| o.ok)
+    };
+    if ok(p.man.target).is_none() {
+        p.man.target = None;
+    }
+    if ok(p.man.danger).is_none() {
+        p.man.danger = None;
+    }
+    p.engaged = None;
+    let busy_maneuvers = [
+        PILOT_DEAD,
+        49,
+        TAKEOFF,
+        64,
+        102,
+        PULL_UP,
+        PULL_UP_EMERGENCY,
+        GAIN,
+        60,
+        61,
+    ];
+    if busy_maneuvers.contains(&p.man.get_maneuver()) {
+        return;
+    }
+    let skill = p.man.skill as f64;
+    let thr = (1.0 - 0.12 * skill) * p.man.rnd.range(0.95, 1.01);
+    let danger = ok(p.man.danger).filter(|d| d.fighter).cloned();
+    if let (Some(d), true) = (danger, p.man.danger_aggressiveness > thr) {
+        if n != TASK_DEFENCE {
+            p.man.set_task(TASK_DEFENCE);
+            p.man.clear_stack();
+            p.man.set_maneuver(NONE);
+        }
+        if p.man.get_maneuver() == NONE {
+            defence(p, &d, fighter);
+        }
+        return;
+    }
+    if p.man.get_maneuver() != NONE && !p.man.delegate() {
+        // A maneuver under way finishes before the next task.
+        return;
+    }
+    let contacts: Vec<(usize, DVec3, DVec3, u8)> = others
+        .iter()
+        .filter(|o| o.ok)
+        .map(|o| (o.id, o.pos, o.vel, o.army))
+        .collect();
+    let pick = engage(p, usize::MAX - 1, fighter, &contacts).filter(|(_, attack)| *attack);
+    match pick {
+        Some((id, _)) if fighter && has_guns => {
+            p.man.target = Some(id);
+            p.man.set_task(TASK_ATTACK_AIR);
+            p.man.clear_stack();
+            p.man.set_maneuver(ATTACK);
+        }
+        _ => {
+            if p.man.task != TASK_FLY_WAYPOINT || !p.man.delegate() {
+                p.man.set_task(TASK_FLY_WAYPOINT);
+                p.man.clear_stack();
+                p.man.set_maneuver(WAYPOINT);
+            }
+        }
+    }
+}
+
+/// OpenIL2's stand-in for the runtime's native `doFighterDefense` (not yet specified): turn on
+/// an attacker in front, break and turn when one is close behind, extend in a military turn
+/// with an energy lead.
+fn defence(p: &mut AiPlane, d: &crate::maneuver::Other, fighter: bool) {
+    use crate::maneuver::*;
+    let rel = d.pos - p.sim.pos;
+    let heading =
+        glam::DQuat::from_rotation_z((p.sim.ori * DVec3::X).y.atan2((p.sim.ori * DVec3::X).x));
+    let local = heading.inverse() * rel;
+    let dist = rel.length();
+    let on_back = local.x < 0.0 && dist < 2000.0;
+    let near = dist < 300.0;
+    let de = (9.81 * p.sim.pos.z + 0.5 * p.sim.vel.length_squared() - d.energy) * 0.1019;
+    if !fighter {
+        p.man.set_maneuver(if on_back && near { 7 } else { 14 });
+        return;
+    }
+    if !on_back {
+        p.man.target = Some(d.id);
+        p.man.set_maneuver(ATTACK);
+    } else if near {
+        p.man.set_maneuver(7);
+        p.man.push(14);
+    } else if de > 200.0 {
+        p.man.set_maneuver(15);
+    } else {
+        p.man.set_maneuver(14);
+        p.man.push(ATTACK);
+        p.man.target = Some(d.id);
+    }
+}
+
+/// `Pilot.setAsDanger`: being shot at by `from`. Skill decides whether the pilot notices.
+fn set_as_danger(p: &mut AiPlane, from: usize, army: u8, fighter: bool) {
+    use crate::maneuver::*;
+    let m = &mut p.man;
+    if m.get_maneuver() == PILOT_DEAD || m.get_maneuver() == TAKEOFF {
+        return;
+    }
+    if army == p.army {
+        m.set_maneuver(8);
+        return;
+    }
+    match m.skill {
+        0 if m.rnd.int(0, 99) < 98 => return,
+        1 if m.rnd.int(0, 99) < 97 => return,
+        2 | 3 if m.mn_time < 1.0 => return,
+        _ => {}
+    }
+    if m.task == TASK_STAY_FORMATION {
+        m.set_task(TASK_FLY_WAYPOINT);
+        m.set_maneuver(NONE);
+    }
+    m.danger = Some(from);
+    if fighter && m.task != TASK_DEFENCE {
+        m.target = Some(from);
+        m.set_task(TASK_DEFENCE);
+        m.set_maneuver(NONE);
+        m.clear_stack();
+    }
+}
+
 fn engage(
     p: &AiPlane,
     n: usize,

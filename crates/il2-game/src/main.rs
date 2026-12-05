@@ -16,6 +16,7 @@ mod hitbone;
 mod hitbox;
 mod hud;
 mod joystick;
+mod maneuver;
 mod menu;
 mod mission_objects;
 mod net;
