@@ -55,7 +55,5 @@ What works today through OpenIL2's own designs, and would be replaced by ports o
 - AI: the runtime's `Maneuver` (air combat, ground attack, takeoff and landing maneuvers) and
   `AirGroup` formations; ground and naval units with `ChiefGround` road formations, bridges,
   armed vehicles and ships;
-- the `TSPD` smoke-trail ribbons (explosions on aircraft follow the runtime's `msgExplosion`
-  now: `behavior/damage.md`);
 - DGen's own generator logic (front movement, squadron rosters, ranks, awards);
 - the original GUI screens; the ships' collision meshes and deck traffic (`carrier.md`).

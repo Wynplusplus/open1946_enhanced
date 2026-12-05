@@ -30,6 +30,8 @@ pub struct EffectSpec {
     /// Sprites: radius range and period, spin.
     pub radius_period: f64,
     pub angle_speed: f64,
+    /// Smoke-trail ribbons (`TSmokeTrailParams`): metres of travel per segment; 0 otherwise.
+    pub segment: f64,
 }
 
 /// Normalises a game path: backslashes, `..` and `.` components.
@@ -98,6 +100,7 @@ fn parse(text: &[u8], path: &str, loader: &mut Loader, mesh: &mut MeshData) -> O
             max_r: n("MaxR", 0.0),
             radius_period: 0.0,
             angle_speed: 0.0,
+            segment: 0.0,
         }),
         "TAnimatedSpriteParams" => Some(EffectSpec {
             sprite: true,
@@ -115,6 +118,28 @@ fn parse(text: &[u8], path: &str, loader: &mut Loader, mesh: &mut MeshData) -> O
             max_r: 0.0,
             radius_period: n("RadiusPeriod", 1.0),
             angle_speed: n("AngleSpeed", 0.0),
+            segment: 0.0,
+        }),
+        // A ribbon behind the emitter: a point every `SegmentLen` metres of travel, each living
+        // `LiveTime`, widening `Size` and fading `Color0` to `Color1` with its age; the trail
+        // texture tiles once per segment.
+        "TSmokeTrailParams" => Some(EffectSpec {
+            sprite: false,
+            batch,
+            max_particles: n("nParticles", 50.0).max(2.0) as usize,
+            finish: n("FinishTime", -1.0),
+            live: n("LiveTime", 1.0),
+            emit_frq: 0.0,
+            velocity: (0.0, 0.0),
+            theta: (0.0, 0.0),
+            gas_resist: 0.0,
+            vert_accel: 0.0,
+            size: pair("Size", (1.0, 1.0)),
+            color: (color("Color0"), color("Color1")),
+            max_r: 0.0,
+            radius_period: 0.0,
+            angle_speed: 0.0,
+            segment: n("SegmentLen", 5.0).max(0.5),
         }),
         _ => None,
     }
@@ -256,6 +281,45 @@ impl Effects {
         for e in &mut self.emitters {
             e.age += dt;
             let s = e.spec.clone();
+            if s.segment > 0.0 {
+                // Ribbon points at every segment length along the way travelled.
+                if e.age <= e.life {
+                    let mut last = e.particles.last().map_or(e.prev, |p| p.pos);
+                    if e.particles.is_empty() {
+                        e.particles.push(Particle {
+                            pos: last,
+                            vel: DVec3::ZERO,
+                            age: 0.0,
+                        });
+                    }
+                    let mut gap = (e.pos - last).length();
+                    let dir = (e.pos - last).normalize_or_zero();
+                    let mut back = gap;
+                    while gap >= s.segment && e.particles.len() < s.max_particles * 4 {
+                        last += dir * s.segment;
+                        gap -= s.segment;
+                        back -= s.segment;
+                        // Points laid this step are already as old as the time since passing.
+                        let speed = (e.pos - e.prev).length() / dt.max(1e-6);
+                        let age = if speed > 0.0 { back / speed } else { 0.0 };
+                        e.particles.push(Particle {
+                            pos: last,
+                            vel: DVec3::ZERO,
+                            age,
+                        });
+                    }
+                }
+                e.prev = e.pos;
+                e.particles.retain_mut(|p| {
+                    p.age += dt;
+                    p.age < s.live
+                });
+                if e.particles.len() > s.max_particles {
+                    let extra = e.particles.len() - s.max_particles;
+                    e.particles.drain(..extra);
+                }
+                continue;
+            }
             if !s.sprite && e.age <= e.life {
                 e.debt += s.emit_frq * dt;
                 let total = e.debt.floor().max(1.0);
@@ -315,6 +379,43 @@ impl Effects {
         let mut by_batch: HashMap<usize, Vec<InstanceRaw>> = HashMap::new();
         for e in &self.emitters {
             let s = &e.spec;
+            if s.segment > 0.0 {
+                // Ribbon: one camera-facing quad per segment, from each point to the next (the
+                // newest to the emitter while it still emits).
+                let head = (e.age <= e.life).then_some((e.pos, 0.0));
+                let pts: Vec<(DVec3, f64)> = e
+                    .particles
+                    .iter()
+                    .map(|p| (p.pos, p.age))
+                    .chain(head)
+                    .collect();
+                for w in pts.windows(2) {
+                    let ((a, age_a), (b, age_b)) = (w[0], w[1]);
+                    let seg = b - a;
+                    if seg.length_squared() < 1e-6 {
+                        continue;
+                    }
+                    let t = ((age_a + age_b) * 0.5 / s.live.max(1e-3)).min(1.0);
+                    let width = (s.size.0 + (s.size.1 - s.size.0) * t) * e.scale;
+                    let c = |i: usize| s.color.0[i] + (s.color.1[i] - s.color.0[i]) * t as f32;
+                    let mid = (a + b) * 0.5;
+                    let rel = (mid - eye).as_vec3();
+                    let to_cam = (-rel).normalize_or(Vec3::Z);
+                    let along = seg.as_vec3() * 0.5;
+                    let side = along.cross(to_cam).normalize_or(Vec3::Y) * (width as f32 * 0.5);
+                    let m = Mat4::from_cols(
+                        to_cam.extend(0.0),
+                        along.extend(0.0),
+                        side.extend(0.0),
+                        rel.extend(1.0),
+                    );
+                    by_batch
+                        .entry(s.batch)
+                        .or_default()
+                        .push(InstanceRaw::colored(m, [c(0), c(1), c(2), c(3)]));
+                }
+                continue;
+            }
             for p in &e.particles {
                 let t = if s.sprite {
                     (p.age / s.radius_period.max(1e-3)).min(1.0)

@@ -39,3 +39,16 @@ is native and **not studied** — OpenIL2 interprets the `.eff` parameters by th
   (3.5 s), then 4–5 times (Bomb1000 3–5, RS-82 2–3) at a random heading and 90° ± 30° elevation: `Fontain`
   (10 s), `Burn_Fog`, `Shock`, `Base`. Craters, surface waves and lights: TODO.
 - **Effect size.** The runtime passes a size factor (1.0 or 0.75) when it starts an effect.
+
+## Smoke-trail ribbons (`TSmokeTrailParams`)
+
+The `…TSPD.eff` files behind damaged aircraft are ribbons, not particles. The emitter lays a
+point every `SegmentLen` metres it travels (5 m), and each point lives `LiveTime` seconds
+(1–1.5 s). At most `nParticles` points are kept. Between consecutive points (and from the
+newest point to the emitter while it emits), a quad faces the camera across the segment.
+Its width goes from the first to the second `Size` value (e.g. 2.5 → 7 m), and its colour
+goes from `Color0` to `Color1` (alpha 0.5 → 0), both by the segment's age. The trail
+texture (`TrailTileFuel.mat`: a one-channel `TrailFuel.tga`, so alpha only, blended, no
+depth writes) tiles once per segment. The result is the thin dark streak that leads a
+burning aircraft's smoke and stays visible from far off (the material shows to 3 km).
+`MaxObjectVelocity`, `Wind` and `TranspTransitionTime` are not used yet.

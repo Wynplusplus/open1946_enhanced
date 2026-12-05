@@ -238,7 +238,7 @@ A **cut**:
   6 `FireSPDLong` + `BlackHeavy(T)SPD` (wing tanks: `FireSPDWing`, `FireSPDWingLong`,
   `BlackHeavySPDWing`); engines 1 `GraySmall(T)SPD`, 2 `EngineBlackMedium(T)SPD`, 3
   `BlackHeavySPD` + `EngineBlackHeavyTSPD`, 4 `FireSPD` + those; oil `OilBlackMedium(T)SPD`; on the
-  ground the `…GND` variants. OpenIL2 draws the particle ones (not yet the `TSPD` ribbon trails).
+  ground the `…GND` variants. The `TSPD` files are ribbon trails (`behavior/effects.md`).
   `openil2 --screenshot … --damage '#tank0=5,#engine0=4,#oil0'` sets states for a look.
 
 ### Structural limits
