@@ -456,8 +456,9 @@ pub struct OrdnanceSpec {
     pub mass: f64,
     pub mass_end: f64,
     pub kalibr: f64,
-    /// kg TNT and blast radius (m).
+    /// kg TNT, its kind (0 splash, 1 splinters, 2 napalm) and blast radius (m).
     pub power: f64,
+    pub power_type: i32,
     pub radius: f64,
     /// Rocket thrust (N), burn and life time (s).
     pub force: f64,
@@ -521,6 +522,7 @@ pub fn ordnance(classes: &il2_data::Classes, gun: &str) -> Option<OrdnanceSpec> 
         mass_end: num(&p, "massaEnd", 2.52),
         kalibr: num(&p, "kalibr", 0.082),
         power: num(&p, "power", if rocket { 1000.0 } else { 0.0 }),
+        power_type: num(&p, "powerType", 0.0) as i32,
         radius: num(&p, "radius", if rocket { 0.0 } else { 7.07 * mass.sqrt() }),
         force: num(&p, "force", 500.0),
         time_fire: num(&p, "timeFire", 4.0),
@@ -674,6 +676,7 @@ pub fn fly(
     field: &HeightField,
     objects: &mut crate::objects::MapObjects,
     rng: &mut Rng,
+    mut blasts: Option<&mut Vec<crate::blast::Blast>>,
 ) -> Vec<(DVec3, f64, usize)> {
     let mut booms = Vec::new();
     let mut i = 0;
@@ -750,6 +753,16 @@ pub fn fly(
             if sp.power > 0.0 {
                 let killed = objects.explode(at, sp.power, sp.radius.max(1.0), rng);
                 booms.push((at, sp.power, killed));
+                if let Some(b) = blasts.as_deref_mut() {
+                    b.push(crate::blast::Blast {
+                        at,
+                        power: sp.power,
+                        power_type: sp.power_type,
+                        radius: sp.radius,
+                        mass: sp.mass,
+                        direct: None,
+                    });
+                }
             }
             projectiles.swap_remove(i);
             continue;

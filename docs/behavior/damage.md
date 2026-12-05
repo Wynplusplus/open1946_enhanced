@@ -138,6 +138,32 @@ belongs to the first entry of the runtime's part list its name starts with: `Aro
   explosive adds half its TNT to the chunk struck. `IL2_TRACE=1` logs each part hit with the energy
   before and after and the system states.
 
+### Blasts on aircraft
+
+**Verified** from the runtime's `MsgExplosion` and `Aircraft.msgExplosion`/`splintersHit`.
+An explosion has a power (kg TNT), a kind (0 splash, 1 splinters, 2 napalm), a radius and
+a mass. Bombs and rockets take `power`, `powerType`, `radius` and `massa` from their class.
+High-explosive rounds take `power + 0.03·massa`, the bullet's `powerType`, `powerRadius`
+and `massa`. A round that struck an aircraft explodes in the chunk it hit. Every aircraft
+whose collision sphere reaches into the radius (`d = distance − collisionR ≤ radius`)
+gets the explosion without a chunk.
+
+- **Splinters** (kind 1): `0.9·mass/0.015` splinters (none below 0.5). Those reaching the
+  sphere number `n·πR²/(4πd²)`, at most half, and fly at 650 m/s at the burst falling to
+  150 m/s at the radius. `2n` rays (halved, with doubled mass, while above 192) go from the
+  burst towards a random point in the sphere and on through it. Each ray that crosses a
+  collision part strikes like a round: mass `0.015·U(0.25, 1.75)` kg (10 %:
+  `0.015·U(0.1, 10)`), at most `10·power`; kind 2 with ⅓, else 3 with ½, else 0; speed
+  ×`U(0.9, 1.1)` (2 %: ×`U(0.1, 10)`).
+- **Splash and napalm** (kinds 0, 2): splash uses half the power. In the struck chunk that
+  is the TNT. Without a chunk, the TNT at one metre is `power` within a metre, else
+  `power/d²` (0 beyond the radius); `/0.01` gives damage levels on a random still-visible
+  part of the 19 in `partNamesForAll`. Above 8 levels: if levels/19 > 1.5, every visible part
+  takes 3 levels, else `levels/3 − 1` (at most 38) random parts take 3 each.
+- A splash then sends a **splinter explosion** from the same point with the half power it
+  kept, mass `48·that`, radius at least 30 m. The runtime posts one per aircraft the splash
+  reached, and each reaches every aircraft nearby; OpenIL2 does the same in the same tick.
+
 ### Flight-model effects
 The runtime keeps per-part areas: six wing sections (the `.fmd` sections, mirrored), stabilizer,
 elevators, keel, rudders. It also keeps roll/pitch/yaw sensitivity factors and an added drag

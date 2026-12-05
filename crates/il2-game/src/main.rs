@@ -1,6 +1,7 @@
 mod ai;
 mod airframe;
 mod audio;
+mod blast;
 mod cockpit;
 mod damage;
 mod deck;
@@ -346,42 +347,83 @@ fn build_targets(
     out
 }
 
-/// Blasts near aircraft (bombs, rockets, shells, flak bursts): the TNT reaching the aircraft
-/// (`damage::received_power_realistic`), half of it, strikes the chunk nearest the burst.
+/// Blasts on aircraft (bombs, rockets, shells, flak bursts), as the runtime's `msgExplosion`
+/// (`blast`).
 fn aircraft_blasts(
-    combat: &Combat,
+    combat: &mut Combat,
     targets: &[hitbox::Target],
     sim: &mut Sim,
     af: &mut airframe::Airframe,
     assets: &world::AircraftAssets,
-    mut traffic: Option<&mut traffic::Traffic>,
+    traffic: Option<&mut traffic::Traffic>,
 ) {
-    for &(at, power) in &combat.tick_booms {
-        for t in targets {
-            if t.id >= ground::ID_BASE {
-                continue;
+    struct V<'a> {
+        sim: &'a mut Sim,
+        af: &'a mut airframe::Airframe,
+        assets: &'a world::AircraftAssets,
+        traffic: Option<&'a mut traffic::Traffic>,
+    }
+    impl blast::Victims for V<'_> {
+        fn visible(&self, id: usize, part: &str) -> bool {
+            if id == 0 {
+                self.af.visible_level(part).is_some()
+            } else {
+                self.traffic
+                    .as_ref()
+                    .is_some_and(|t| t.part_visible(id - 1, part))
             }
-            let d = (t.pos - at).length();
-            if d > t.radius + 60.0 {
-                continue;
+        }
+        fn levels(&mut self, id: usize, n: usize, chunk: &str) {
+            if id == 0 {
+                self.af.next_dmg_levels(self.sim, n, chunk);
+            } else if let Some(t) = self.traffic.as_deref_mut() {
+                t.dmg_levels(id - 1, n, chunk);
             }
-            let got = 0.5 * damage::received_power_realistic(power, d, t.radius);
-            let Some(node) = t.nearest_node(at) else {
-                continue;
-            };
-            if std::env::var_os("IL2_TRACE").is_some() {
-                eprintln!(
-                    "blast of {power:.2} kg at {d:.0} m from aircraft {}: {got:.4} kg",
-                    t.id
-                );
+        }
+        fn chunk(&mut self, id: usize, node: usize, tnt: f64) {
+            if id == 0 {
+                self.af.shot(self.sim, node, tnt, &self.assets.toughness);
+            } else if let Some(t) = self.traffic.as_deref_mut() {
+                t.shot(id - 1, node, tnt);
             }
-            if t.id == 0 {
-                af.shot(sim, node, got, &assets.toughness);
-            } else if let Some(tr) = traffic.as_deref_mut() {
-                tr.shot(t.id - 1, node, got);
+        }
+        fn splinter(
+            &mut self,
+            id: usize,
+            parts: &[hitbox::PartHit],
+            vel: DVec3,
+            mass: f64,
+            kind: i32,
+        ) {
+            if id == 0 {
+                let mut shot = airframe::Shot::new(vel, self.sim.vel, self.sim.ori, mass, kind);
+                let mut jams = Vec::new();
+                hitbone::bullet(self.af, self.sim, self.assets, parts, &mut shot, &mut jams);
+            } else if let Some(t) = self.traffic.as_deref_mut() {
+                t.bullet(id - 1, parts, vel, mass, kind);
             }
         }
     }
+    if combat.blasts.is_empty() {
+        return;
+    }
+    let mut v = V {
+        sim,
+        af,
+        assets,
+        traffic,
+    };
+    if std::env::var_os("IL2_TRACE").is_some() {
+        for b in &combat.blasts {
+            eprintln!(
+                "blast {:.3} kg type {} radius {:.0} m at {:.0?}",
+                b.power, b.power_type, b.radius, b.at
+            );
+        }
+    }
+    blast::apply(&combat.blasts, targets, &mut v, &mut combat.rng, |id| {
+        id < ground::ID_BASE && id < net::ID_BASE
+    });
 }
 
 /// Where the mission's named ground targets are now: columns (their lead unit still alive) and
@@ -453,16 +495,11 @@ fn apply_aircraft_hits(
             continue;
         };
         let ty = b.ty();
-        // The round itself through the parts it crosses, then the shell's explosive (half of it
-        // into the chunk struck, OpenIL2).
-        let blast = if ty.power > 0.0 && ty.power_radius > 0.0 {
-            0.5 * (ty.power + 0.03 * ty.mass)
-        } else {
-            0.0
-        };
+        // The round itself through the parts it crosses; its explosive goes off as a blast
+        // (`aircraft_blasts`).
         if std::env::var_os("IL2_TRACE").is_some() {
             eprintln!(
-                "{} hit aircraft {id} in node {node}: {} parts, blast {blast:.4} kg",
+                "{} hit aircraft {id} in node {node}: {} parts",
                 b.spec.name,
                 parts.len()
             );
@@ -472,15 +509,9 @@ fn apply_aircraft_hits(
             let mut jams = Vec::new();
             hitbone::bullet(af, sim, assets, parts, &mut shot, &mut jams);
             player_jams.extend(jams);
-            if blast > 0.0 {
-                af.shot(sim, *node, blast, &assets.toughness);
-            }
         } else if *id < ground::ID_BASE {
             if let Some(t) = traffic.as_deref_mut() {
                 t.bullet(id - 1, parts, b.vel, ty.mass, ty.shot_type());
-                if blast > 0.0 {
-                    t.shot(id - 1, *node, blast);
-                }
             }
         }
     }
@@ -582,6 +613,8 @@ struct Combat {
     booms: Vec<(DVec3, f64)>,
     /// Explosions of the last step only (bombs, rockets, shells), for ground units.
     tick_booms: Vec<(DVec3, f64)>,
+    /// The same explosions with their kind, reach and mass, for aircraft (`blast`).
+    blasts: Vec<blast::Blast>,
     /// All explosions since the track recorder last looked.
     boom_log: Vec<(DVec3, f64)>,
 }
@@ -597,6 +630,7 @@ impl Combat {
             hits: Vec::new(),
             booms: Vec::new(),
             tick_booms: Vec::new(),
+            blasts: Vec::new(),
             boom_log: Vec::new(),
         }
     }
@@ -635,7 +669,15 @@ impl Combat {
             &mut self.rng,
             &mut self.projectiles,
         );
-        let booms = weapons::fly(&mut self.projectiles, TICK, field, objects, &mut self.rng);
+        self.blasts.clear();
+        let booms = weapons::fly(
+            &mut self.projectiles,
+            TICK,
+            field,
+            objects,
+            &mut self.rng,
+            Some(&mut self.blasts),
+        );
         for &(at, power, killed) in &booms {
             eprintln!(
                 "explosion of {power:.1} kg TNT at {:.0?}: {killed} objects destroyed",
@@ -668,6 +710,19 @@ impl Combat {
                     | weapons::Hit::Air(p) => *p,
                 };
                 self.tick_booms.push((at, ty.power + 0.03 * ty.mass));
+                // A round that struck an aircraft explodes in the chunk it hit.
+                let direct = match h {
+                    weapons::Hit::Aircraft(id, node, _, _) => Some((*id, *node)),
+                    _ => None,
+                };
+                self.blasts.push(blast::Blast {
+                    at,
+                    power: ty.power + 0.03 * ty.mass,
+                    power_type: ty.power_type,
+                    radius: ty.power_radius,
+                    mass: ty.mass,
+                    direct,
+                });
             }
         }
         for &(at, power, _) in &booms {
@@ -1108,6 +1163,7 @@ impl Game {
             &self.field,
             &mut self.view.objects,
             &mut self.combat.rng,
+            None,
         );
         // Tracks without unit states (original tracks): ships and columns move on their mission
         // routes as in flight, the way the original runs them locally while playing a track.
@@ -1437,7 +1493,7 @@ impl Game {
                 net_hits(&self.combat, n);
             }
             aircraft_blasts(
-                &self.combat,
+                &mut self.combat,
                 &targets,
                 &mut self.sim,
                 &mut self.airframe,
@@ -2843,7 +2899,7 @@ fn main() {
             let jams = apply_aircraft_hits(&combat, &mut sim, &mut af, &assets, traffic.as_mut());
             weapons::jam(&mut combat.guns, &jams);
             aircraft_blasts(
-                &combat,
+                &mut combat,
                 &targets,
                 &mut sim,
                 &mut af,
@@ -3316,7 +3372,9 @@ fn bomb_test(
             &mut projectiles,
             &|_| None,
         );
-        for (at, power, _) in weapons::fly(&mut projectiles, TICK, &field, &mut objects, &mut rng) {
+        for (at, power, _) in
+            weapons::fly(&mut projectiles, TICK, &field, &mut objects, &mut rng, None)
+        {
             out += &format!(
                 "t {time:5.1}  explosion {power:.1} kg at {:.0} {:.0}: {:.0} m from the target\n",
                 at.x,

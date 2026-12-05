@@ -366,6 +366,20 @@ impl Traffic {
         p.airframe.shot(&mut p.sim, node, tnt, &toughness);
     }
 
+    /// Whether any damage state of AI aircraft `n`'s part is still shown.
+    pub fn part_visible(&self, n: usize, part: &str) -> bool {
+        self.planes
+            .get(n)
+            .is_some_and(|p| p.airframe.visible_level(part).is_some())
+    }
+
+    /// `n` damage levels on AI aircraft `n`'s chunk.
+    pub fn dmg_levels(&mut self, n: usize, levels: usize, chunk: &str) {
+        if let Some(p) = self.planes.get_mut(n) {
+            p.airframe.next_dmg_levels(&mut p.sim, levels, chunk);
+        }
+    }
+
     /// Smoke and fire trails of the AI aircraft's damaged systems.
     pub fn update_trails(&mut self, fx: &mut crate::particles::Effects) {
         for p in &mut self.planes {
