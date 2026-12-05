@@ -168,6 +168,15 @@ pub struct Aircraft {
     pub reference_weight: f64,
     /// `[Params] VmaxAllowed` (default 1.3 `VmaxH`): flutter speed, m/s indicated.
     pub vmax_allowed: f64,
+    /// `[Params] Vmin`, m/s (the AI's stall speed reference).
+    pub vmin: f64,
+    /// `[Params] HofVmax`: height of the top speed, m.
+    pub hof_vmax: f64,
+    /// `[Params] T_turn` (s) and `V_turn` (m/s): sustained turn time and its speed.
+    pub t_turn: f64,
+    pub v_turn: f64,
+    /// `[Params] Range`, km.
+    pub range: f64,
     /// `[Arm] GC_Gear_Shift`: moment arm shift of the gear forces.
     pub gc_gear_shift: f64,
     /// `[Gear] SinkFactor`: buoyancy of the airframe in water.
@@ -259,6 +268,11 @@ impl Aircraft {
             g_class: 12.0,
             reference_weight: 0.0,
             vmax_allowed: 195.0,
+            vmin: 40.0,
+            hof_vmax: 1.0,
+            t_turn: 20.0,
+            v_turn: 83.3,
+            range: 800.0,
             gc_gear_shift: 0.0,
             sink_factor: 1.0,
             seaplane: false,
@@ -432,6 +446,11 @@ impl Aircraft {
             vmax_h: num_or(fmd, "Params", "VmaxH", 540.0) / 3.6,
             vmax: num_or(fmd, "Params", "Vmax", 500.0) / 3.6,
             vmin_flaps: num_or(fmd, "Params", "VminFLAPS", 160.0) * 0.241_666_67,
+            vmin: num_or(fmd, "Params", "Vmin", 1.0) * 0.277_777_8,
+            hof_vmax: num_or(fmd, "Params", "HofVmax", 1.0),
+            t_turn: num_or(fmd, "Params", "T_turn", 20.0),
+            v_turn: num_or(fmd, "Params", "V_turn", 300.0) * 0.277_78,
+            range: num_or(fmd, "Params", "Range", 800.0),
             // Without `G_CLASS` the limit load is 12 g, as if `G_CLASS` were 18.
             g_class: num(fmd, "Params", "G_CLASS").map_or(18.0, |g| g.clamp(0.0, 15.0)),
             reference_weight: num_or(fmd, "Params", "ReferenceWeight", 0.0).clamp(-2000.0, 2000.0),

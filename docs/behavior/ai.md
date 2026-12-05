@@ -164,3 +164,39 @@ Once they're gone, the pilot moves on to the next waypoint within 1.5 km of the 
 
 The waypoint autopilot also has a slow integral of heading errors below 10° (`0.5·error·dt`,
 at most 6°) so tracks have no standing offset (OpenIL2).
+
+## Port of the runtime's AI (in progress)
+
+The decision chain to port: `AirGroup` (formations, tasks, target assignment) → `Pilot`
+(`setPriorities`, `setManeuverByTask`, defence choice) → `Maneuver.update` (about 100
+maneuver modes setting the controls). Controls are recomputed every fourth tick (every tick
+for combat and formation modes), and the autopilot then runs with 4·dt. Before the switch,
+the AOA is pulled back inside `AOA_Crit − 2` … −5° (`Or.increment`), a stall above
+`AOA_Crit + 5` after 10 s switches to `STALL`, and overspeed beyond 0.85·`VmaxAllowed`
+cuts power (`SMOOTH_LEVEL` beyond `cCoeff`·`VmaxAllowed`). After the switch come the ground
+check, speed control and clamping of the controls.
+
+Conventions for the port: `Or.increment(y, p, r)` applies `Rz(−y)·Ry(−p)·Rx(r)` in the body
+frame; `getW()` is the total rate (OpenIL2 `w + wtrue`), `W` the dynamic part (`w`).
+
+**Pilot sub-skills** (`nCreateSubSkills(skill)`, native, `DT.dll`). It draws 0–3 points
+(`rand() % 4`) and gives each to a random one of gunnery, sight, courage and flying. A
+counter reaching 3 passes the point on to the next one, and from flying back to gunnery.
+Each sub-skill is then its count plus `skill`:
+- `subSkill = points + 4·skill`;
+- `convAI = max(200, 100·g + 300 − 50·f − 40·U(0, skill + 1))`, with `g`, `f` the gunnery
+  and flying counts;
+- `wanderRate = 0.05/(U(flying, flying + 1) + 1) + 0.01`;
+- `shootingPoint = U(−(5.2 − gunnery), 5.2 − gunnery)`; `nShootingPoint(skill)` is
+  `U(skill − 3.5, 3.5 − skill)`.
+
+**Aim error** `nSD(gunnery, flying, axis, t)`: with `k = 11 − gunnery − flying` and `t` the
+low 16 bits of the time in ms, it is `k·sin(0.003·t)` for axis 0 (vertical) and
+`0.3·k·cos(0.003·t)` for axis 1.
+
+**Danger coefficient** `nDanCoeff(dE, a, d)`:
+`max(0, 7·10⁻⁵·(a − 0.7)) · max(0, 1500 − d) · clamp(1 + 0.00125·dE, 0.8, 1.3)`.
+
+`nShakeMe` adds small random moments (a hand-shake wobble). OpenIL2 leaves it out. The
+defence choices (`doFighterDefense`, `doStormovikDefense`, `doTransportDefense`) are native
+decision tables in `DT.dll` and still to be specified.
