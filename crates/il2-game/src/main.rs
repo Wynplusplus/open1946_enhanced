@@ -18,6 +18,7 @@ mod joystick;
 mod menu;
 mod mission_objects;
 mod net;
+mod ntrk_play;
 mod objectives;
 mod objects;
 mod particles;
@@ -105,9 +106,17 @@ struct Args {
     /// Record the flight to this track file (OpenIL2's own format).
     #[arg(long)]
     record: Option<std::path::PathBuf>,
-    /// Play back a track recorded with `--record`.
+    /// Play back a track recorded with `--record`, or an original `.ntrk` track.
     #[arg(long)]
     play: Option<std::path::PathBuf>,
+    /// Time runs this many times faster (track playback, automated runs).
+    #[arg(long, default_value_t = 1.0)]
+    time_scale: f64,
+    /// Save the window's view as `<capture-prefix>-<t>.png` at these flight times (seconds).
+    #[arg(long, value_delimiter = ',')]
+    capture_at: Vec<f64>,
+    #[arg(long, default_value = "capture")]
+    capture_prefix: String,
     /// Write the flight's outcome (success, objectives) to this file when it ends.
     #[arg(long)]
     result: Option<std::path::PathBuf>,
@@ -520,6 +529,9 @@ fn record_options() -> Vec<String> {
         "--result",
         "--root",
         "--quit-after",
+        "--time-scale",
+        "--capture-at",
+        "--capture-prefix",
         "--host",
         "--join",
         "--name",
@@ -746,6 +758,10 @@ struct Game {
     orbit: Option<(f64, f64, f64)>,
     dragging: bool,
     cursor: Option<(f64, f64)>,
+    time_scale: f64,
+    /// Pending `--capture-at` times, ascending.
+    captures: Vec<f64>,
+    capture_prefix: String,
 }
 
 /// The speed bar: flight and engine readouts.
@@ -980,6 +996,8 @@ impl Game {
                     sim.pos = pos;
                     sim.ori = ori;
                     sim.vel = s.vel.as_dvec3();
+                    sim.ias = sim.vel.length()
+                        * (il2_fm::atmosphere::density(pos.z) / il2_fm::atmosphere::RHO0).sqrt();
                     let c = s.ct;
                     sim.ct.aileron = c[0] as f64;
                     sim.ct.elevator = c[1] as f64;
@@ -1221,7 +1239,7 @@ impl Game {
 
     fn frame(&mut self) {
         let now = Instant::now();
-        let dt = (now - self.last).as_secs_f64().min(0.25);
+        let dt = (now - self.last).as_secs_f64().min(0.25) * self.time_scale;
         self.last = now;
         self.update_inputs(dt);
         self.device_link();
@@ -1473,7 +1491,8 @@ impl Game {
                 None
             }
         };
-        self.view.draw(
+        let capture = self.captures.first().is_some_and(|&t| self.clock >= t);
+        let px = self.view.draw(
             r,
             field,
             terrain,
@@ -1483,8 +1502,17 @@ impl Game {
             &self.combat.bullets,
             &self.combat.projectiles,
             fg,
-            false,
+            capture,
         );
+        if let Some(px) = px {
+            let t = self.captures.remove(0);
+            let out = format!("{}-{t}.png", self.capture_prefix);
+            let (w, h) = r.size();
+            match image::save_buffer(&out, &px, w, h, image::ExtendedColorType::Rgba8) {
+                Ok(()) => eprintln!("captured {out} at {:.1} s", self.clock),
+                Err(e) => eprintln!("capture {out}: {e}"),
+            }
+        }
 
         for (i, e) in self.sim.engines.iter_mut().enumerate() {
             for ev in e.events.drain(..) {
@@ -2137,12 +2165,30 @@ fn main() {
     // A track: set the flight up from the options it was recorded with.
     let mut playback_track = None;
     if let Some(p) = args.play.clone() {
-        let t = track::read(&p).unwrap_or_else(|e| fail(format!("{}: {e}", p.display())));
-        let root = args.root.clone();
-        args = Args::parse_from(
-            std::iter::once("openil2".to_owned()).chain(t.options.iter().cloned()),
+        let is_ntrk = p
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("ntrk"));
+        let t = if is_ntrk {
+            ntrk_play::load(&p, &vfs)
+        } else {
+            track::read(&p)
+        }
+        .unwrap_or_else(|e| fail(format!("{}: {e}", p.display())));
+        let old = std::mem::replace(
+            &mut args,
+            Args::parse_from(
+                std::iter::once("openil2".to_owned()).chain(t.options.iter().cloned()),
+            ),
         );
-        args.root = root;
+        args.root = old.root;
+        // Viewing options stay the viewer's own.
+        args.quit_after = old.quit_after;
+        args.time_scale = old.time_scale;
+        args.capture_at = old.capture_at;
+        args.capture_prefix = old.capture_prefix;
+        if old.orbit.is_some() {
+            args.orbit = old.orbit;
+        }
         eprintln!(
             "playing {} ({} frames, {:.0} s)",
             p.display(),
@@ -2853,6 +2899,13 @@ fn main() {
             m
         },
         clock: 0.0,
+        time_scale: args.time_scale,
+        captures: {
+            let mut c = args.capture_at.clone();
+            c.sort_by(f64::total_cmp);
+            c
+        },
+        capture_prefix: args.capture_prefix.clone(),
         quit_after: args.quit_after,
         objectives: objectives::Tracker::new(
             mission
@@ -2906,7 +2959,11 @@ fn main() {
         },
         last: Instant::now(),
         acc: 0.0,
-        orbit: None,
+        orbit: args
+            .orbit
+            .as_ref()
+            .filter(|o| o.len() >= 3)
+            .map(|o| (o[0].to_radians(), o[1].to_radians(), o[2])),
         dragging: false,
         cursor: None,
     };

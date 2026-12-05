@@ -48,8 +48,9 @@ through the static campaigns, and dynamic campaigns from OpenIL2's own generator
 
 ## Open: fidelity to the original
 What works today through OpenIL2's own designs, and would be replaced by ports of the runtime:
-- the original network protocol: playing `records/*.ntrk` and `*.TRK`, and joining original
-  servers;
+- the original network protocol: `records/*.ntrk` tracks play (aircraft flight paths,
+  damage, kills: `formats/ntrk.md`); still missing are their weapon fire, aircraft-state
+  effects and ground units, the older `*.TRK` format, and joining original servers;
 - AI: the runtime's `Maneuver` (air combat, ground attack, takeoff and landing maneuvers) and
   `AirGroup` formations; ground and naval units with `ChiefGround` road formations, bridges,
   armed vehicles and ships;

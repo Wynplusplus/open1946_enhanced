@@ -210,7 +210,77 @@ messages reassemble to the full 22-section CoralSea intro (`MAP CoralSea/load.in
 wings `USN_VT_9B01`/`IJN_H_703z01`/`USN_VT_9A02`/`IJN_H_701z02` with classes
 `air.F4F3`/`air.A6M2_21`, fuel, weapons, waypoints, statics, bridges).
 
-What remains for full playback: the aircraft-state update's AS-specific tail
-(`FM.AS.netUpdate` — arms, crews, damage states), the `Mission` remaining case
-messages (3 = ready, 13 = time sync), and the aircraft↔mission linkage (which wing
-each net object flies — from the mission text's `Wing` sections plus spawn order).
+## Aircraft state updates (filtered messages)
+
+After the `guarantedCount` guaranteed messages, the rest of a packet is filtered messages:
+`u16 objIndex`, the size/time header above, then `size` bytes. In the size ≥ 32 form, bit 4
+of the first byte is the sign of the time offset; in the size < 32 form the sign is bit 7 of the
+first time byte. The message's time is the packet time (sum of `deltaTime`) plus the offset.
+
+Every aircraft sends one update per tick (`NetAircraft.Master.netUpdate`), all big-endian:
+
+| bytes | field |
+|---|---|
+| `u8` | flags: low nibble = engine pairs that follow (1 = all engines alike, 0 = unchanged), 16 = gunner-turret block, 32 = on the ground, 64 = parked on a carrier deck |
+| `u8` | lag: ms from the message time to the state's time (`tickNext − current`, ≤ 255) |
+| `u8` | control bits: 1 gear lever down, 2/4/6 flaps 0.2/0.33/1.0, 8 brake, 16 radiator, 32 bay doors, 64 air brake |
+| `u8` | weapon triggers, bit *n* = trigger *n* |
+| 3×`f32` | world position (m) |
+| 3×`i16` | yaw ·32000/180, tangage ·32000/90, kren ·32000/180 (degrees) |
+| 3×`i16` | body rotation rate ·32000/50 (rad/s); under the deck flag the orientation relative to the ship, same scales as above |
+| 3×`i16` | world velocity ·32000/400 (m/s) |
+| 3×`i16` | acceleration ·32000/2000 (m/s²); under the deck flag the position relative to the ship ·32000/200 (m) |
+| n × 2 `u8` | engine shaft speed /255·640 (rad/s), prop pitch /255·1.6 |
+| 2+2+1 | turret: azimuth, elevation (bit 15 = firing), multi-function flag (with flag 16) |
+| 3 | optional: `u16`+`u8` = (((aileron·21 + elevator)·21 + rudder)·69 + view azimuth)·26 + view tangage, each index *i* meaning `(i + 0.5)·step + base`; controls use step 0.10001, base −1.05 |
+
+The angles map to the runtime's internal `Orient`: the matrix is `Rz(yaw)·Ry(pitch)·Rx(roll)`
+with pitch = −tangage and roll = kren, in the world frame (x east, y north, z up) with the
+body x forward and z up, which is OpenIL2's own frame. Checked on Intro3b: in 8 636 of
+8 760 banked turns the roll is opposite in sign to the yaw rate, as a right bank must be.
+The shipped tracks never carry the trailer (the runtime makes it optional while
+playing a track). The 4.0x-era tracks also set the control byte's high bits on aircraft
+without air brakes or bays; only gear and flaps are used.
+
+A plane's updates stop when it is gone; its guaranteed messages (first byte = id, bit 7 =
+"ask" round trip, skipped) give the damage: `6` hits = `u8` (shot kind << 4 | count),
+`u8` part, ref; `7` prop hit = `u8` prop; `8` cut = `u8` part, `u8` arg, ref; `9`
+explosion (no body); `10` death = refs to damager and assister (assister only from track
+version 105). Parts index the runtime's 44-entry part list (`AroneL` … `NullPart`).
+
+## Which object is which aircraft
+
+**Mission-created aircraft** are not spawned on the channel. Each side creates them while
+loading the streamed mission, so their ids rise in mission order: wings in `[Wing]` order,
+planes in order. On all shipped tracks the aircraft with updates match the mission's
+plane count, except he162ejection (8 planes, 5 sending; the rest stay parked). Intro2's
+ids are not contiguous, but they are still ascending in mission order.
+
+**Dogfight aircraft** are spawned (`NetAircraft._netReplicate`). The spawn body after the
+finger and id is `u8` flag (0x0a red, 0x10 blue in the shipped tracks), `f32` fuel
+fraction, `bool` number-on, `read255` actor name (e.g. `r012007`, regiment prefix),
+`read255` weapons, 3×`f32` position, 3×`f32` azimuth/tangage/kren, 3×`f32` speed, then
+the first-update damage and state fields; the last `u16` is the owning `NetUser` ref. The
+class finger is `Finger.Int` of `com.maddox.il2.objects.air.<Class>`, resolved against the
+install's `air.ini`.
+
+**The recording pilot.** A `NetUser` spawn ends with `bool bTrackWriter`. The recorder's
+aircraft is the one its `FlightModelTrack` spawn refers to (the body's last `u16`). It
+holds in all three cases: a mission's `player` (Intro3b: the 8th aircraft, USN_VT_9A02 plane 0),
+co-op missions that name no player, and dogfights. TheBlackDeath was recorded by a
+spectator: no `FlightModelTrack`, `bTrackWriter` 0.
+
+## Playback
+
+`il2-formats::ntrk_play::read_recording` returns the mission text, the duration and one
+timeline per aircraft (time-ordered updates plus events). `openil2 --play file.ntrk`
+converts it into OpenIL2's own track frames (`formats/track.md`). It interpolates
+position and orientation at 20 Hz, ramps gear and flaps toward their levers, carries the
+last engine speed forward, and turns hits into damage levels, cuts into four levels,
+explosions into a blast. Dogfight tracks get one single-plane flight per spawned
+aircraft. Every shipped track converts; `il2-game`'s `all_shipped_tracks_convert` test
+checks this.
+
+Not yet replayed: weapon fire (the trigger bits need each class's gun hooks), the
+`AircraftState` updates (`id 0`: smoke, fire, crew, bail-outs), ground units and ships
+(their own filtered messages), and the recording pilot's key events.

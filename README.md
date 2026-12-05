@@ -63,6 +63,9 @@ target/release/openil2 --map maps/Smolensk/load.ini --screenshot out.png --secon
     --eye 60250,110480,30 --target 60100,110506,5 --blast 60100,110506,11.5,125,4   # bombed bridge
 target/release/openil2 --mission Missions/Single/SK/Bf-109F-4/Bf-109F-4_1.mis --record flight.otrk
 target/release/openil2 --play flight.otrk
+target/release/openil2 --play "$IL2_ROOT/records/Intro3b.ntrk"     # the original game's tracks
+target/release/openil2 --play "$IL2_ROOT/records/P40vsBf109.ntrk" --orbit 160,10,25 \
+    --time-scale 4 --capture-at 30,90 --capture-prefix shot --quit-after 91   # frames as PNGs
 target/release/openil2 --host 27015 --aircraft air.BF_109G6 --map maps/Slovakia/load.ini --at 214500,86500 --agl 1000
 target/release/openil2 --join 192.168.1.10:27015 --aircraft air.LAGG_3SERIES4
 target/release/openil2 --devicelink 10000          # or [DeviceLink] port=10000 in conf.ini

@@ -78,7 +78,11 @@ impl<'a> Iterator for PacketIter<'a> {
         let payload = &self.data[start..end];
         self.pos = end;
         let guaranted_count = payload[2];
-        Some(Ok(Packet { delta_time: dt, guaranted_count, payload }))
+        Some(Ok(Packet {
+            delta_time: dt,
+            guaranted_count,
+            payload,
+        }))
     }
 }
 
@@ -125,6 +129,73 @@ impl<'a> Iterator for GuarantedIter<'a> {
     }
 }
 
+/// One filtered (state) message read out of a packet.
+#[derive(Debug)]
+pub struct FilteredMsg<'a> {
+    /// Sender id; bit 15 = object mirrored on this channel.
+    pub obj_index: u16,
+    /// Time offset in ms relative to the packet time (`None` = no time included).
+    pub time_delta: Option<i32>,
+    /// Body plus trailing `iObjects` (the size counts both).
+    pub data: &'a [u8],
+}
+
+/// Iterates the filtered messages that follow the guaranteed run in a packet body:
+/// skips `guaranted_count` guaranteed messages first.
+pub fn filtered_messages(body: &[u8], guaranted_count: u8) -> FilteredIter<'_> {
+    let mut g = GuarantedIter { data: body, pos: 0 };
+    for _ in 0..guaranted_count {
+        match g.next() {
+            Some(Ok(_)) => {}
+            _ => {
+                return FilteredIter {
+                    data: body,
+                    pos: body.len(),
+                }
+            }
+        }
+    }
+    FilteredIter {
+        data: body,
+        pos: g.pos,
+    }
+}
+
+pub struct FilteredIter<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Iterator for FilteredIter<'a> {
+    type Item = Result<FilteredMsg<'a>, NtrkError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.pos + 3 > self.data.len() {
+            return None;
+        }
+        let obj_index = u16::from_be_bytes([self.data[self.pos], self.data[self.pos + 1]]);
+        let h = match read_filtered_header(&self.data[self.pos + 2..]) {
+            Ok(h) => h,
+            Err(e) => {
+                self.pos = self.data.len();
+                return Some(Err(e));
+            }
+        };
+        let start = self.pos + 2 + h.header_len;
+        let end = start + h.size as usize;
+        if end > self.data.len() {
+            self.pos = self.data.len();
+            return Some(Err(NtrkError::Truncated));
+        }
+        self.pos = end;
+        Some(Ok(FilteredMsg {
+            obj_index,
+            time_delta: h.time_delta,
+            data: &self.data[start..end],
+        }))
+    }
+}
+
 /// Decoded header of a filtered (state) message.
 #[derive(Debug, PartialEq, Eq)]
 pub struct FilteredHeader {
@@ -144,18 +215,30 @@ pub fn read_filtered_header(b: &[u8]) -> Result<FilteredHeader, NtrkError> {
         // size < 32: the size is the low 5 bits.
         let size = (first & 0x1f) as u32;
         match time_bits {
-            0x00 => Ok(FilteredHeader { size, time_delta: None, header_len: 1 }),
+            0x00 => Ok(FilteredHeader {
+                size,
+                time_delta: None,
+                header_len: 1,
+            }),
             0x40 => {
                 let t = *b.get(1).ok_or(NtrkError::Truncated)? as i32;
                 let delta = if t & 0x80 != 0 { -(t & 0x7f) } else { t & 0x7f };
-                Ok(FilteredHeader { size, time_delta: Some(delta), header_len: 2 })
+                Ok(FilteredHeader {
+                    size,
+                    time_delta: Some(delta),
+                    header_len: 2,
+                })
             }
             0x80 => {
                 let b1 = *b.get(1).ok_or(NtrkError::Truncated)? as i32;
                 let b2 = *b.get(2).ok_or(NtrkError::Truncated)? as i32;
                 let sign = if b1 & 0x80 != 0 { -1 } else { 1 };
                 let v = (b1 & 0x7f) << 8 | b2;
-                Ok(FilteredHeader { size, time_delta: Some(sign * v), header_len: 3 })
+                Ok(FilteredHeader {
+                    size,
+                    time_delta: Some(sign * v),
+                    header_len: 3,
+                })
             }
             0xc0 => {
                 let b1 = *b.get(1).ok_or(NtrkError::Truncated)? as i32;
@@ -163,29 +246,51 @@ pub fn read_filtered_header(b: &[u8]) -> Result<FilteredHeader, NtrkError> {
                 let b3 = *b.get(3).ok_or(NtrkError::Truncated)? as i32;
                 let sign = if b1 & 0x80 != 0 { -1 } else { 1 };
                 let v = (b1 & 0x7f) << 16 | b2 << 8 | b3;
-                Ok(FilteredHeader { size, time_delta: Some(sign * v), header_len: 4 })
+                Ok(FilteredHeader {
+                    size,
+                    time_delta: Some(sign * v),
+                    header_len: 4,
+                })
             }
             _ => unreachable!(),
         }
     } else {
         // size >= 32: bit 5 is the flag, size is in the next byte.
         let size = *b.get(1).ok_or(NtrkError::Truncated)? as u32;
+        // Bit 4 is the sign of the time offset in this form.
+        let sign = if first & 0x10 != 0 { -1 } else { 1 };
         match time_bits {
-            0x00 => Ok(FilteredHeader { size, time_delta: None, header_len: 2 }),
+            0x00 => Ok(FilteredHeader {
+                size,
+                time_delta: None,
+                header_len: 2,
+            }),
             0x40 => {
-                let t = first & 0x0f;
-                Ok(FilteredHeader { size, time_delta: Some(t as i32), header_len: 2 })
+                let t = (first & 0x0f) as i32;
+                Ok(FilteredHeader {
+                    size,
+                    time_delta: Some(sign * t),
+                    header_len: 2,
+                })
             }
             0x80 => {
                 let b2 = *b.get(2).ok_or(NtrkError::Truncated)? as i32;
                 let t = ((first & 0x0f) as i32) << 8 | b2;
-                Ok(FilteredHeader { size, time_delta: Some(t), header_len: 3 })
+                Ok(FilteredHeader {
+                    size,
+                    time_delta: Some(sign * t),
+                    header_len: 3,
+                })
             }
             0xc0 => {
                 let b2 = *b.get(2).ok_or(NtrkError::Truncated)? as i32;
                 let b3 = *b.get(3).ok_or(NtrkError::Truncated)? as i32;
                 let t = ((first & 0x0f) as i32) << 16 | b2 << 8 | b3;
-                Ok(FilteredHeader { size, time_delta: Some(t), header_len: 4 })
+                Ok(FilteredHeader {
+                    size,
+                    time_delta: Some(sign * t),
+                    header_len: 4,
+                })
             }
             _ => unreachable!(),
         }
