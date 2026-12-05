@@ -311,6 +311,9 @@ pub struct Maneuver {
     targ_dev_new: DVec3,
     /// Where a covering wingman keeps relative to its leader (`spreadV3d`).
     pub spread: DVec3,
+    /// The aircraft an escort stays near (`airClient` of `BE_NEAR`) and the circling phase.
+    pub air_client: Option<usize>,
+    be_near_phase: i32,
     follow_targ_shift: DVec3,
     follow_cur_shift: DVec3,
     sin_kren: f64,
@@ -390,6 +393,8 @@ impl Maneuver {
             targ_dev: DVec3::ZERO,
             targ_dev_new: DVec3::ZERO,
             spread: DVec3::ZERO,
+            air_client: None,
+            be_near_phase: 0,
             follow_targ_shift: DVec3::ZERO,
             follow_cur_shift: DVec3::ZERO,
             sin_kren: 0.0,
@@ -1181,6 +1186,7 @@ impl Maneuver {
             }
             FOLLOW => self.follow(fm, world, dt),
             65 | 74 | 76 => self.cover(fm, world, dt),
+            59 => self.be_near(fm, world),
             63 => {
                 let Some(t) = self.target_valid(world).cloned() else {
                     self.target = None;
@@ -2040,6 +2046,47 @@ impl Maneuver {
                 // Not ported yet: back to what was below it.
                 self.pop();
             }
+        }
+    }
+
+    /// `BE_NEAR` (59): an escort weaving around its client, 1 km out and 400 m above, moving
+    /// round a quarter turn each time it gets there.
+    fn be_near(&mut self, fm: &mut Fm, world: &World) {
+        let Some(c) = self
+            .air_client
+            .and_then(|c| world.get(c))
+            .filter(|c| c.ok)
+            .cloned()
+        else {
+            self.air_client = None;
+            self.set_maneuver(NONE);
+            return;
+        };
+        self.max_aoa = 5.0;
+        if self.first {
+            let ph = self.be_near_phase as f64 * 0.7854;
+            self.follow_offset = DVec3::new(1000.0 * ph.sin(), 1000.0 * ph.cos(), -400.0);
+        }
+        let frame = Self::flight_frame(c.vel, 4.0);
+        let aim = c.pos - frame * (self.follow_offset - DVec3::new(300.0, 0.0, 0.0));
+        let dist = (aim - fm.s.pos).length();
+        self.aim(fm, aim - fm.s.pos);
+        self.far_turn_to_direction(fm, 4.0);
+        self.set_speed_mode(2);
+        self.tail_for_staying = Some(c.id);
+        self.tail_offset = -self.follow_offset;
+        if dist < 300.0 {
+            self.be_near_phase = (self.be_near_phase + 1) % 4;
+            let r = self.follow_offset.truncate().length();
+            let ph = self.be_near_phase as f64 * 1.5708;
+            self.follow_offset = DVec3::new(r * ph.sin(), r * ph.cos(), self.follow_offset.z);
+        }
+        if fm.aoa() > 12.0 && self.alt > 15.0 {
+            let a = fm.aoa();
+            fm.or_increment(0.0, 12.0 - a, 0.0);
+        }
+        if (self.mn_time > 15.0 && (self.ve.x < 0.0 || dist > 3000.0)) || self.mn_time > 30.0 {
+            self.pop();
         }
     }
 

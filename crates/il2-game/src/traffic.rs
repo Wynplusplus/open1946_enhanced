@@ -717,6 +717,40 @@ impl Traffic {
                 && (p.decide >= 8 || p.man.get_maneuver() == 0)
             {
                 p.decide = 0;
+                // A waypoint naming another flight (`AirGroup.update`, route task): within
+                // 12 km an enemy flight becomes known (fighters and attack aircraft go for it),
+                // a friendly one is escorted by fighters without bombs.
+                if p.man.leader.is_none() {
+                    if let Some((wing, _)) =
+                        p.pilot.way.get(p.pilot.cur).and_then(|w| w.target.clone())
+                    {
+                        let lead = others
+                            .iter()
+                            .filter(|o| o.wing == wing && o.ok)
+                            .min_by_key(|o| o.id);
+                        if let Some(o) = lead {
+                            if (o.pos - p.sim.pos).length_squared() < 1.44e8 {
+                                if o.army != p.army {
+                                    if fighter || p.stormovik {
+                                        self.known
+                                            .entry(p.wing.clone())
+                                            .or_default()
+                                            .insert(wing.clone());
+                                    }
+                                } else if fighter
+                                    && !p.stores.iter().any(|s| s.count > 0)
+                                    && p.pilot.cur + 2 < p.pilot.way.len()
+                                    && p.man.delegate()
+                                {
+                                    p.man.air_client = Some(o.id);
+                                    p.man.set_task(crate::maneuver::TASK_DEFENDING);
+                                    p.man.clear_stack();
+                                    p.man.set_maneuver(59);
+                                }
+                            }
+                        }
+                    }
+                }
                 let known = self.known.get(&p.wing).cloned().unwrap_or_default();
                 decide(p, fighter, bullet_speed.is_some(), &others, &known);
             }

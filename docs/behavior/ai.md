@@ -404,3 +404,13 @@ Otherwise it keeps station with speed mode 1. It falls back to `FAR_FOLLOW` beyo
 (dead, takeoff, pull-ups, gain, evasions 60/61 …) and while fighting or defending. The flag
 is cleared at each decision. A wingman whose leader is busy flies the route itself
 meanwhile.
+
+### Waypoint targets and escorts
+
+A flight leader whose current waypoint names another flight (`NORMFLY … wing n`) checks it
+within 12 km of that flight's lead:
+- An enemy flight becomes known to fighters and attack aircraft, so they attack it.
+- A friendly flight is escorted by fighters without bombs (while two waypoints remain): task
+  `DEFENDING`, `BE_NEAR` (59). The escort circles its client 1 km out and 400 m above, in the
+  client's flight frame raised 4°. It steps a quarter turn round each time it gets within
+  300 m, matches speed with mode 2, and re-checks after 15–30 s.
