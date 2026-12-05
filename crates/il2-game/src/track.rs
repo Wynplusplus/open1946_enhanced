@@ -17,6 +17,9 @@ pub struct AircraftState {
     /// aileron, elevator, rudder, flaps, gear, throttle, air brake.
     pub ct: [f32; 7],
     pub destroyed: bool,
+    /// Weapon triggers held (bit n = trigger n), for tracks that record triggers rather than
+    /// rounds (original `.ntrk` tracks); not stored in OpenIL2's own format.
+    pub triggers: u8,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -49,6 +52,21 @@ pub struct Frame {
     /// Explosions (point, kg TNT).
     pub booms: Vec<(DVec3, f32)>,
     pub bullets: Vec<BulletSpawn>,
+    /// System states set (aircraft id, what, index, state), from original tracks; not stored in
+    /// OpenIL2's own format.
+    pub systems: Vec<(u32, SystemSet, u8, u8)>,
+}
+
+/// Which aircraft system a [`Frame::systems`] entry sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SystemSet {
+    /// Engine state 0..4 (4 = burning).
+    Engine,
+    /// Tank state 0..6 (5, 6 = burning).
+    Tank,
+    Oil,
+    /// The crew bails out.
+    BailOut,
 }
 
 pub(crate) struct W<'a>(pub(crate) &'a mut Vec<u8>);
@@ -153,6 +171,7 @@ pub(crate) fn get_state(r: &mut R) -> Option<AircraftState> {
         vel,
         ct,
         destroyed: r.u8()? != 0,
+        triggers: 0,
     })
 }
 
@@ -323,6 +342,7 @@ fn frame(r: &mut R) -> Option<Frame> {
             vel,
             ct,
             destroyed: r.u8()? != 0,
+            triggers: 0,
         });
     }
     for _ in 0..r.u32()? {

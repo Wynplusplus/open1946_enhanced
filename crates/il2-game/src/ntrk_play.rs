@@ -98,6 +98,22 @@ pub fn to_track(rec: &Recording, m: &Mission, mission_path: &str) -> Track {
                         gone[j] = true;
                     }
                     AircraftEvent::Destroyed => gone[j] = true,
+                    AircraftEvent::State { cmd, a: i, b: v } => {
+                        use crate::track::SystemSet as S;
+                        use il2_formats::ntrk_play::as_cmd;
+                        let set = match *cmd {
+                            as_cmd::ENGINE_STATE => Some((S::Engine, *v)),
+                            as_cmd::ENGINE_EXPLODE => Some((S::Engine, 4)),
+                            as_cmd::TANK_STATE => Some((S::Tank, *v)),
+                            as_cmd::TANK_EXPLODE => Some((S::Tank, 6)),
+                            as_cmd::OIL_STATE => Some((S::Oil, *v)),
+                            as_cmd::BAIL_OUT => Some((S::BailOut, 0)),
+                            _ => None,
+                        };
+                        if let Some((what, state)) = set {
+                            f.systems.push((frame_id, what, *i, state));
+                        }
+                    }
                     AircraftEvent::HitProp { .. } | AircraftEvent::Dead { .. } => {}
                 }
                 cursor[j] += 1;
@@ -118,6 +134,7 @@ pub fn to_track(rec: &Recording, m: &Mission, mission_path: &str) -> Track {
                     if u0.ctl & 64 != 0 { 1.0 } else { 0.0 },
                 ],
                 destroyed: gone[j] && t_ms > a.last_update_ms(),
+                triggers: if gone[j] { 0 } else { u0.wct & 0x0f },
             });
         }
         frames.push(f);

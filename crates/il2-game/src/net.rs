@@ -443,6 +443,7 @@ impl Net {
             ]
             .map(|v| v as f32),
             destroyed: sim.structure.destroyed,
+            triggers: 0,
         };
         let p = packet(STATE, |w| track::put_state(w, &s));
         self.send(&p, None);

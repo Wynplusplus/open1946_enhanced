@@ -281,6 +281,20 @@ explosions into a blast. Dogfight tracks get one single-plane flight per spawned
 aircraft. Every shipped track converts; `il2-game`'s `all_shipped_tracks_convert` test
 checks this.
 
-Not yet replayed: weapon fire (the trigger bits need each class's gun hooks), the
-`AircraftState` updates (`id 0`: smoke, fire, crew, bail-outs), ground units and ships
-(their own filtered messages), and the recording pilot's key events.
+**Weapons.** As in the original, where mirrors fire from the replicated trigger byte, the
+aircraft fire their own guns and release their own bombs and rockets while a trigger bit
+is held. The rounds are visual only, since hits come from the recorded events. Bombs and
+rockets explode where they land and can destroy map objects.
+
+**Aircraft-state commands** (guaranteed message id 0, mirror side: `u8` command, `u8` a,
+`u8` b, optional ref). Replayed: 1 engine *a* to state *b* (4 = burning), 3 engine
+explodes, 9 tank *a* to state *b* (5, 6 burning), 10 tank explodes, 11 oil *a* to state
+*b*, 20 bail-out (*a* = bail-out step). Their smoke and fire trails come from the same
+system states as in flight. Seen and not yet used: 7 engine dies, 8 soot, 16 stall
+(toggles), 17 pilot state (*a* crew member, *b* wound level, 100 = dead), 22 internal
+damage, 23 cockpit damage bits, 25 engine readiness, 27 cylinders knocked out, 29
+engine stuck, 39 (once per plane early on).
+
+Not yet replayed: ground units and ships (their own filtered messages) and the
+recording pilot's key events. `F8` (or `--view-plane n`) points the outside cameras at
+another aircraft.

@@ -163,6 +163,26 @@ pub enum AircraftEvent {
     },
     /// The net object went away (`NetMsgDestroy`).
     Destroyed,
+    /// An aircraft-state command (`AircraftState.netUpdate`, message id 0): `cmd` with two
+    /// byte arguments, e.g. 1 engine `a` to state `b`, 8 soot, 9 tank, 11 oil, 20 bail-out.
+    State {
+        cmd: u8,
+        a: u8,
+        b: u8,
+    },
+}
+
+/// Aircraft-state command numbers (`AircraftState.netUpdate`).
+pub mod as_cmd {
+    pub const ENGINE_STATE: u8 = 1;
+    pub const ENGINE_EXPLODE: u8 = 3;
+    pub const ENGINE_DIES: u8 = 7;
+    pub const SOOT: u8 = 8;
+    pub const TANK_STATE: u8 = 9;
+    pub const TANK_EXPLODE: u8 = 10;
+    pub const OIL_STATE: u8 = 11;
+    pub const PILOT_STATE: u8 = 17;
+    pub const BAIL_OUT: u8 = 20;
 }
 
 /// One aircraft's recorded timeline.
@@ -378,6 +398,11 @@ pub fn recording_from_traffic(traffic: &[u8]) -> Result<Recording, NtrkError> {
                     continue; // ask round trips
                 }
                 let ev = match id {
+                    0 if d.len() >= 4 => Some(AircraftEvent::State {
+                        cmd: d[1],
+                        a: d[2],
+                        b: d[3],
+                    }),
                     6 if d.len() >= 3 => Some(AircraftEvent::Hits {
                         part: d[2],
                         count: d[1] & 15,

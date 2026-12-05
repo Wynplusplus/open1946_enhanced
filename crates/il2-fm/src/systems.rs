@@ -309,7 +309,7 @@ impl Sim {
         }
     }
 
-    fn bail_out(&mut self) {
+    pub fn bail_out(&mut self) {
         if !self.systems.bailing_out {
             self.systems.bailing_out = true;
             self.systems.mortal = true;

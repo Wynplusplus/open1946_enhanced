@@ -117,6 +117,9 @@ struct Args {
     capture_at: Vec<f64>,
     #[arg(long, default_value = "capture")]
     capture_prefix: String,
+    /// Outside cameras follow this aircraft: 0 own, n = the n-th AI aircraft (F8 cycles in flight).
+    #[arg(long, default_value_t = 0)]
+    view_plane: usize,
     /// Write the flight's outcome (success, objectives) to this file when it ends.
     #[arg(long)]
     result: Option<std::path::PathBuf>,
@@ -532,6 +535,7 @@ fn record_options() -> Vec<String> {
         "--time-scale",
         "--capture-at",
         "--capture-prefix",
+        "--view-plane",
         "--host",
         "--join",
         "--name",
@@ -740,6 +744,8 @@ struct Game {
     time_of_day: f64,
     /// In the cockpit (F1), head turned by (yaw, pitch).
     in_cockpit: bool,
+    /// The aircraft the outside cameras look at: 0 own, n = AI aircraft n − 1 (F8 cycles).
+    view_target: usize,
     head: (f64, f64),
     view: view::WorldView,
     env: il2_render::Environment,
@@ -1026,8 +1032,90 @@ impl Game {
                 pb.t = pb.track.frames[n - 1].t - 2.9;
             }
         }
+        // Tracks that record triggers: the aircraft fire and drop their own weapons, as the
+        // original's mirrors do on playback; damage comes from the recorded events.
+        let held: Vec<(u32, u8)> = pb
+            .track
+            .frames
+            .get(pb.idx.saturating_sub(1))
+            .map(|f| {
+                f.aircraft
+                    .iter()
+                    .filter(|s| s.triggers != 0)
+                    .map(|s| (s.id, s.triggers))
+                    .collect()
+            })
+            .unwrap_or_default();
         self.playback = Some(pb);
+        for (id, bits) in held {
+            let triggers = [bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0];
+            let (sim, guns, stores) = if id == 0 {
+                (&self.sim, &mut self.combat.guns, &mut self.combat.stores)
+            } else if let Some(p) = self
+                .traffic
+                .as_mut()
+                .and_then(|t| t.planes.get_mut(id as usize - 1))
+            {
+                (&p.sim, &mut p.guns, &mut p.stores)
+            } else {
+                continue;
+            };
+            for g in guns.iter_mut() {
+                g.ammo = g.ammo.max(1);
+            }
+            weapons::fire(
+                guns,
+                &triggers,
+                sim.pos,
+                sim.ori,
+                sim.vel,
+                dt,
+                &mut self.combat.rng,
+                id as usize,
+                &mut self.combat.bullets,
+            );
+            weapons::release(
+                stores,
+                &triggers,
+                sim.pos,
+                sim.ori,
+                sim.vel,
+                dt,
+                &mut self.combat.rng,
+                &mut self.combat.projectiles,
+            );
+        }
+        let booms = weapons::fly(
+            &mut self.combat.projectiles,
+            dt,
+            &self.field,
+            &mut self.view.objects,
+            &mut self.combat.rng,
+        );
+        for (at, power, _) in booms {
+            particles::impact(
+                &mut self.view.effects,
+                at,
+                particles::Impact::Blast { power },
+                at.z < 0.5,
+                false,
+                &mut self.combat.rng,
+            );
+            self.combat.booms.push((at, power));
+        }
         weapons::advance_visual(&mut self.combat.bullets, dt, &self.field);
+        // Smoke and fire of the recorded system states.
+        systems_step(
+            &mut self.airframe,
+            &mut self.sim,
+            &self.assets,
+            &mut self.view,
+            &mut self.combat,
+            &mut self.trails,
+        );
+        if let Some(t) = self.traffic.as_mut() {
+            t.update_trails(&mut self.view.effects);
+        }
         self.view.effects.update(dt);
         self.airframe.update(&mut self.sim, &self.field, dt);
         if let Some(t) = self.traffic.as_mut() {
@@ -1038,6 +1126,37 @@ impl Game {
     }
 
     fn replay_events(&mut self, f: &track::Frame) {
+        for &(id, what, i, state) in &f.systems {
+            let sim = if id == 0 {
+                Some(&mut self.sim)
+            } else {
+                self.traffic
+                    .as_mut()
+                    .and_then(|t| t.planes.get_mut(id as usize - 1))
+                    .map(|p| &mut p.sim)
+            };
+            let Some(sim) = sim else { continue };
+            let sys = &mut sim.systems;
+            let i = i as usize;
+            match what {
+                track::SystemSet::Engine => {
+                    if let Some(e) = sys.engines.get_mut(i) {
+                        *e = state;
+                    }
+                }
+                track::SystemSet::Tank => {
+                    if let Some(t) = sys.tanks.get_mut(i) {
+                        *t = state;
+                    }
+                }
+                track::SystemSet::Oil => {
+                    if let Some(o) = sys.oil.get_mut(i) {
+                        *o = state;
+                    }
+                }
+                track::SystemSet::BailOut => sim.bail_out(),
+            }
+        }
         for (id, chunk, n) in &f.damage {
             if *id == 0 {
                 self.airframe
@@ -1115,6 +1234,7 @@ impl Game {
             ]
             .map(|v| v as f32),
             destroyed: s.structure.destroyed,
+            triggers: 0,
         };
         let mut f = track::Frame {
             t: self.clock,
@@ -1381,14 +1501,20 @@ impl Game {
 
         // Chase camera, rendered relative to the eye to keep precision far from the origin.
         let s = &self.sim;
-        let cam = self
-            .cockpit_state
-            .as_ref()
-            .map(|c| c.eye)
-            .filter(|_| self.in_cockpit && self.orbit.is_none() && self.cockpit.is_some());
+        let focus = self
+            .view_target
+            .checked_sub(1)
+            .and_then(|i| self.traffic.as_ref()?.planes.get(i))
+            .map_or(s, |p| &p.sim);
+        let cam = self.cockpit_state.as_ref().map(|c| c.eye).filter(|_| {
+            self.in_cockpit
+                && self.orbit.is_none()
+                && self.cockpit.is_some()
+                && self.view_target == 0
+        });
         let (vp, eye, fg_vp) = match (self.orbit, cam) {
             (Some(o), _) => {
-                let (vp, eye) = orbit_camera(s, field, r.aspect(), o);
+                let (vp, eye) = orbit_camera(focus, field, r.aspect(), o);
                 (vp, eye, None)
             }
             (None, Some(c)) => {
@@ -1396,7 +1522,7 @@ impl Game {
                 (vp, eye, Some(near))
             }
             (None, None) => {
-                let (vp, eye) = chase_camera(s, field, r.aspect());
+                let (vp, eye) = chase_camera(focus, field, r.aspect());
                 (vp, eye, None)
             }
         };
@@ -1578,6 +1704,19 @@ impl ApplicationHandler for Game {
                             KeyCode::F3 => {
                                 self.orbit = None;
                                 self.in_cockpit = false;
+                            }
+                            KeyCode::F8 => {
+                                let n = self.traffic.as_ref().map_or(0, |t| t.planes.len());
+                                self.view_target = (self.view_target + 1) % (n + 1);
+                                if self.view_target != 0 {
+                                    self.in_cockpit = false;
+                                }
+                                let who = self
+                                    .view_target
+                                    .checked_sub(1)
+                                    .and_then(|i| self.traffic.as_ref()?.planes.get(i))
+                                    .map_or("own aircraft".to_owned(), |p| p.name.clone());
+                                self.hud.message(format!("View: {who}"));
                             }
                             KeyCode::KeyF => {
                                 self.inputs.flaps = self.sim.flap_step(self.inputs.flaps, true)
@@ -2186,6 +2325,7 @@ fn main() {
         args.time_scale = old.time_scale;
         args.capture_at = old.capture_at;
         args.capture_prefix = old.capture_prefix;
+        args.view_plane = old.view_plane;
         if old.orbit.is_some() {
             args.orbit = old.orbit;
         }
@@ -2933,7 +3073,8 @@ fn main() {
         cockpit_state: cockpit,
         time_of_day,
         cockpit: None,
-        in_cockpit: true,
+        in_cockpit: args.view_plane == 0,
+        view_target: args.view_plane,
         head: (0.0, 0.0),
         view,
         env,
