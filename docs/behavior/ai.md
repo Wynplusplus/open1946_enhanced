@@ -340,3 +340,40 @@ behind. A leader slower than 30 m/s or below 51.5 m sends the wingman to `BE_NEA
 In the intro mission, wingmen settle within 5–15 m of their slots. Also ported: `HANG_ON`
 (45) and `DELAY` (48). Mission waypoints don't carry a formation for OpenIL2 yet, so the type
 default is used.
+
+### Attacking bombers (`attackBombers`, `attackStormoviks`, `ATTACK_BOMBER`)
+
+A fighter attacking a non-fighter picks an attack type and flies maneuver 63:
+- **Attack aircraft** (`TypeStormovik`):
+  - skill 0: types 8, 9, or 5 (rare, rare, likely);
+  - otherwise, against a multi-crew target 9, 0 or 4; against a single-seater 9 or 8.
+- **Bombers**: by skill and the cannon's round mass.
+  - skill 0: 7, 2, 5;
+  - skill 1: above 0.12 kg 2, 1, 0; else 1, 7, 2;
+  - skill 2: above 0.12 kg 2, 1, 0; above 0.05 kg 1 ×3, 7, 6, 2 ×6; else 1, 7, 3, 2;
+  - skill 3: above 0.12 kg 2, 1, 6, 0; above 0.05 kg 1 ×3, 7, 3, 6, 2 ×5; else 1, 7, 3, 2.
+
+Each type sets an approach point in the bomber's flight frame (back, right, up, with random
+spread), an aim point (the centre or one engine), an approach radius and a firing window
+`TargY × TargZ`, which shrinks per skill by `TargYS`/`TargZS`. Most of these scale with the
+target's collision radius `r`.
+- Type 0: high from behind (−300, 0, 600), aim at the centre, window 2.1r × 3.9r.
+- Types 1 and 2: the same, or low from behind (−600, 0, 100), at a random engine.
+- Type 3: head-on (2600, 0, 300).
+- Type 4: from below (−400, 0, −200).
+- Type 5: straight in.
+- Type 6: from the side (600, ±600, 300).
+- Types 7 and 8: long astern runs (−1000, 0, 100).
+- Type 9: high astern (−600, 0, 600).
+
+`fighterVsBomber` flies three phases:
+1. To the approach point, corrected for height (`−700·h`, `+500·h` with `h = 10⁻⁴·altitude`)
+   and for how far round it still has to come, led by the target's speed. Boost unless it
+   is 200 m below.
+2. Close in on the aim point, giving up beyond 3.2 km or 1.5 km above.
+3. Fire inside 500 m when the aim point is within the window. The aim wanders (re-drawn every
+   16 ticks, 0.8·(8 − 1.5·skill) m), the lead uses `bullTime + 2·10⁻⁴·skill`, and the pilot
+   holds 20 m behind with speed mode 2. After 600 control steps it breaks off.
+
+OpenIL2 takes engine positions from the `_Engine<n>Smoke` hooks and the collision radius as
+half the larger of span and length. `fighterUnderBomber` (upward-firing guns) is not ported.

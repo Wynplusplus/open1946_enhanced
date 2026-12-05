@@ -45,6 +45,8 @@ pub struct AiPlane {
     look: u32,
     /// Its place in the flight (0 leads).
     slot: usize,
+    /// Engine positions (body axes, from the `_Engine<n>Smoke` hooks): where attackers aim.
+    engines_pos: Vec<DVec3>,
     /// An attack aircraft (`TypeStormovik`), and how many gunner positions it has.
     stormovik: bool,
     gunners: usize,
@@ -214,6 +216,15 @@ impl Traffic {
                     decide: 0,
                     look: 0,
                     slot: i,
+                    engines_pos: a
+                        .hook_frames
+                        .iter()
+                        .filter(|(h, _)| {
+                            let h = h.to_ascii_lowercase();
+                            h.starts_with("_engine") && h.ends_with("smoke")
+                        })
+                        .map(|(_, m)| m.w_axis.truncate().as_dvec3())
+                        .collect(),
                     stormovik: a.stormovik,
                     gunners: a.turret_arcs.as_ref().map_or(0, |t| t.len()),
                     trails: Default::default(),
@@ -304,6 +315,7 @@ impl Traffic {
                 decide: 0,
                 look: 0,
                 slot: 0,
+                engines_pos: Vec::new(),
                 stormovik: false,
                 gunners: 0,
                 trails: Default::default(),
@@ -634,6 +646,10 @@ impl Traffic {
                 wing: self.player_wing.clone().unwrap_or_else(|| "player".into()),
                 busy: false,
                 aoa: 0.0,
+                engines: Vec::new(),
+                radius: 6.0,
+                crew: 1,
+                stormovik: false,
                 half_span: 5.5,
                 conspicuous: false,
             });
@@ -655,6 +671,10 @@ impl Traffic {
                 wing: p.wing.clone(),
                 busy: !p.man.delegate() && p.man.get_maneuver() != crate::maneuver::FOLLOW,
                 aoa: p.sim.aoa,
+                engines: p.engines_pos.clone(),
+                radius: 0.5 * p.sim.ac.wingspan.max(p.sim.ac.length),
+                crew: p.sim.systems.crew.len(),
+                stormovik: p.stormovik,
                 half_span: p.sim.ac.wingspan * 0.5,
                 conspicuous: p.guns.iter().any(|g| g.firing)
                     || p.sim.systems.tanks.iter().any(|&t| t > 4)
@@ -1018,7 +1038,31 @@ fn decide(
             p.man.target = Some(id);
             p.man.set_task(TASK_ATTACK_AIR);
             p.man.clear_stack();
-            p.man.set_maneuver(ATTACK);
+            // `AirGroup.setTaskAndManeuver`, attack task: fighters dogfight, attack aircraft and
+            // bombers are attacked with the bomber passes.
+            let t = others.iter().find(|o| o.id == id).cloned();
+            match t {
+                Some(t) if !t.fighter => {
+                    let cannon = p
+                        .guns
+                        .iter()
+                        .find(|g| g.trigger == 1 && g.ammo > 0)
+                        .and_then(|g| g.spec.bullets.first())
+                        .map_or(0.0, |b| b.mass);
+                    let speed = p
+                        .guns
+                        .iter()
+                        .find(|g| g.ammo > 0)
+                        .and_then(|g| g.spec.bullets.first())
+                        .map(|b| b.speed);
+                    if t.stormovik {
+                        p.man.attack_stormoviks(&t, speed);
+                    } else {
+                        p.man.attack_bombers(&t, cannon, speed);
+                    }
+                }
+                _ => p.man.set_maneuver(ATTACK),
+            }
         }
         _ => {
             // `setManeuverByTask`: wingmen keep formation, leaders fly the route.

@@ -145,6 +145,11 @@ pub struct Other {
     pub wing: String,
     /// Busy with a maneuver of its own (not to be followed).
     pub busy: bool,
+    /// Engine positions (body axes) and collision radius, for attacks on bombers; crew count.
+    pub engines: Vec<DVec3>,
+    pub radius: f64,
+    pub crew: usize,
+    pub stormovik: bool,
     pub aoa: f64,
     pub half_span: f64,
     /// Smoking, burning or firing: easier to see.
@@ -289,6 +294,17 @@ pub struct Maneuver {
     /// metres) and the slow drift around it.
     pub leader: Option<usize>,
     pub follow_offset: DVec3,
+    /// The attack on a bomber (`setBomberAttackType`): approach point and aim point in the
+    /// target's frame, approach radius, firing window and its shrink per skill, aim wander.
+    approach_v: DVec3,
+    targ_v: DVec3,
+    approach_r: f64,
+    targ_y: f64,
+    targ_z: f64,
+    targ_ys: f64,
+    targ_zs: f64,
+    targ_dev: DVec3,
+    targ_dev_new: DVec3,
     follow_targ_shift: DVec3,
     follow_cur_shift: DVec3,
     sin_kren: f64,
@@ -358,6 +374,15 @@ impl Maneuver {
             bail_out: false,
             leader: None,
             follow_offset: DVec3::new(25.0, 25.0, 0.0),
+            approach_v: DVec3::ZERO,
+            targ_v: DVec3::ZERO,
+            approach_r: 150.0,
+            targ_y: 10.0,
+            targ_z: 10.0,
+            targ_ys: 2.0,
+            targ_zs: 2.0,
+            targ_dev: DVec3::ZERO,
+            targ_dev_new: DVec3::ZERO,
             follow_targ_shift: DVec3::ZERO,
             follow_cur_shift: DVec3::ZERO,
             sin_kren: 0.0,
@@ -1148,6 +1173,19 @@ impl Maneuver {
                 self.set_speed_mode(3);
             }
             FOLLOW => self.follow(fm, world, dt),
+            63 => {
+                let Some(t) = self.target_valid(world).cloned() else {
+                    self.target = None;
+                    self.clear_stack();
+                    self.set_maneuver(LEVEL_PLANE);
+                    return;
+                };
+                self.fighter_vs_bomber(fm, world, &t, dt, out);
+                let crit = fm.aoa_crit();
+                if fm.aoa() > crit - 2.0 && self.alt > 15.0 {
+                    fm.or_increment(0.0, 0.01 * (crit - 2.0 - fm.aoa()), 0.0);
+                }
+            }
             45 => {
                 // Hang on: circle gently at the waypoint's height.
                 self.set_speed_mode(7);
@@ -1993,6 +2031,413 @@ impl Maneuver {
             _ => {
                 // Not ported yet: back to what was below it.
                 self.pop();
+            }
+        }
+    }
+
+    /// `setBomberAttackType(kind)` against `t`.
+    pub fn set_bomber_attack_type(&mut self, kind: i32, t: &Other, bullet_speed: Option<f64>) {
+        let r = t.radius;
+        let mut engine = || {
+            if t.engines.is_empty() {
+                DVec3::ZERO
+            } else {
+                t.engines[self.rnd.int(0, t.engines.len() as i32 - 1) as usize]
+            }
+        };
+        let e = engine();
+        let rnd = &mut self.rnd;
+        let (av, tv, ar, ty, tz, tys, tzs) = match kind {
+            0 => (
+                DVec3::new(
+                    -300.0 + rnd.range(-100.0, 100.0),
+                    0.0,
+                    600.0 + rnd.range(-100.0, 100.0),
+                ),
+                DVec3::ZERO,
+                150.0,
+                2.1 * r,
+                3.9 * r,
+                0.43 * r,
+                0.43 * r,
+            ),
+            1 => (
+                DVec3::new(
+                    -300.0 + rnd.range(-100.0, 100.0),
+                    0.0,
+                    600.0 + rnd.range(-100.0, 100.0),
+                ),
+                e - DVec3::X,
+                150.0,
+                2.1 * r,
+                3.9 * r,
+                0.43 * r,
+                0.43 * r,
+            ),
+            2 => (
+                DVec3::new(
+                    -600.0 + rnd.range(-200.0, 200.0),
+                    0.0,
+                    100.0 + rnd.range(-50.0, 50.0),
+                ),
+                e - DVec3::X,
+                300.0,
+                2.1 * r,
+                3.9 * r,
+                0.43 * r,
+                0.43 * r,
+            ),
+            3 => (
+                DVec3::new(2600.0, 0.0, 300.0 + rnd.range(-100.0, 100.0)),
+                DVec3::ZERO,
+                800.0,
+                25.0,
+                15.0,
+                3.0,
+                3.0,
+            ),
+            4 => (
+                DVec3::new(
+                    -400.0 + rnd.range(-100.0, 100.0),
+                    0.0,
+                    -200.0 + rnd.range(-50.0, 50.0),
+                ),
+                DVec3::ZERO,
+                300.0,
+                2.1 * r,
+                1.3 * r,
+                0.26 * r,
+                0.26 * r,
+            ),
+            5 => (
+                DVec3::ZERO,
+                DVec3::ZERO,
+                600.0,
+                25.0,
+                12.0,
+                0.26 * r,
+                0.26 * r,
+            ),
+            6 => {
+                let side = 600.0 - rnd.int(0, 1) as f64 * 1200.0 + rnd.range(-100.0, 100.0);
+                (
+                    DVec3::new(600.0, side, 300.0),
+                    DVec3::ZERO,
+                    300.0,
+                    2.1 * r,
+                    1.2 * r,
+                    0.26 * r,
+                    0.26 * r,
+                )
+            }
+            8 => (
+                DVec3::new(
+                    -1000.0 + rnd.range(-200.0, 200.0),
+                    0.0,
+                    100.0 + rnd.range(-50.0, 50.0),
+                ),
+                DVec3::ZERO,
+                200.0,
+                2.1 * r,
+                3.9 * r,
+                0.2 * r,
+                0.2 * r,
+            ),
+            9 => (
+                DVec3::new(
+                    -600.0 + rnd.range(-100.0, 100.0),
+                    0.0,
+                    600.0 + rnd.range(-100.0, 100.0),
+                ),
+                DVec3::ZERO,
+                300.0,
+                2.1 * r,
+                3.9 * r,
+                0.2 * r,
+                0.2 * r,
+            ),
+            _ => (
+                DVec3::new(
+                    -1000.0 + rnd.range(-200.0, 200.0),
+                    0.0,
+                    100.0 + rnd.range(-50.0, 50.0),
+                ),
+                e,
+                200.0,
+                10.0,
+                10.0,
+                2.0,
+                2.0,
+            ),
+        };
+        self.approach_v = av;
+        self.targ_v = tv;
+        self.approach_r = ar;
+        self.targ_y = ty;
+        self.targ_z = tz;
+        self.targ_ys = tys;
+        self.targ_zs = tzs;
+        self.targ_dev = DVec3::ZERO;
+        if let Some(v) = bullet_speed.filter(|v| *v > 0.01) {
+            self.bull_time = 1.0 / v;
+        }
+    }
+
+    /// `Pilot.attackBombers`: the attack type by skill and cannon calibre (kg per round), then
+    /// `ATTACK_BOMBER`.
+    pub fn attack_bombers(&mut self, t: &Other, cannon_mass: f64, bullet_speed: Option<f64>) {
+        let r = &mut self.rnd;
+        let kind = match self.skill {
+            0 => match r.int(0, 5) {
+                0 => 7,
+                1 => 2,
+                _ => 5,
+            },
+            1 if cannon_mass > 0.12 => match r.int(0, 3) {
+                0 => 2,
+                1 => 1,
+                _ => 0,
+            },
+            1 => match r.int(0, 6) {
+                0 => 1,
+                1 => 7,
+                _ => 2,
+            },
+            2 if cannon_mass > 0.12 => match r.int(0, 6) {
+                0 => 2,
+                1 => 1,
+                _ => 0,
+            },
+            2 if cannon_mass > 0.05 => match r.int(0, 10) {
+                0..=2 => 1,
+                3 => 7,
+                4 => 6,
+                _ => 2,
+            },
+            2 => match r.int(0, 6) {
+                0 => 1,
+                1 => 7,
+                2 => 3,
+                _ => 2,
+            },
+            _ if cannon_mass > 0.12 => match r.int(0, 7) {
+                0 => 2,
+                1 => 1,
+                2 => 6,
+                _ => 0,
+            },
+            _ if cannon_mass > 0.05 => match r.int(0, 10) {
+                0..=2 => 1,
+                3 => 7,
+                4 => 3,
+                5 => 6,
+                _ => 2,
+            },
+            _ => match r.int(0, 4) {
+                0 => 1,
+                1 => 7,
+                2 => 3,
+                _ => 2,
+            },
+        };
+        self.set_bomber_attack_type(kind, t, bullet_speed);
+        self.set_maneuver(63);
+    }
+
+    /// `Pilot.attackStormoviks`.
+    pub fn attack_stormoviks(&mut self, t: &Other, bullet_speed: Option<f64>) {
+        let r = &mut self.rnd;
+        let kind = match self.skill {
+            0 => match r.int(0, 5) {
+                0 => 8,
+                1 => 9,
+                _ => 5,
+            },
+            _ if t.crew > 1 => match r.int(0, 6) {
+                0 => 9,
+                1 | 2 => 0,
+                _ => 4,
+            },
+            _ => {
+                if r.int(0, 3) == 0 {
+                    9
+                } else {
+                    8
+                }
+            }
+        };
+        self.set_bomber_attack_type(kind, t, bullet_speed);
+        self.set_maneuver(63);
+    }
+
+    /// `fighterVsBomber`: run in to the approach point, close in, then fire within the
+    /// window the target's size sets.
+    fn fighter_vs_bomber(
+        &mut self,
+        fm: &mut Fm,
+        world: &World,
+        t: &Other,
+        dt: f64,
+        out: &mut Vec<Message>,
+    ) {
+        self.max_aoa = 15.0;
+        let tframe = Self::flight_frame(t.vel, 0.0);
+        let sk = self.skill as f64;
+        let de = (fm.energy() - t.energy) * 0.1019;
+        match self.submaneuver {
+            0 => {
+                self.bullet_delay = 0;
+                let h = 1.0e-4 * t.pos.z;
+                let mut sa = self.approach_v;
+                sa.x -= 700.0 * h;
+                sa.z += 500.0 * h;
+                let toward = (tframe.inverse() * (t.pos - fm.s.pos) + sa).normalize_or_zero();
+                let a = toward.dot((-sa).normalize_or_zero());
+                let b = fm.s.vel.normalize_or_zero().dot(t.vel.normalize_or_zero());
+                let mut v = sa;
+                v.x += 60.0 * (2.0 * (1.0 - a) + 4.0 * (1.0 - b));
+                let mut ve = tframe * v + t.pos - fm.s.pos;
+                let up = ve.z;
+                let flat = DVec3::new(ve.x, ve.y, 0.0);
+                let dist = flat.length();
+                let mut tv = t.vel;
+                tv.z = 0.0;
+                let closing = (fm.speed() - flat.normalize_or_zero().dot(tv)).max(10.0);
+                ve += tv * ((dist / closing).max(0.0) * (0.55 + 0.15 * sk));
+                self.aim(fm, ve);
+                if up > -200.0 {
+                    self.set_speed_mode(9);
+                } else {
+                    self.set_speed_mode(4);
+                    self.sm_const_speed = 180.0;
+                }
+                self.attack_turn(fm, dist, dt, 10.0 * (1.0 + h), false);
+                self.sub_man_count += 1;
+                if dist < self.approach_r * (1.0 + h) && up < 200.0 {
+                    self.submaneuver += 1;
+                    self.sub_man_count = 0;
+                }
+            }
+            1 => {
+                let mut ve = t.ori * self.targ_v + t.pos - fm.s.pos;
+                let d = ve.length();
+                let k = (d * self.bull_time * 0.0025).min(0.05);
+                ve += (t.vel - fm.s.vel) * (d * k * (0.55 + 0.15 * sk));
+                let mut vt = ve;
+                self.aim(fm, ve);
+                out.push(Message::Danger {
+                    target: t.id,
+                    a: self.ve.x,
+                    dist: d,
+                    from: world.my_id,
+                    de,
+                });
+                if d > 3200.0 || vt.z > 1500.0 {
+                    self.submaneuver = 0;
+                    self.sub_man_count = 0;
+                    self.set_maneuver(NONE);
+                    return;
+                }
+                if self.ve.x < 0.3 {
+                    vt.z += 0.012 * sk * (800.0 + d) * (0.3 - self.ve.x);
+                    self.aim(fm, vt);
+                }
+                self.attack_turn(fm, d, dt, 10.0 + sk * 8.0, true);
+                self.set_speed_mode(4);
+                self.sm_const_speed = 180.0;
+                if d < 400.0 {
+                    self.submaneuver += 1;
+                    self.sub_man_count = 0;
+                }
+            }
+            2 => {
+                if self.bullet_delay > 0 {
+                    self.bullet_delay -= 1;
+                }
+                if self.bullet_delay == 120 {
+                    self.bullet_delay = 0;
+                }
+                // `setRandomTargDeviation(0.8)`: a new wander every 16 ticks, approached slowly.
+                if self.is_tick(16, 0) {
+                    let w = 0.8 * (8.0 - 1.5 * sk);
+                    self.targ_dev_new = DVec3::new(
+                        self.rnd.range(-w, w),
+                        self.rnd.range(-w, w),
+                        self.rnd.range(-w, w),
+                    );
+                }
+                self.targ_dev = self.targ_dev.lerp(self.targ_dev_new, 0.01);
+                let mut ve = t.ori * (self.targ_v + self.targ_dev) + t.pos - fm.s.pos;
+                let mut vt = ve;
+                let d = ve.length();
+                let k = 0.55 + 0.15 * sk;
+                let closing = t.vel - fm.s.vel;
+                ve += closing * (d * (self.bull_time + 2.0e-4 * sk) * k);
+                vt += closing * (d * self.bull_time * k);
+                if d > 4000.0 || vt.z > 2000.0 {
+                    self.submaneuver = 0;
+                    self.sub_man_count = 0;
+                    self.set_maneuver(NONE);
+                    return;
+                }
+                let vb = fm.to_body(vt);
+                if vb.x > 0.0
+                    && d < 500.0
+                    && vb.y.abs() < self.targ_y - self.targ_ys * sk
+                    && vb.z.abs() < self.targ_z - self.targ_zs * sk
+                    && self.bullet_delay < 120
+                {
+                    self.triggers[0] = true;
+                    self.triggers[1] = true;
+                    self.bullet_delay += 2;
+                    if self.bullet_delay >= 118 {
+                        let n = ((t.w.length() * 150.0) as i32).min(60);
+                        self.bullet_delay += self.rnd.int(n * self.skill, 2 * n * self.skill);
+                    }
+                    out.push(Message::Danger {
+                        target: t.id,
+                        a: 0.8,
+                        dist: d,
+                        from: world.my_id,
+                        de,
+                    });
+                    out.push(Message::ShotAt {
+                        target: t.id,
+                        from: world.my_id,
+                    });
+                }
+                let mut vt2 = ve;
+                self.aim(fm, ve);
+                out.push(Message::Danger {
+                    target: t.id,
+                    a: self.ve.x,
+                    dist: d,
+                    from: world.my_id,
+                    de,
+                });
+                if self.ve.x < 0.3 {
+                    vt2.z += 0.01 * sk * (800.0 + d) * (0.3 - self.ve.x);
+                    self.aim(fm, vt2);
+                }
+                self.attack_turn(fm, d, dt, 10.0 + sk * 8.0, true);
+                if t.vel.length() > 70.0 {
+                    self.set_speed_mode(2);
+                    self.tail_for_staying = Some(t.id);
+                    self.tail_offset = DVec3::new(-20.0, 0.0, 0.0);
+                } else {
+                    self.set_speed_mode(4);
+                    self.sm_const_speed = 70.0;
+                }
+                self.sub_man_count += 1;
+                if self.sub_man_count > 600 {
+                    self.push(8);
+                    self.pop();
+                }
+            }
+            _ => {
+                self.submaneuver = 0;
+                self.sub_man_count = 0;
+                self.set_maneuver(NONE);
             }
         }
     }
