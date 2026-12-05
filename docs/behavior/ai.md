@@ -384,6 +384,42 @@ Fighters attack the nearest aircraft of a flight they know (in the runtime `AirG
 target groups and assigns targets per aircraft; that part is still to port).
 
 
+### Damage: home, or down (`Pilot.setPriorities`, `EMERGENCY_LANDING`)
+
+Each time the pilot weighs his priorities:
+- engines' mean readiness under `0.7 + U(0, 0.15)`: ready to return; under `0.3 + U(0, 0.2)`:
+  ready to die;
+- under 30 % fuel, with `1000·Range·fuel/full` short of twice the distance to the last
+  waypoint: ready to return; under 0.01 kg: ready to die;
+- a control run (aileron, elevator, rudder) newly shot through: ready to return when
+  `nextInt(−1, 8) < skill`, ready to die when `nextInt(−1, 16) < skill`. **OpenIL2** reads
+  the runtime's lost-part cases this way, and mortal damage (lost wing, fire, dead crew)
+  as ready to die.
+
+Ready to die: bombs counted gone, task 0, and `EMERGENCY_LANDING` (49) unless already in it,
+a spin (12) or the slow spiral (54). Ready to return, once no danger is pressing: the pilot
+leaves his flight, which closes up behind him, and flies on from the waypoint before the
+landing, bombs counted gone.
+
+`EMERGENCY_LANDING` glides at 1.25·VminFLAPS (speed mode 4). The reach is
+`r_max = 1.2·K·height`, `r_min = 0.6·K·height`, with `K = 0.8·min(Cy/Cx at 5°, 14)`. A field
+is sought round the route's last point (or `r_max` towards it): 32 points a step along a spiral
+growing by `0.01·r_max` a point and turning 0.3 rad. The first one that is within reach, more
+than `r_min·clamp(1.5 − 0.0005·h, 1, 1.5)` away and ahead enough (body x of its direction
+over `clamp(0.9 − 0.005·h, −1, 0.8)`) wins, if its quality beats the last. The quality is 50
+less 1 for each water cell of the 3×3 round it at 500 m spacing. **OpenIL2** leaves out the
+forest and slope terms (−2 each). The search stops at quality 50. The pilot turns towards the
+field while more than 88 m off and keeps the wings level. The elevator moves towards
+`0.2·(v − 1.3·Vmin) − 0.8·(AOA − 5°)` (pitch held between −10° and −1°). Below 40 m a flare
+takes over, blended by height: `0.004·(40·(v − 1.15·VminFLAPS) − 60·(pitch + 3°) − 240·(vz + 1)
+− 120·(n − 1))`, with gear-pitch-relative attitude for tail-draggers over 10°. Flaps go to
+0.33, and below 9 m a sink is damped ×0.87. Below 2 m the nose is held at the gear pitch.
+Stopped (under 0.3 m/s), the pilot gives up (`PILOT_DEAD`, 44), and the aircraft is taken
+away after 30 s within 900 m of an airfield, else 60 s.
+
+`PILOT_DEAD` (44), all pilots dead: the stick stays where it fell (elevator `U(−0.07, 0.4)`,
+ailerons `U(−0.15, 0.15)`).
+
 ### Ported so far (`il2-game/src/maneuver.rs`)
 
 The maneuver stack and `set_flags`; the per-tick frame (AOA limits, stall, overspeed, the
@@ -394,9 +430,11 @@ as the runtime does); `turnToDirection`, `farTurnToDirection`, `attackTurnToDire
 16 points); `setSpeedControl` modes 1–11. In modes 1/10 OpenIL2 takes the base power as 0.6
 (the runtime uses the tail's own power for the same type) and leaves out the
 forward-acceleration term; engine overheat and radiator handling are not ported.
-Maneuvers: 0, 2, 3, 4, 6, 7, 8, 10, 12–20, 22, 23, 27 (`fighterVsFighter`), 57, 58, 60, 61,
+Maneuvers: 0, 2, 3, 4, 6, 7, 8, 10, 12–20, 22, 23, 27 (`fighterVsFighter`), 44, 49, 56 (three
+jinking pulls), 57, 58, 60, 61, 67 (random evasion, offsets growing within 700 m),
 62 (`goodFighterVsFighter` with `boomAttack`), 74–81 (cover, cloud hide, run away, bracket,
-free attack on the flight's object), 84 (as `PULL_UP`: the native
+free attack on the flight's object), 85 (fighters split-S, others push into a 45° dive), 84
+(as `PULL_UP`: the native
 `nLandAvoidance` is not specified), 86, 101, 103–105. Others return to the maneuver below
 them. Waypoint and formation flight (21, 24) stay with the ported autopilot.
 

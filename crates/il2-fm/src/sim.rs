@@ -854,6 +854,12 @@ impl Sim {
         (f, m)
     }
 
+    /// The wing's lift and drag coefficients at angle of attack `a` (degrees) in the current
+    /// flap setting (the runtime's `Wing.new_Cya` / `new_Cxa`).
+    pub fn polar_coeffs(&self, a: f64) -> (f64, f64) {
+        (self.wing.cya(a), self.wing.cxa(a))
+    }
+
     /// Bank angle in degrees, positive when banked right.
     pub fn bank_deg(&self) -> f64 {
         let y = self.ori * DVec3::Y;

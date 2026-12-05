@@ -58,6 +58,12 @@ pub struct AiPlane {
     pub removed: bool,
     /// Seconds since it came to a stop after landing.
     parked_t: f64,
+    /// Left its flight to go home (`setReadyToReturn`: a flight of its own).
+    alone: bool,
+    /// Control runs seen cut (aileron, elevator, rudder), for the one-off damage rolls.
+    cut_seen: [bool; 3],
+    /// `PILOT_DEAD` (44): the stick where the dead pilot left it (elevator, aileron).
+    dead_stick: Option<(f64, f64)>,
     /// The ground unit this pilot attacks (`target_ground`, a `ground.rs` id).
     ground_unit: Option<usize>,
     /// Smoke and fire of its damaged systems.
@@ -93,6 +99,8 @@ pub struct Traffic {
     takeoff_hold: HashMap<(i64, i64), f64>,
     /// `AirportCarrier.landingRequest` per ship: seconds the deck stays held after a clearance.
     carrier_hold: HashMap<(String, usize), f64>,
+    /// Runway ends, for how soon a force-landed aircraft is taken away (near one: 30 s).
+    airfields: Vec<glam::DVec2>,
     /// The player's place in the takeoff queue: metres down the runway from its start.
     pub player_queue_shift: Option<f64>,
 }
@@ -203,6 +211,7 @@ impl Traffic {
             takeoff_hold: HashMap::new(),
             carrier_hold: HashMap::new(),
             player_queue_shift: None,
+            airfields: Vec::new(),
         };
         t.love = vfs
             .read("DT.dll")
@@ -343,6 +352,9 @@ impl Traffic {
                     ground_unit: None,
                     removed: false,
                     parked_t: 0.0,
+                    alone: false,
+                    cut_seen: [false; 3],
+                    dead_stick: None,
                     trails: Default::default(),
                 });
                 let (fighter, stormovik, dive) = {
@@ -359,6 +371,10 @@ impl Traffic {
             }
         }
         t.queue_takeoffs(m, field, runways);
+        t.airfields = runways
+            .iter()
+            .map(|r| glam::DVec2::new(r.x as f64, r.y as f64))
+            .collect();
         eprintln!(
             "AI: {} aircraft in {} classes",
             t.planes.len(),
@@ -429,6 +445,7 @@ impl Traffic {
             takeoff_hold: HashMap::new(),
             carrier_hold: HashMap::new(),
             player_queue_shift: None,
+            airfields: Vec::new(),
             planes: vec![AiPlane {
                 name: "target".into(),
                 army: 1,
@@ -455,6 +472,9 @@ impl Traffic {
                 ground_unit: None,
                     removed: false,
                     parked_t: 0.0,
+                    alone: false,
+                    cut_seen: [false; 3],
+                    dead_stick: None,
                 trails: Default::default(),
             }],
         })
@@ -645,7 +665,8 @@ impl Traffic {
                     let landing = matches!(
                         self.planes[j].pilot.phase,
                         Phase::Landing { .. } | Phase::Parked
-                    );
+                    ) || self.planes[j].alone
+                        || self.planes[k].alone;
                     if !landing && others.iter().any(|o| o.id == 1 + j && o.ok) {
                         leader = Some((1 + j, s));
                         break;
@@ -934,6 +955,19 @@ impl Traffic {
             }
             // `LANDING`: stopped with the engines off, an AI aircraft is taken away after 12 s
             // (25 s on a carrier).
+            // Force-landed and stopped: taken away after 30 s near an airfield (900 m), else 60 s.
+            if p.man.stationed && p.sim.vel.length() < 0.3 {
+                p.parked_t += dt;
+                let near = self
+                    .airfields
+                    .iter()
+                    .any(|a| (*a - p.sim.pos.truncate()).length() < 900.0);
+                if p.parked_t > if near { 30.0 } else { 60.0 } {
+                    p.removed = true;
+                    p.trails = Default::default();
+                    continue;
+                }
+            }
             if p.pilot.phase == Phase::Parked {
                 p.parked_t += dt;
                 let wait = if p.pilot.landing_ship.is_some() { 25.0 } else { 12.0 };
@@ -1167,7 +1201,10 @@ impl Traffic {
             let fly_maneuver = in_cruise && !p.man.delegate();
             let mut man_fire = [false; 4];
             if in_cruise {
+                let water = |x: f64, y: f64| field.is_water(x, y);
                 let world = crate::maneuver::World {
+                    is_water: &water,
+                    last_way: p.pilot.way.last().map(|w| DVec3::new(w.x, w.y, w.z)),
                     others: &others,
                     height: &ground,
                     way_speed: w.as_ref().map_or(0.0, |w| w.speed / 3.6),
@@ -1250,10 +1287,19 @@ impl Traffic {
                                 dt,
                             )
                         }
-                        None if !flown => il2_fm::Inputs {
-                            gear: p.sim.ct.gear,
-                            ..Default::default()
-                        },
+                        None if !flown => {
+                            // `PILOT_DEAD` (44): the controls stay where they fell.
+                            let (e, a) = *p.dead_stick.get_or_insert_with(|| {
+                                (p.man.rnd.range(-0.07, 0.4), p.man.rnd.range(-0.15, 0.15))
+                            });
+                            il2_fm::Inputs {
+                                gear: p.sim.ct.gear,
+                                elevator: e,
+                                aileron: a,
+                                throttle: p.sim.ct.throttle,
+                                ..Default::default()
+                            }
+                        }
                         None => p.pilot.update(&p.sim, g, &ground, dt),
                     }
                 }
@@ -1455,10 +1501,10 @@ impl Traffic {
                 }
             }
             p.airframe.update(&mut p.sim, field, dt);
-            if !std::env::var("IL2_TRACE_AI").is_ok_and(|n| n.split(',').any(|n| n == p.name)) {
+            if !std::env::var("IL2_TRACE_AI").is_ok_and(|n| n.split(',').any(|n| n == p.name || n == "*")) {
                 p.airframe.messages.clear();
             }
-            if std::env::var("IL2_TRACE_AI").is_ok_and(|n| n.split(',').any(|n| n == p.name)) {
+            if std::env::var("IL2_TRACE_AI").is_ok_and(|n| n.split(',').any(|n| n == p.name || n == "*")) {
                 p.trace_t += dt;
                 if p.trace_t >= 2.0 {
                     p.trace_t = 0.0;
@@ -1563,6 +1609,56 @@ fn decide(
         p.man.danger = None;
     }
     p.engaged = None;
+    // `Pilot.setPriorities`: worn engines, fuel and damage send the pilot home, or down.
+    if !p.man.ready_to_die {
+        let n_eng = p.sim.engines.len();
+        if n_eng > 0 {
+            let ready = p.sim.engines.iter().map(|e| e.readyness).sum::<f64>() / n_eng as f64;
+            if ready < 0.7 + p.man.rnd.range(0.0, 0.15) {
+                p.man.ready_to_return = true;
+            }
+            if ready < 0.3 + p.man.rnd.range(0.0, 0.2) {
+                p.man.ready_to_die = true;
+            }
+        }
+        let ac = &p.sim.ac;
+        if p.sim.fuel < 0.3 * ac.fuel_max {
+            if let Some(w) = p.pilot.way.last() {
+                let d = (DVec3::new(w.x, w.y, w.z) - p.sim.pos).length();
+                let reach = 1000.0 * ac.range * p.sim.fuel / ac.fuel_max.max(0.001);
+                if reach < 2.0 * d {
+                    p.man.ready_to_return = true;
+                }
+            }
+        }
+        if p.sim.fuel < 0.01 || p.sim.systems.mortal {
+            p.man.ready_to_die = true;
+        }
+        // A control run shot through: the better the pilot, the likelier he turns back
+        // (`nextInt(−1, 8) < skill`) or puts down (`nextInt(−1, 16) < skill`).
+        for i in 0..3 {
+            if p.sim.systems.controls_cut[i] && !p.cut_seen[i] {
+                p.cut_seen[i] = true;
+                let skill = p.man.skill as i32;
+                if p.man.rnd.int(-1, 8) < skill {
+                    p.man.ready_to_return = true;
+                }
+                if p.man.rnd.int(-1, 16) < skill {
+                    p.man.ready_to_die = true;
+                }
+            }
+        }
+    }
+    if p.man.ready_to_die {
+        p.man.bombs_out = true;
+        p.man.set_task(0);
+        if !matches!(p.man.get_maneuver(), 49 | 12 | 54 | PILOT_DEAD) {
+            p.man.clear_stack();
+            p.man.set_maneuver(49);
+        }
+        p.man.set_busy(true);
+        return;
+    }
     let busy_maneuvers = [
         PILOT_DEAD,
         49,
@@ -1595,6 +1691,22 @@ fn decide(
         if p.man.get_maneuver() == NONE {
             defence(p, &d, fighter);
         }
+        return;
+    }
+    // Going home: out of the flight, on to the waypoint before the landing, bombs gone.
+    if p.man.ready_to_return
+        && !p.alone
+        && !matches!(p.pilot.phase, Phase::Landing { .. } | Phase::Parked)
+    {
+        p.alone = true;
+        p.man.leader = None;
+        p.man.bombs_out = true;
+        let back = p.pilot.way.len().saturating_sub(2);
+        p.pilot.cur = p.pilot.cur.max(back);
+        p.man.set_task(TASK_FLY_WAYPOINT);
+        p.man.clear_stack();
+        p.man.set_maneuver(NONE);
+        p.man.target = None;
         return;
     }
     if p.man.get_maneuver() != NONE && !p.man.delegate() {
@@ -1838,7 +1950,7 @@ fn opening_attack(
     for &m in &plan[1..] {
         p.man.push(m);
     }
-    if std::env::var("IL2_TRACE_AI").is_ok_and(|n| n.split(',').any(|n| n == p.name)) {
+    if std::env::var("IL2_TRACE_AI").is_ok_and(|n| n.split(',').any(|n| n == p.name || n == "*")) {
         eprintln!("{} opening {plan:?} {cover:?}", p.name);
     }
     cover

@@ -237,6 +237,9 @@ pub struct World<'a> {
     /// The current waypoint is a bombing point without a particular target, and the
     /// horizontal distance to it.
     pub bomb_point: Option<f64>,
+    /// Open water at a point (`Landscape.isWater`), and the route's last waypoint.
+    pub is_water: &'a dyn Fn(f64, f64) -> bool,
+    pub last_way: Option<DVec3>,
 }
 
 impl World<'_> {
@@ -373,6 +376,27 @@ pub struct Maneuver {
     follow_targ_shift: DVec3,
     follow_cur_shift: DVec3,
     sin_kren: f64,
+    /// `setReadyToReturn` / `setReadyToDie`: damage or fuel sends the pilot home, or down.
+    pub ready_to_return: bool,
+    pub ready_to_die: bool,
+    /// `EMERGENCY_LANDING` (49): glide ratio, reach, the search centre, spiral phase and
+    /// radius, the chosen point and its quality.
+    kmax: f64,
+    rmax: f64,
+    rmin: f64,
+    el_vtarg: DVec3,
+    el_phase: f64,
+    el_radius: f64,
+    el_point: DVec3,
+    point_quality: i32,
+    prev_wy: f64,
+    aw_y: f64,
+    /// Stopped on the ground after an emergency landing (`setStationedOnGround`).
+    pub stationed: bool,
+    /// `RANDOM_EVASION` (67): the control offsets drawn each round.
+    ra_ail: f64,
+    ra_rud: f64,
+    ra_elev: f64,
     bank_angle: f64,
     desired_alt: f64,
     old_error: f64,
@@ -479,6 +503,22 @@ impl Maneuver {
             follow_targ_shift: DVec3::ZERO,
             follow_cur_shift: DVec3::ZERO,
             sin_kren: 0.0,
+            ready_to_return: false,
+            ready_to_die: false,
+            kmax: 10.0,
+            rmax: 0.0,
+            rmin: 0.0,
+            el_vtarg: DVec3::ZERO,
+            el_phase: 0.0,
+            el_radius: 50.0,
+            el_point: DVec3::ZERO,
+            point_quality: -1,
+            prev_wy: 0.0,
+            aw_y: 0.0,
+            stationed: false,
+            ra_ail: 0.0,
+            ra_rud: 0.0,
+            ra_elev: 0.0,
             bank_angle: 0.0,
             desired_alt: 0.0,
             old_error: 0.0,
@@ -784,6 +824,10 @@ impl Maneuver {
         let vx = (s.ori.inverse() * s.vel).x;
         self.forw_accel = (vx - self.prev_vx) / dt.max(1e-3) / 9.81;
         self.prev_vx = vx;
+        // Pitch acceleration (`getAW().y`), every tick.
+        let wy = (s.w + s.wtrue).y;
+        self.aw_y = (wy - self.prev_wy) / dt.max(1e-3);
+        self.prev_wy = wy;
         // Height over the ground here and 3 s ahead.
         let h = (world.height)(s.pos.x, s.pos.y).max((world.height)(
             s.pos.x + 3.0 * s.vel.x,
@@ -1289,6 +1333,178 @@ impl Maneuver {
 }
 
 impl Maneuver {
+    /// `initTargPoint`: the search starts from the route's last point, or `rmax` towards it.
+    fn init_targ_point(&mut self, fm: &Fm, world: &World) {
+        let pos = fm.s.pos;
+        let last = world.last_way.unwrap_or(pos);
+        let mut v = DVec3::new(last.x - pos.x, last.y - pos.y, 0.0);
+        if v.length() > self.rmax {
+            v = v.normalize_or_zero() * self.rmax;
+        }
+        self.el_vtarg = pos + v;
+        self.el_phase = 0.0;
+        self.el_radius = 50.0;
+        self.point_quality = -1;
+    }
+
+    /// `isConvenientPoint`: 50 less one for each water cell of the 3×3 around it at 500 m
+    /// (OpenIL2 leaves out the forest and slope terms: −2 each in the runtime).
+    fn convenient_point(&self, p: DVec3, world: &World) -> Option<i32> {
+        let mut q = 50;
+        for i in -1..=1 {
+            for j in -1..=1 {
+                if (world.is_water)(p.x + 500.0 * i as f64, p.y + 500.0 * j as f64) {
+                    q -= 1;
+                }
+            }
+        }
+        let q = q.max(0);
+        (q > self.point_quality).then_some(q)
+    }
+
+    /// `findPointForEmLanding`: 32 points along a widening spiral round the search centre;
+    /// the first within reach, ahead enough and better than the last one found is taken.
+    fn find_point_for_em_landing(&mut self, fm: &Fm, world: &World) {
+        if self.el_radius > 2.0 * self.rmax {
+            if self.submaneuver == 69 {
+                return;
+            }
+            self.init_targ_point(fm, world);
+        }
+        for _ in 0..32 {
+            let po = DVec3::new(
+                self.el_vtarg.x + self.el_radius * self.el_phase.sin(),
+                self.el_vtarg.y + self.el_radius * self.el_phase.cos(),
+                fm.s.pos.z,
+            );
+            self.el_radius += 0.01 * self.rmax;
+            self.el_phase += 0.3;
+            let ve = po - fm.s.pos;
+            let d = ve.length();
+            let vb = fm.to_body(ve).normalize_or_zero();
+            let ahead = (0.9 - 0.005 * self.alt).clamp(-1.0, 0.8);
+            let near = (1.5 - 5e-4 * self.alt).clamp(1.0, 1.5);
+            if self.rmax > d && d > self.rmin * near && vb.x > ahead {
+                let ground = DVec3::new(po.x, po.y, (world.height)(po.x, po.y));
+                if let Some(q) = self.convenient_point(ground, world) {
+                    self.submaneuver = 69;
+                    self.el_point = ground;
+                    self.point_quality = q;
+                    return;
+                }
+            }
+        }
+    }
+
+    /// `EMERGENCY_LANDING` (49): glide at 1.25·VminFLAPS towards a field chosen within the
+    /// glide's reach, flare from 40 m, stop and stay.
+    fn emergency_landing(&mut self, fm: &mut Fm, world: &World, dt: f64) {
+        let kren = fm.kren();
+        let tang = fm.tangage();
+        let vmin = fm.s.ac.vmin;
+        let vminf = fm.s.ac.vmin_flaps;
+        if self.first {
+            let (cy, cx) = fm.s.polar_coeffs(5.0);
+            self.kmax = (cy / cx.max(1e-6)).min(14.0) * 0.8;
+            self.rmax = 1.2 * self.kmax * self.alt;
+            self.rmin = 0.6 * self.kmax * self.alt;
+            self.init_targ_point(fm, world);
+            self.ready_to_die = true;
+            self.dist = self.alt;
+        }
+        self.set_speed_mode(4);
+        self.sm_const_speed = vminf * 1.25;
+        let v = fm.speed();
+        if self.alt < 10.0 {
+            fm.ct.aileron = -0.04 * kren;
+            self.sm_const_speed = vminf * 1.1;
+            if self.alt < 5.0 {
+                self.set_speed_mode(8);
+            }
+            fm.ct.brakes = 0.2;
+            if fm.s.vel.length() < 0.3 && self.rnd.int(0, 99) < 4 {
+                self.stationed = true;
+                self.push(PILOT_DEAD);
+                self.safe_pop();
+            }
+        }
+        let mut da = 0.2 * (v - vmin * 1.3) - 0.8 * (fm.aoa() - 5.0);
+        if self.alt < 40.0 {
+            fm.ct.aileron = -0.04 * kren;
+            fm.ct.rudder = 0.0;
+            let gp = fm.s.ac.gear_pitch;
+            let att = if gp < 10.0 { tang + 3.0 } else { tang - gp + 10.0 };
+            let flare = (40.0 * (v - vminf * 1.15)
+                - 60.0 * att
+                - 240.0 * (fm.s.vel.z + 1.0)
+                - 120.0 * (fm.overload() - 1.0))
+                * 0.004;
+            da = if self.alt > 0.0 {
+                let k = 0.01666 * self.alt;
+                da * k + flare * (1.0 - k)
+            } else {
+                flare
+            };
+            fm.ct.flaps = 0.33;
+            if self.alt < 9.0 && kren.abs() < 5.0 && fm.s.vel.z < -0.7 {
+                fm.s.vel.z *= 0.87;
+            }
+        } else {
+            self.rmax = 1.2 * self.kmax * self.alt;
+            self.rmin = 0.6 * self.kmax * self.alt;
+            if self.point_quality < 50 && self.mn_time > 0.5 {
+                self.find_point_for_em_landing(fm, world);
+            }
+            if self.submaneuver != 69 {
+                fm.ct.aileron = -0.04 * kren;
+            } else {
+                let ve = self.el_point - fm.s.pos;
+                let d = ve.length();
+                let vb = fm.to_body(ve).normalize_or_zero();
+                let ahead = (0.9 - 0.005 * self.alt).clamp(-1.0, 0.8);
+                if self.rmax * 2.0 < d || d < self.rmin || vb.x < ahead {
+                    self.submaneuver = 0;
+                    self.init_targ_point(fm, world);
+                }
+                if d > 88.0 {
+                    // `emergencyTurnToDirection`.
+                    fm.ct.aileron = if vb.y.abs() > 0.1 {
+                        -vb.y.atan2(vb.z)
+                    } else {
+                        -vb.y.atan2(vb.x)
+                    } - 0.016 * kren;
+                    fm.ct.rudder = -10.0 * vb.y.atan2(vb.x);
+                    if fm.ct.rudder * fm.s.w.z > 0.0 {
+                        fm.s.w.z = 0.0;
+                    } else {
+                        fm.s.w.z *= 1.04;
+                    }
+                    if self.alt > d {
+                        self.submaneuver = 0;
+                    }
+                } else {
+                    fm.ct.aileron = -0.04 * kren;
+                }
+            }
+            if tang > -1.0 {
+                da -= 0.1 * (tang + 1.0);
+            }
+            if tang < -10.0 {
+                da -= 0.1 * (tang + 10.0);
+            }
+        }
+        if self.alt < 2.0 || fm.s.on_ground {
+            da = -2.0 * (tang - fm.s.ac.gear_pitch);
+        }
+        let k = (fm.s.vel.length() / vmin).min(1.0);
+        let wy = fm.get_w().y;
+        let awy = self.aw_y;
+        fm.ct.elevator += (da - fm.ct.elevator) * 3.33 * dt + 1.5 * wy * k + 0.5 * awy * k;
+        fm.ct.elevator = fm.ct.elevator.clamp(-1.0, 1.0);
+        fm.ct.aileron = fm.ct.aileron.clamp(-1.0, 1.0);
+        fm.ct.rudder = fm.ct.rudder.clamp(-1.0, 1.0);
+    }
+
     fn target_valid<'w>(&self, world: &'w World) -> Option<&'w Other> {
         let t = world.get(self.target?)?;
         (t.army != world.army && t.ok && world.bullet_speed.is_some()).then_some(t)
@@ -2204,6 +2420,138 @@ impl Maneuver {
                     }
                 }
                 if self.mn_time > 3.0 {
+                    self.pop();
+                }
+            }
+            49 => self.emergency_landing(fm, world, dt),
+            56 => {
+                // Jinking: three hard pulls, banked the other way each time (10–20°), the rudder
+                // kicking against the bank.
+                if self.first {
+                    self.submaneuver = self.rnd.int(0, 1);
+                    self.direction = self.rnd.range(-20.0, -10.0);
+                }
+                if self.submaneuver == 1 || self.submaneuver == 3 {
+                    self.direction = if self.submaneuver == 1 {
+                        self.rnd.range(10.0, 20.0)
+                    } else {
+                        self.rnd.range(-20.0, -10.0)
+                    };
+                    self.submaneuver += 1;
+                }
+                fm.ct.aileron = -0.08 * (kren - self.direction);
+                if self.submaneuver <= 4 {
+                    self.max_aoa = 10.0 + 2.0 * self.skill as f64;
+                    let g1 = 1.0 / kren.to_radians().cos().abs();
+                    if !(fm.overload() > g1) && !(fm.aoa() > self.max_aoa) && !(fm.ct.elevator > 1.0) {
+                        fm.ct.elevator += 0.4 * dt;
+                    } else {
+                        fm.ct.elevator -= 0.2 * dt;
+                    }
+                    fm.ct.rudder = if self.submaneuver == 2 {
+                        (kren - 55.0).to_radians().sin()
+                    } else {
+                        -(kren + 55.0).to_radians().sin()
+                    };
+                    let (until, next) = match self.submaneuver {
+                        0 => (1.5, true),
+                        2 => (4.5, true),
+                        _ => (6.0, false),
+                    };
+                    if self.mn_time > until {
+                        if next {
+                            self.submaneuver += 1;
+                        } else {
+                            self.pop();
+                        }
+                    }
+                }
+            }
+            67 => {
+                // Random evasion at full power: the controls drift towards random offsets that
+                // grow as the danger closes (within 700 m), redrawn every 80–120 ticks.
+                let Some(d) = self.danger.and_then(|d| world.get(d)).cloned() else {
+                    self.pop();
+                    return;
+                };
+                if self.first {
+                    self.sub_man_count = 0;
+                    self.set_speed_mode(11);
+                    fm.ct.throttle = 1.1;
+                }
+                let k = (700.0 - (d.pos - fm.s.pos).length()).max(0.0) * 0.00143;
+                if self.sub_man_count == 0 || self.first {
+                    self.ra_ail = if self.ra_ail >= 0.0 {
+                        k * self.rnd.range(-1.0, -0.6)
+                    } else {
+                        k * self.rnd.range(0.6, 1.0)
+                    };
+                    self.ra_rud = k * self.rnd.range(-0.5, 0.5);
+                    self.ra_elev = k * self.rnd.range(-0.8, 0.8);
+                }
+                fm.ct.aileron = 0.9 * fm.ct.aileron + 0.1 * self.ra_ail;
+                fm.ct.rudder = 0.95 * fm.ct.rudder + 0.05 * self.ra_rud;
+                fm.ct.elevator = if kren > -90.0 && kren < 90.0 {
+                    -0.04 * (tang + 5.0)
+                } else {
+                    0.05 * (tang + 5.0)
+                } + 0.1 * self.ra_elev;
+                self.sub_man_count += 1;
+                if self.sub_man_count as f64 >= 80.0 * (1.5 - k) && kren > -70.0 && kren < 70.0 {
+                    self.sub_man_count = 0;
+                }
+                if self.mn_time > 30.0 {
+                    self.pop();
+                }
+            }
+            85 => {
+                // Away down: fighters roll inverted and pull through towards the vertical,
+                // others push into a 45° dive; at most 5 s, never below 200 m or into the ground.
+                if self.first {
+                    self.submaneuver = if self.fighter { 0 } else { 2 };
+                }
+                let roll_to_180 = |kren: f64| {
+                    let mut a = kren - 180.0;
+                    if a < -180.0 {
+                        a += 360.0;
+                    }
+                    -0.04 * a
+                };
+                match self.submaneuver {
+                    0 => {
+                        fm.ct.aileron = roll_to_180(kren);
+                        if self.mn_time > 3.0 || kren.abs() > 175.0 - 5.0 * self.skill as f64 {
+                            self.submaneuver += 1;
+                        }
+                    }
+                    1 => {
+                        fm.ct.aileron = roll_to_180(kren);
+                        fm.ct.rudder = -0.1 * fm.aos();
+                        self.set_speed_mode(11);
+                        if tang > -88.0 && fm.overload() < self.max_g {
+                            fm.ct.elevator += 1.5 * dt;
+                        } else {
+                            fm.ct.elevator -= 0.5 * dt;
+                        }
+                        if tang < -87.0 {
+                            self.submaneuver += 1;
+                        }
+                        if self.alt < -5.0 * fm.s.vel.z || self.mn_time > 5.0 {
+                            self.pop();
+                        }
+                    }
+                    2 => {
+                        self.set_speed_mode(11);
+                        fm.ct.aileron = -0.04 * kren;
+                        let a = (-(fm.s.vel.z / (fm.speed().abs() + 1.0) + 0.707)).max(-0.75);
+                        fm.ct.elevator = fm.ct.elevator * 0.9 + a * 0.1 + 0.5 * fm.get_w().y;
+                        if self.alt < -5.0 * fm.s.vel.z || self.mn_time > 5.0 {
+                            self.pop();
+                        }
+                    }
+                    _ => {}
+                }
+                if self.alt < 200.0 {
                     self.pop();
                 }
             }
