@@ -225,6 +225,9 @@ pub struct World<'a> {
     pub torpedo: Option<crate::weapons::TorpedoSpec>,
     /// Open water below us.
     pub over_water: bool,
+    /// The cloud base (m), and the enemy the flight would give us (`setAAttackObject`).
+    pub cloud_height: f64,
+    pub attack_object: Option<usize>,
     /// Bombs left on the racks, and whether they are small (under 10 kg: cassette bombs).
     pub has_bombs: bool,
     pub small_bombs: bool,
@@ -355,6 +358,15 @@ pub struct Maneuver {
     rockets_delay: i32,
     /// Diving into the target (`kamikaze`).
     pub kamikaze: bool,
+    /// Our place in the flight (`aircIndex`) and the side of a bracket attack (0 or 1).
+    pub index: i32,
+    pub bracket_side: i32,
+    /// Approach points of the opening attacks (`scaledApproachV`, `tmpLoc`).
+    scaled_approach: DVec3,
+    tmp_loc: DVec3,
+    gattack_target_hits: i32,
+    /// Distance kept between steps (`dist`).
+    dist: f64,
     /// The pilot is done with the waypoint (the caller moves on).
     pub next_waypoint: bool,
     follow_targ_shift: DVec3,
@@ -456,6 +468,12 @@ impl Maneuver {
             direc: false,
             rockets_delay: 0,
             kamikaze: false,
+            index: 0,
+            bracket_side: 0,
+            scaled_approach: DVec3::ZERO,
+            tmp_loc: DVec3::ZERO,
+            gattack_target_hits: 0,
+            dist: 0.0,
             next_waypoint: false,
             follow_targ_shift: DVec3::ZERO,
             follow_cur_shift: DVec3::ZERO,
@@ -513,6 +531,10 @@ impl Maneuver {
         if self.maneuver == PILOT_DEAD {
             return;
         }
+        // Landing, the ditch, parking and a kamikaze run cannot be popped out of.
+        if self.program[0] != PILOT_DEAD && matches!(self.maneuver, 26 | 66 | 69 | 46) {
+            return;
+        }
         let old = self.maneuver;
         self.maneuver = self.program[0];
         self.program.copy_within(1.., 0);
@@ -526,6 +548,12 @@ impl Maneuver {
         self.dont_change_subm = true;
         self.pop();
         self.dont_change_subm = true;
+    }
+
+    /// The maneuvers queued after this one.
+    pub fn stack(&self) -> &[i32] {
+        let n = self.program.iter().position(|&m| m == 0).unwrap_or(8);
+        &self.program[..n]
     }
 
     pub fn clear_stack(&mut self) {
@@ -1766,6 +1794,232 @@ impl Maneuver {
                     self.pop();
                 }
             }
+            78 => {
+                // Into the clouds: climb or dive to the cloud base, then wander about in them.
+                let ch = world.cloud_height;
+                match self.submaneuver {
+                    0 => {
+                        self.submaneuver = if fm.s.pos.z > ch + 500.0 {
+                            1
+                        } else if fm.s.pos.z < ch - 500.0 {
+                            2
+                        } else {
+                            3
+                        };
+                    }
+                    1 => {
+                        self.set_speed_mode(11);
+                        fm.ct.aileron = -0.04 * kren;
+                        let d = (-(fm.s.vel.z / (fm.speed().abs() + 1.0) + 0.37)).max(-0.075);
+                        fm.ct.elevator = fm.ct.elevator * 0.9 + d * 0.1 + 0.25 * fm.get_w().y;
+                        if fm.s.pos.z <= ch + 400.0 {
+                            self.push_current();
+                            self.push(SMOOTH_LEVEL);
+                            self.pop();
+                        }
+                    }
+                    2 => {
+                        self.set_speed_mode(9);
+                        self.zoom_climb(fm, dt);
+                        if fm.s.pos.z >= ch + 300.0 {
+                            self.push_current();
+                            self.push(SPEEDUP);
+                            self.push(SPEEDUP);
+                            self.pop();
+                        }
+                    }
+                    3 => {
+                        let v = DVec3::new(
+                            self.rnd.int(3500, 4500) as f64,
+                            self.rnd.int(-2500, 2500) as f64,
+                            self.rnd.int(-250, 250) as f64,
+                        );
+                        self.tmp_loc = fm.to_body(v);
+                        self.submaneuver += 1;
+                    }
+                    _ => {
+                        if self.mn_time % 5.0 + self.rnd.int(0, 7) as f64 > 7.0 {
+                            self.submaneuver -= 1;
+                        }
+                        let to = self.tmp_loc - fm.s.pos;
+                        self.aim(fm, to);
+                        self.far_turn_to_direction(fm, 4.0);
+                    }
+                }
+                if self.alt < 120.0 || self.mn_time > 50.0 {
+                    self.pop();
+                }
+            }
+            79 => {
+                // Run for it: full power to a point 8.5–10.5 km ahead and 4–8 km aside.
+                self.set_speed_mode(11);
+                fm.ct.throttle = 1.1;
+                if self.first {
+                    self.sub_man_count = 0;
+                }
+                if self.sub_man_count == 0 {
+                    let side = 6000.0 - self.rnd.int(0, 1) as f64 * 12000.0 - self.rnd.int(-2000, 2000) as f64;
+                    let mut v = fm.to_body(DVec3::new(self.rnd.int(8500, 10500) as f64, side, 0.0));
+                    v.z = 0.0;
+                    self.scaled_approach = v + fm.s.pos;
+                    self.sub_man_count += 1;
+                }
+                let to = self.scaled_approach - fm.s.pos;
+                self.aim(fm, to);
+                self.far_turn_to_direction(fm, 4.0);
+                let near = self
+                    .danger
+                    .and_then(|d| world.get(d))
+                    .is_some_and(|d| (d.pos - fm.s.pos).length() < 850.0);
+                if near || self.mn_time > 50.0 {
+                    self.pop();
+                }
+            }
+            80 => {
+                // Bracket: swing out 1 km to one side of the target, above it, then attack.
+                self.jettison(world);
+                let Some(t) = self.target_valid(world).cloned() else {
+                    self.target = None;
+                    self.clear_stack();
+                    self.set_maneuver(NONE);
+                    return;
+                };
+                if self.submaneuver == 0 {
+                    self.bracket_side = self.rnd.int(0, 1);
+                    let v = DVec3::new(
+                        self.rnd.range(800.0, 1500.0),
+                        1000.0 - self.bracket_side as f64 * 2000.0 + self.rnd.range(-500.0, 250.0),
+                        self.rnd.range(-100.0, 1250.0),
+                    );
+                    self.scaled_approach = t.ori.inverse() * v;
+                    self.submaneuver += 1;
+                }
+                let to = t.pos + self.scaled_approach - fm.s.pos;
+                let d = to.length();
+                self.aim(fm, to);
+                self.attack_turn(fm, d, dt, 4.0 + self.skill as f64 * 4.0, false);
+                self.set_speed_mode(9);
+                let crit = fm.aoa_crit();
+                if fm.aoa() > crit - 1.0 && self.alt > 15.0 {
+                    fm.or_increment(0.0, 0.01 * (crit - 1.0 - fm.aoa()), 0.0);
+                }
+                if self.mn_time > 20.0 || d < 1000.0 {
+                    self.submaneuver = 0;
+                    self.push(ATTACK);
+                    self.pop();
+                }
+            }
+            81 => {
+                // Leave the leader and take the flight's target for us.
+                self.target = world.attack_object;
+                self.clear_stack();
+                self.set_maneuver(ATTACK);
+            }
+            92 | 93 => {
+                self.jettison(world);
+                let Some(t) = self.target_valid(world).cloned() else {
+                    self.target = None;
+                    self.clear_stack();
+                    self.set_maneuver(NONE);
+                    return;
+                };
+                if self.maneuver == 92 {
+                    // Line abreast: each waits its turn by place, then goes in just above and
+                    // beside the target.
+                    match self.submaneuver {
+                        0 => {
+                            fm.ct.aileron = -0.04 * kren;
+                            fm.ct.rudder = -0.1 * fm.aos();
+                            fm.ct.elevator = (fm.speed() * 3.6 - 180.0 - tang * 10.0 - fm.s.vel.z * 5.0) * 0.004;
+                            self.sub_man_count += 1;
+                            if self.sub_man_count > self.index * self.rnd.int(40, 75) {
+                                self.submaneuver += 1;
+                            }
+                        }
+                        1 => {
+                            let v = DVec3::new(
+                                self.rnd.range(50.0, 250.0),
+                                10.0 - self.bracket_side as f64 * 20.0 + self.rnd.range(-50.0, 50.0),
+                                self.rnd.range(50.0, 120.0),
+                            );
+                            self.scaled_approach = t.ori.inverse() * v;
+                            self.tmp_loc = t.pos + self.scaled_approach;
+                            self.submaneuver += 1;
+                        }
+                        _ => {}
+                    }
+                } else if self.submaneuver == 0 {
+                    // Box: from above, each from its own side by place.
+                    let r = &mut self.rnd;
+                    let v = match self.index {
+                        0 => DVec3::new(r.range(800.0, 1200.0), r.range(-200.0, 200.0), r.range(800.0, 1200.0)),
+                        1 => DVec3::new(r.range(-100.0, 100.0), r.range(-800.0, -1200.0), r.range(800.0, 1200.0)),
+                        2 => DVec3::new(r.range(-100.0, 100.0), r.range(800.0, 1200.0), r.range(800.0, 1200.0)),
+                        3 => DVec3::new(r.range(-800.0, -1200.0), r.range(-200.0, 200.0), r.range(800.0, 1200.0)),
+                        _ => DVec3::new(r.range(-800.0, -1200.0), r.range(-100.0, 100.0), r.range(900.0, 1100.0)),
+                    };
+                    self.scaled_approach = t.ori.inverse() * v;
+                    self.tmp_loc = t.pos + self.scaled_approach;
+                    self.submaneuver += 2;
+                }
+                // The run-in (the runtime's case 94).
+                let to = match self.submaneuver {
+                    2 => {
+                        let to = self.tmp_loc - fm.s.pos;
+                        if self.dist < 500.0 {
+                            self.submaneuver += 1;
+                        }
+                        Some(to)
+                    }
+                    3 => Some(t.pos + self.scaled_approach - fm.s.pos),
+                    _ => None,
+                };
+                if let Some(to) = to {
+                    self.dist = to.length();
+                    self.aim(fm, to);
+                    self.attack_turn(fm, self.dist, dt, 10.0 + self.skill as f64 * 8.0, false);
+                }
+                self.set_speed_mode(9);
+                if self.mn_time > 20.0 || (self.submaneuver == 3 && self.dist < 1000.0) {
+                    self.sub_man_count = 0;
+                    self.submaneuver = 0;
+                    self.push(ATTACK);
+                    self.pop();
+                }
+            }
+            97 => {
+                // Zoom climb at full power until something comes close or 20 s pass.
+                self.set_speed_mode(11);
+                fm.ct.aileron = -0.04 * kren;
+                self.zoom_climb(fm, dt);
+                if self.mn_time > 20.0 || self.danger_aggressiveness > 0.65 {
+                    self.pop();
+                }
+            }
+            98 => {
+                // A diving pass on the flight's target, then climb away and jink.
+                if self.submaneuver == 0 {
+                    self.target = world.attack_object;
+                    self.gattack_counter = 0;
+                    self.submaneuver += 1;
+                } else {
+                    let Some(t) = self.target_valid(world).cloned() else {
+                        self.target = None;
+                        self.clear_stack();
+                        self.set_maneuver(NONE);
+                        return;
+                    };
+                    self.boom_attack(fm, world, &t, dt, out);
+                    self.set_speed_mode(11);
+                }
+                if self.gattack_counter > 51 || self.mn_time > 120.0 {
+                    self.submaneuver = 0;
+                    self.gattack_counter = 0;
+                    self.push(97);
+                    self.push(58);
+                    self.pop();
+                }
+            }
             ENERGY_ATTACK => {
                 let Some(t) = self.target_valid(world).cloned() else {
                     self.target = None;
@@ -2312,7 +2566,7 @@ impl Maneuver {
 
     /// `groundAttackCassette` (52): small bombs strewn in a low level pass along the target's
     /// line, from 3 km behind and 250 m up, down to 45 m over it.
-    fn ground_attack_cassette(&mut self, fm: &mut Fm, world: &World, gt: GroundTarget, dt: f64) {
+    fn ground_attack_cassette(&mut self, fm: &mut Fm, _world: &World, gt: GroundTarget, dt: f64) {
         self.max_g = 5.0;
         self.max_aoa = 8.0;
         self.set_speed_mode(4);
@@ -3036,6 +3290,27 @@ impl Maneuver {
         }
     }
 
+    /// The climb of `ZOOM` (97) and the cloud climb: nose to 15°, the elevator from the speed
+    /// over the flaps-down stall.
+    fn zoom_climb(&mut self, fm: &mut Fm, dt: f64) {
+        let tang = fm.tangage();
+        let mut d = fm.ct.elevator;
+        if tang <= 15.0 {
+            d = (fm.speed() / fm.s.ac.vmin_flaps.max(1.0) * 140.0 - 50.0 - tang * 20.0) * 0.004;
+        } else {
+            d -= (tang - 15.0) * 0.1 * dt;
+        }
+        fm.ct.elevator = d + 0.5 * fm.get_w().y;
+    }
+
+    /// Fighters going into a fight drop their bombs (the AI's `bombsOut` without
+    /// `bKeepOrdnance`).
+    fn jettison(&mut self, world: &World) {
+        if world.has_bombs {
+            self.bombs_out = true;
+        }
+    }
+
     /// `BE_NEAR` (59): an escort weaving around its client, 1 km out and 400 m above, moving
     /// round a quarter turn each time it gets there.
     fn be_near(&mut self, fm: &mut Fm, world: &World) {
@@ -3149,87 +3424,107 @@ impl Maneuver {
         }
     }
 
-    /// `Pilot.wingmanAttacks(1)`: how a wingman covers its leader in a fight, by skill and
-    /// flying sub-skill.
+    /// `Pilot.wingmanAttacks(1)`: how a wingman covers its leader in a fight.
     pub fn wingman_attacks(&mut self) {
+        self.wingman_attacks_mode(1, 0);
+    }
+
+    /// `Pilot.wingmanAttacks(mode)`, by skill, flying and courage sub-skills: 0 fight freely,
+    /// 1 cover closely, 2 cover loosely, 3 bracket (on the side opposite the client's
+    /// `bracket_side`), 4 cover. Offsets go to `follow_offset` (COVER, 65) or `spread`
+    /// (74, 76).
+    pub fn wingman_attacks_mode(&mut self, mode: i32, client_bracket: i32) {
         let r = &mut self.rnd;
-        let side = |r: &mut Rnd, base: f64| base - r.int(0, 1) as f64 * 2.0 * base;
+        // `base - nextInt(0, 1)·2·base`: one side or the other.
+        let side = |r: &mut Rnd, base: f64, span: f64| base - r.int(0, 1) as f64 * span;
         let f = self.sk.flying;
+        let bracket = -1400.0 + client_bracket as f64 * 2800.0;
+        // (maneuver, offset); 65 sets follow_offset, others spread; 0 none.
+        let mut out: (i32, DVec3) = (0, DVec3::ZERO);
+        let v = DVec3::new;
         match self.skill {
-            0 => {
-                let o = match f {
-                    0 => Some(DVec3::new(
-                        r.range(150.0, 200.0),
-                        side(r, 100.0) + r.range(-50.0, 50.0),
-                        r.range(-10.0, 50.0),
-                    )),
-                    1 => Some(DVec3::new(
-                        r.range(100.0, 150.0),
-                        side(r, 200.0) + r.range(-50.0, 50.0),
-                        r.range(-10.0, 20.0),
-                    )),
-                    2 => Some(DVec3::new(
-                        r.range(50.0, 100.0),
-                        side(r, 300.0) + r.range(-50.0, 50.0),
-                        r.range(-20.0, 10.0),
-                    )),
-                    _ => None,
-                };
-                if let Some(o) = o {
-                    self.follow_offset = o;
-                    self.set_maneuver(65);
-                }
-            }
+            0 => match (mode, f) {
+                (0 | 1 | 3 | 4, 0) => out = (65, v(r.range(150.0, 200.0), side(r, 100.0, 200.0) + r.range(-50.0, 50.0), r.range(-10.0, 50.0))),
+                (0 | 1 | 3 | 4, 1) => out = (65, v(r.range(100.0, 150.0), side(r, 200.0, 400.0) + r.range(-50.0, 50.0), r.range(-10.0, 20.0))),
+                (0 | 1 | 3 | 4, 2) => out = (65, v(r.range(50.0, 100.0), side(r, 300.0, 600.0) + r.range(-50.0, 50.0), r.range(-20.0, 10.0))),
+                (2, 0) => out = (65, v(r.range(100.0, 200.0), side(r, 100.0, 300.0) + r.range(-50.0, 50.0), r.range(-100.0, 150.0))),
+                (2, 1) => out = (65, v(r.range(100.0, 250.0), side(r, 200.0, 500.0) + r.range(-50.0, 50.0), r.range(-100.0, 120.0))),
+                (2, 2) => out = (65, v(r.range(50.0, 200.0), side(r, 300.0, 600.0) + r.range(-50.0, 50.0), r.range(-200.0, 100.0))),
+                _ => {}
+            },
             1 => {
-                let sp = match f {
-                    1 => Some(DVec3::new(
-                        r.range(50.0, 100.0),
-                        side(r, 300.0) + r.range(-50.0, 50.0),
-                        r.range(-20.0, 10.0),
-                    )),
-                    2 => Some(DVec3::new(
-                        r.range(-50.0, 50.0),
-                        side(r, 300.0) + r.range(-50.0, 50.0),
-                        r.range(-10.0, 10.0),
-                    )),
-                    3 => Some(DVec3::new(
-                        r.range(-20.0, 20.0),
-                        side(r, 350.0) + r.range(-50.0, 50.0),
-                        r.range(-10.0, 10.0),
-                    )),
+                let close = |r: &mut Rnd, f: i32| match f {
+                    1 => Some((76, v(r.range(50.0, 100.0), side(r, 300.0, 600.0) + r.range(-50.0, 50.0), r.range(-20.0, 10.0)))),
+                    2 => Some((76, v(r.range(-50.0, 50.0), side(r, 300.0, 600.0) + r.range(-50.0, 50.0), r.range(-10.0, 10.0)))),
+                    3 => Some((76, v(r.range(-20.0, 20.0), side(r, 350.0, 700.0) + r.range(-50.0, 50.0), r.range(-10.0, 10.0)))),
                     _ => None,
                 };
-                if let Some(sp) = sp {
-                    self.spread = sp;
-                    self.set_maneuver(76);
+                match mode {
+                    0 if self.sk.courage == 3 => match r.int(0, 2) {
+                        0 => out = (ATTACK, DVec3::ZERO),
+                        1 => out = (81, DVec3::ZERO),
+                        _ => out = (74, v(r.range(-20.0, 20.0), side(r, 350.0, 700.0) + r.range(-50.0, 100.0), 0.0)),
+                    },
+                    0 | 1 => {
+                        if let Some(o) = close(r, f) {
+                            out = o;
+                        }
+                    }
+                    2 => match f {
+                        1 => out = (65, v(r.range(100.0, 200.0), side(r, 100.0, 300.0) + r.range(-50.0, 50.0), r.range(-100.0, 150.0))),
+                        2 => out = (65, v(r.range(100.0, 250.0), side(r, 200.0, 500.0) + r.range(-50.0, 50.0), r.range(-100.0, 120.0))),
+                        3 => out = (65, v(r.range(50.0, 200.0), side(r, 300.0, 600.0) + r.range(-50.0, 50.0), r.range(-200.0, 100.0))),
+                        _ => {}
+                    },
+                    3 => out = (74, v(r.range(-10.0, 50.0), bracket + r.range(-200.0, 200.0), r.range(0.0, 250.0))),
+                    4 => out = (-65, DVec3::ZERO),
+                    _ => {}
                 }
             }
             2 | 3 => {
-                let base = self.skill;
-                let sp = match f - base {
-                    0 => Some(DVec3::new(
-                        r.range(-20.0, 20.0),
-                        side(r, 350.0) + r.range(-50.0, 100.0),
-                        0.0,
-                    )),
-                    1 => Some(DVec3::new(
-                        r.range(-300.0, -100.0),
-                        side(r, 350.0) + r.range(-50.0, 100.0),
-                        0.0,
-                    )),
-                    2 => Some(DVec3::new(
-                        r.range(-100.0, -10.0),
-                        side(r, 350.0) + r.range(-50.0, 100.0),
-                        -20.0,
-                    )),
-                    _ => None,
-                };
-                if let Some(sp) = sp {
-                    self.spread = sp;
-                    self.set_maneuver(74);
+                let k = f - self.skill;
+                let hi = self.skill == 3;
+                match mode {
+                    0 => {
+                        if (0..=2).contains(&k) {
+                            out = (81, DVec3::ZERO);
+                        }
+                    }
+                    1 => match k {
+                        0 => out = (74, v(r.range(-20.0, 20.0), side(r, 350.0, 700.0) + r.range(-50.0, 100.0), 0.0)),
+                        1 => out = (74, v(r.range(-300.0, -100.0), side(r, 350.0, 700.0) + r.range(-50.0, 100.0), 0.0)),
+                        2 => out = (74, v(r.range(-100.0, -10.0), side(r, 350.0, 700.0) + r.range(-50.0, 100.0), -20.0)),
+                        _ => {}
+                    },
+                    2 | 4 if hi => out = (65, v(r.range(-10.0, 20.0), side(r, 100.0, 200.0) + r.range(-50.0, 50.0), 0.0)),
+                    2 => out = (65, v(r.range(-10.0, 50.0), side(r, 100.0, 250.0) + r.range(-50.0, 50.0), 0.0)),
+                    3 => {
+                        let w = if hi { 200.0 } else { 150.0 };
+                        out = (74, v(r.range(-10.0, 50.0), bracket + r.range(-w, w), r.range(0.0, 550.0)));
+                    }
+                    4 => out = (-65, DVec3::ZERO),
+                    _ => {}
                 }
             }
-            _ => self.set_maneuver(65),
+            _ => out = (-65, DVec3::ZERO),
+        }
+        match out {
+            (0, _) => {}
+            (-65, _) => self.set_maneuver(65),
+            (65, o) => {
+                // Skill 2–3 loose cover sets the spread in the runtime, the offset stays.
+                if self.skill >= 2 {
+                    self.spread = o;
+                } else {
+                    self.follow_offset = o;
+                }
+                self.set_maneuver(65);
+            }
+            (m @ (74 | 76), o) => {
+                self.spread = o;
+                self.set_maneuver(m);
+            }
+            (m, _) => self.set_maneuver(m),
         }
     }
 

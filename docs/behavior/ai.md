@@ -282,7 +282,8 @@ as the runtime does); `turnToDirection`, `farTurnToDirection`, `attackTurnToDire
 (the runtime uses the tail's own power for the same type) and leaves out the
 forward-acceleration term; engine overheat and radiator handling are not ported.
 Maneuvers: 0, 2, 3, 4, 6, 7, 8, 10, 12–20, 22, 23, 27 (`fighterVsFighter`), 57, 58, 60, 61,
-62 (`goodFighterVsFighter` with `boomAttack`), 84 (as `PULL_UP`: the native
+62 (`goodFighterVsFighter` with `boomAttack`), 74–81 (cover, cloud hide, run away, bracket,
+free attack on the flight's object), 84 (as `PULL_UP`: the native
 `nLandAvoidance` is not specified), 86, 101, 103–105. Others return to the maneuver below
 them. Waypoint and formation flight (21, 24) stay with the ported autopilot.
 
@@ -389,6 +390,17 @@ argument `AirGroup` always passes):
 - skills 2–3: `COVER_DRAG_AND_BAG` (74) with a spread of ±350 m, level with the leader, 100–300
   m behind it, or 10–100 m behind and 20 m below (by flying − skill = 0, 1, 2).
 
+The other modes of `wingmanAttacks`, used by the opening attack's cover orders below:
+- mode 0 (free): skill 0 covers as in mode 1; skill 1 at courage 3 picks at random `ATTACK`,
+  `ATTACK` on the flight's object (81) or 74 with a ±350 m spread, otherwise covers as in
+  mode 1; skills 2–3 attack the flight's object (81) when flying − skill is 0–2;
+- mode 2 (loose): `COVER` 100–250 m back, ±100–300 m to a side, −200…+150 m in height,
+  widening with flying; skills 2–3 cover 10–50 m back, ±100–250 m out, level;
+- mode 3 (bracket): skill 0 covers as in mode 1; skills 1–3 fly 74 with the spread
+  `(10…50 back, −1400 + 2800·side ± 150–200, 0…550 up)`, `side` being the client's bracket
+  side;
+- mode 4: `COVER` keeping the current offset (skills 2–3: 10–20 m back, ±100–200 m).
+
 A covering wingman attacks whoever threatens the leader:
 - 65: within 600 m of the leader (or always for a bomber client) and the leader's danger
   ≥ 0.8 − 0.2·skill;
@@ -404,6 +416,65 @@ Otherwise it keeps station with speed mode 1. It falls back to `FAR_FOLLOW` beyo
 (dead, takeoff, pull-ups, gain, evasions 60/61 …) and while fighting or defending. The flag
 is cleared at each decision. A wingman whose leader is busy flies the route itself
 meanwhile.
+
+### Opening attack on fighters (`groupLove`, native)
+
+The first time a flight engages enemy fighters (`bInitAttack`, cleared afterwards), its
+leader's move and the other aircraft's orders come from `groupLove`, a native in `DT.dll`.
+The target must be faster than 30 m/s and more than 50 m above the ground, otherwise the
+leader just attacks (`ATTACK`; later engagements: `ATTACK` or, for the leader of a flight
+that has opened, 62 or 27).
+
+Inputs (with `sk` the flight's summed sub-skills, at most 60, and `n` its aircraft):
+- the distance, target altitude and target speed are each multiplied by a noise factor
+  `1 ± U·(16 − sk)/50` (three draws from the pilot's random stream);
+- `t`: the aspect, the direction to the target in our flattened frame, read again in the
+  target's flattened frame (its sideways part), fuzzified into low/mid/high;
+- range memberships: near (full under 800 m, none past 6500 m), far (none under 6500 m, full
+  past 12500 m), mid in between;
+- energy `e = Δaltitude + Δspeed²/19.62` with bands ±5000 / ±7500 m into low/mid/high;
+- the 13 inputs are `[t_low, t_mid, t_high, √near, mid², √far, √e_low, e_mid², √e_high,
+  altitude/12000, (enemy aircraft − ours)/8, sk/60, n/4]`.
+
+These feed a 13 → 17 → 21 network with sigmoid units; the strongest of the 21 outputs picks a
+case. OpenIL2 reads the weights from the installed `DT.dll` (image base 0x65440000; second
+layer 17×21 at VA 0x6545c120, its biases at 0x6545c6b4, first layer 13×17 at 0x6545c720, its
+biases at 0x6545ca94; the float 1000.0 at 0x6545c100 confirms the layout) and does not ship
+them. Without the DLL the leader just attacks.
+
+Cases (maneuvers in order, then the flight's cover):
+0 line abreast (92) or a free attack (27, free cover) by chance; 1 bracket then attack
+(80, 27; standard cover); 2 box (93) if `sk` > 27, else a free attack; 3 line abreast; 4 a
+boom-and-zoom fight (62, standard); 5 boom pass (98), 6 sharp evade (58), 7 run away (79),
+all close cover; 8 one of five random choices; 9–15 combinations of zoom (97), evade (58),
+run away (79), loop (12), turns (19) and cloud hide (78; only with clouds of type ≥ 4 and the
+base 2000 m above to 4000 m below); 16 zoom, boom-and-zoom, turn (97, 62, 15; standard); 17
+one of seven random plans with a fluid cover (`attackFluid(12)`) or standard; 18 two evades,
+19 three evades, 20 two zooms, all close.
+
+Cover orders for the other aircraft in place order:
+- close: each follows the one before it in `COVER` (65);
+- standard: odd places cover the one before them (`wingmanAttacks(1)`), even places bracket
+  the leader (`wingmanAttacks(3)`);
+- free: `wingmanAttacks(0)`;
+- line / box: everyone attacks the flight's object in 92 / 93;
+- fluid: odd places as standard, even places loop (12) then attack, covering the leader.
+
+The opening maneuvers:
+- 78 hide in the clouds: descend (from more than 500 m above) or zoom (from more than 500 m
+  below) to the cloud base, then wander there with random turns until 50 s of maneuver time
+  or below 120 m;
+- 79 run away: full power toward a point 8.5–10.5 km ahead and 4–8 km to a side, until near
+  it or 50 s;
+- 80 bracket: jettison stores, swing out 1 km to the side given by the place's bracket side,
+  above the target, then attack;
+- 81 attack the flight's object (`setAAttackObject`; OpenIL2: the nearest aircraft of a seen
+  enemy flight);
+- 92 / 93 line / box: run in abreast at the place's offset to the object, then `ATTACK`;
+- 97 zoom: full power, climb holding about 15° (elevator from speed over the flaps-down stall
+  speed), level the wings, until 20 s of maneuver time pass (which the runtime counts at a
+  quarter rate) or danger passes 0.65;
+- 98 boom pass: dive on the object, firing in range, then zoom (97) and evade (58).
 
 ### Waypoint targets and escorts
 

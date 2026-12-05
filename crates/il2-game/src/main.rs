@@ -17,6 +17,7 @@ mod hitbone;
 mod hitbox;
 mod hud;
 mod joystick;
+mod group_love;
 mod maneuver;
 mod menu;
 mod mission_objects;

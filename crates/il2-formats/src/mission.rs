@@ -127,6 +127,9 @@ pub struct Mission {
     pub date: Option<(u32, u32)>,
     /// `[SEASON] Year` (the runtime's `Mission.curYear`, 1940 without it).
     pub year: u32,
+    /// `[MAIN] CloudType` (0 clear … 6) and `CloudHeight` (m, 1000 without it).
+    pub cloud_type: i32,
+    pub cloud_height: f64,
     pub player_wing: Option<String>,
     /// The player's plane in the wing (`playerNum`).
     pub player_num: u32,
@@ -210,6 +213,8 @@ impl Mission {
                 .section_ci("SEASON")
                 .and_then(|s| s.get_ci("Year").and_then(atof))
                 .map_or(1940, |v| v as u32),
+            cloud_type: get("CloudType").and_then(atof).map_or(0, |v| v as i32),
+            cloud_height: get("CloudHeight").and_then(atof).map_or(1000.0, f64::from),
             player_wing: get("player").map(str::to_owned),
             player_num: get("playerNum").and_then(atof).map_or(0, |v| v as u32),
             wings,

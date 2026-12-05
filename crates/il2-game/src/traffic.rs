@@ -73,6 +73,11 @@ pub struct Traffic {
     known: HashMap<String, std::collections::HashSet<String>>,
     /// Explosions of aircraft flown into their targets this step (point, kg TNT).
     pub booms: Vec<(DVec3, f64)>,
+    /// The opening-attack network (from the install's `DT.dll`), the flights that have made
+    /// their opening attack (`bInitAttack` cleared), and the cloud type and base.
+    love: Option<std::sync::Arc<crate::group_love::LoveNet>>,
+    opened: std::collections::HashSet<String>,
+    clouds: (i32, f64),
 }
 
 /// Regiment name -> army (1 red, 2 blue) from `PaintSchemes/regiments.ini`.
@@ -125,7 +130,16 @@ impl Traffic {
             player_slot: Some(m.player_num as usize),
             known: HashMap::new(),
             booms: Vec::new(),
+            love: None,
+            opened: Default::default(),
+            clouds: (0, 1000.0),
         };
+        t.love = vfs
+            .read("DT.dll")
+            .ok()
+            .and_then(|d| crate::group_love::LoveNet::from_dll(&d))
+            .map(std::sync::Arc::new);
+        t.clouds = (m.cloud_type, m.cloud_height);
         let mut by_class: HashMap<String, usize> = HashMap::new();
         for wing in &m.wings {
             let is_player = m.player_wing.as_deref() == Some(&wing.name);
@@ -314,6 +328,9 @@ impl Traffic {
             player_slot: None,
             known: HashMap::new(),
             booms: Vec::new(),
+            love: None,
+            opened: Default::default(),
+            clouds: (0, 1000.0),
             planes: vec![AiPlane {
                 name: "target".into(),
                 army: 1,
@@ -714,6 +731,14 @@ impl Traffic {
         let mut messages: Vec<crate::maneuver::Message> = Vec::new();
         let time_ms = (self.clock * 1000.0) as u64;
         self.clock += dt;
+        // Flight strength for the opening attack: aircraft and summed sub-skills by flight.
+        let mut flights: HashMap<String, (i32, i32)> = HashMap::new();
+        for q in self.planes.iter().filter(|q| !q.sim.structure.destroyed) {
+            let e = flights.entry(q.wing.clone()).or_default();
+            e.0 += 1;
+            e.1 = (e.1 + q.man.sk.sub_skill).min(60);
+        }
+        let mut orders: Vec<(String, crate::group_love::Cover, usize)> = Vec::new();
         for (n, p) in self.planes.iter_mut().enumerate() {
             let g = field.height_at(p.sim.pos.x, p.sim.pos.y);
             let fighter = self.classes[p.class].assets.fighter;
@@ -834,7 +859,24 @@ impl Traffic {
                     }
                 }
                 let known = self.known.get(&p.wing).cloned().unwrap_or_default();
+                let before = p.man.target;
                 decide(p, fighter, bullet_speed.is_some(), &others, &known);
+                // `AirGroup.setTaskAndManeuver`, first attack on fighters (`bInitAttack`): the
+                // leader's opening move and the flight's cover come from `groupLove`.
+                if let (Some(net), Some(t)) = (self.love.as_deref(), p.man.target) {
+                    let t = others.iter().find(|o| o.id == t).cloned();
+                    let opening = p.man.leader.is_none()
+                        && p.slot == 0
+                        && p.man.task == crate::maneuver::TASK_ATTACK_AIR
+                        && p.man.get_maneuver() == crate::maneuver::ATTACK
+                        && before != p.man.target
+                        && !self.opened.contains(&p.wing);
+                    if let (true, Some(t)) = (opening, t.filter(|t| t.fighter)) {
+                        self.opened.insert(p.wing.clone());
+                        let cover = opening_attack(p, &t, net, &flights, self.clouds, &ground);
+                        orders.push((p.wing.clone(), cover, 1 + n));
+                    }
+                }
             }
             let in_cruise = alive && p.pilot.phase == Phase::Cruise;
             let fly_maneuver = in_cruise && !p.man.delegate();
@@ -852,6 +894,8 @@ impl Traffic {
                     ground_target,
                     torpedo: torpedo.clone(),
                     over_water: field.is_water(p.sim.pos.x, p.sim.pos.y),
+                    cloud_height: self.clouds.1,
+                    attack_object: attack_object(p, &others, &self.known),
                     has_bombs,
                     small_bombs,
                     has_rockets,
@@ -1023,14 +1067,19 @@ impl Traffic {
                     p.trace_t = 0.0;
                     let s = &p.sim;
                     eprintln!(
-                        "{} {:?} man {} task {} lead {:?} tgt {:?} dng {:?}/{:.2} wp {} pos {:.0} {:.0} {:.0} agl {:.0} {:.0} km/h pitch {:+.1} bank {:+.0} aoa {:+.1} ct a{:+.2} e{:+.2} r{:+.2} t{:.2} fire {fire} {}",
-                        p.name, p.pilot.phase, p.man.get_maneuver(), p.man.task, p.man.leader, p.man.target, p.man.danger, p.man.danger_aggressiveness, p.pilot.cur, s.pos.x, s.pos.y, s.pos.z, s.pos.z - g, s.vel.length() * 3.6,
+                        "{} {:?} man {}/{:.0}s {:?} task {} lead {:?} tgt {:?} dng {:?}/{:.2} wp {} pos {:.0} {:.0} {:.0} agl {:.0} {:.0} km/h pitch {:+.1} bank {:+.0} aoa {:+.1} ct a{:+.2} e{:+.2} r{:+.2} t{:.2} fire {fire} {}",
+                        p.name, p.pilot.phase, p.man.get_maneuver(), p.man.mn_time, p.man.stack(), p.man.task, p.man.leader, p.man.target, p.man.danger, p.man.danger_aggressiveness, p.pilot.cur, s.pos.x, s.pos.y, s.pos.z, s.pos.z - g, s.vel.length() * 3.6,
                         (s.ori * DVec3::X).z.asin().to_degrees(), s.bank_deg(), s.aoa,
                         s.ct.aileron, s.ct.elevator, s.ct.rudder, s.ct.throttle,
                         p.airframe.messages.join(", ")
                     );
                 }
             }
+        }
+        // The flights' cover orders (`coverClose` …), applied to the other aircraft in place
+        // order.
+        for (wing, cover, lead) in orders {
+            apply_cover(&mut self.planes, &wing, cover, lead, &others);
         }
         // What the pilots' maneuvers did to others: danger felt, being shot at.
         for m in messages {
@@ -1235,6 +1284,150 @@ fn decide(
                 p.man.set_task(TASK_FLY_WAYPOINT);
                 p.man.clear_stack();
                 p.man.set_maneuver(WAYPOINT);
+            }
+        }
+    }
+}
+
+/// `AirGroup.setAAttackObject`, as OpenIL2 has it: the nearest aircraft of an enemy flight
+/// we have seen.
+fn attack_object(
+    p: &AiPlane,
+    others: &[crate::maneuver::Other],
+    known: &HashMap<String, std::collections::HashSet<String>>,
+) -> Option<usize> {
+    let seen = known.get(&p.wing)?;
+    others
+        .iter()
+        .filter(|o| o.ok && o.army != p.army && seen.contains(&o.wing))
+        .min_by(|a, b| {
+            (a.pos - p.sim.pos)
+                .length_squared()
+                .total_cmp(&(b.pos - p.sim.pos).length_squared())
+        })
+        .map(|o| o.id)
+}
+
+/// The leader's opening move on enemy fighter `t` (`groupLove`). Returns what the flight's
+/// other aircraft do.
+fn opening_attack(
+    p: &mut AiPlane,
+    t: &crate::maneuver::Other,
+    net: &crate::group_love::LoveNet,
+    flights: &HashMap<String, (i32, i32)>,
+    clouds: (i32, f64),
+    ground: &dyn Fn(f64, f64) -> f64,
+) -> crate::group_love::Cover {
+    use crate::group_love::{decide, Cover, Situation};
+    p.man.clear_stack();
+    let t_agl = t.pos.z - ground(t.pos.x, t.pos.y);
+    if t.vel.length() <= 30.0 || t_agl <= 50.0 {
+        p.man.set_maneuver(crate::maneuver::ATTACK);
+        return Cover::Free;
+    }
+    // The direction to the target in our frame, flattened; then the same vector read in the
+    // target's frame, as the runtime does.
+    let mut a = p.sim.ori.inverse() * (t.pos - p.sim.pos);
+    a.z = 0.0;
+    let a = a.normalize_or_zero();
+    let mut b = t.ori.inverse() * a;
+    b.z = 0.0;
+    let b = b.normalize_or_zero();
+    let (mine, skill) = flights.get(&p.wing).copied().unwrap_or((1, 0));
+    let theirs = flights.get(&t.wing).copied().map_or(1, |f| f.0);
+    let s = Situation {
+        bearing: a.x as f32,
+        aspect: b.y as f32,
+        speed: p.sim.vel.length() as f32,
+        target_speed: t.vel.length() as f32,
+        alt: p.sim.pos.z as f32,
+        target_alt: t.pos.z as f32,
+        dist: (t.pos - p.sim.pos).length() as f32,
+        out_num: theirs - mine,
+        sub_skill: skill,
+        cloud_type: clouds.0,
+        cloud_height: clouds.1 as f32,
+        planes: mine,
+    };
+    let (plan, cover) = decide(net, &s, &mut p.man.rnd);
+    p.man.set_maneuver(plan[0]);
+    for &m in &plan[1..] {
+        p.man.push(m);
+    }
+    if std::env::var("IL2_TRACE_AI").is_ok_and(|n| n == p.name) {
+        eprintln!("{} opening {plan:?} {cover:?}", p.name);
+    }
+    cover
+}
+
+/// `coverClose`, `coverStd`, `coverFree`, `attackLine`, `attackBox`, `attackFluid(m)` on the
+/// flight's aircraft after the leader (`lead`, its id).
+fn apply_cover(
+    planes: &mut [AiPlane],
+    wing: &str,
+    cover: crate::group_love::Cover,
+    lead: usize,
+    others: &[crate::maneuver::Other],
+) {
+    use crate::group_love::Cover;
+    use crate::maneuver::TASK_ATTACK_AIR;
+    let mut idx: Vec<usize> = (0..planes.len())
+        .filter(|&i| planes[i].wing == wing && !planes[i].sim.structure.destroyed)
+        .collect();
+    idx.sort_by_key(|&i| planes[i].slot);
+    let (lead_bracket, target) = planes
+        .get(lead - 1)
+        .map_or((0, None), |q| (q.man.bracket_side, q.man.target));
+    for k in 1..idx.len() {
+        let prev = 1 + idx[k - 1];
+        let p = &mut planes[idx[k]];
+        let place = p.slot as i32;
+        p.man.index = place;
+        p.man.clear_stack();
+        match cover {
+            Cover::Close => {
+                p.man.leader = Some(prev);
+                p.man.air_client = Some(prev);
+                p.man.set_maneuver(65);
+            }
+            Cover::Std => {
+                if place % 2 == 0 {
+                    p.man.air_client = Some(lead);
+                    p.man.wingman_attacks_mode(3, lead_bracket);
+                } else {
+                    p.man.leader = Some(prev);
+                    p.man.air_client = Some(prev);
+                    p.man.wingman_attacks_mode(1, 0);
+                }
+            }
+            Cover::Free => p.man.wingman_attacks_mode(0, 0),
+            Cover::Line | Cover::Box => {
+                let me = p.sim.pos;
+                let army = p.army;
+                p.man.target = target.or_else(|| {
+                    others
+                        .iter()
+                        .filter(|o| o.ok && o.army != army)
+                        .min_by(|a, b| {
+                            (a.pos - me).length_squared().total_cmp(&(b.pos - me).length_squared())
+                        })
+                        .map(|o| o.id)
+                });
+                p.man.set_task(TASK_ATTACK_AIR);
+                p.man.set_maneuver(if cover == Cover::Line { 92 } else { 93 });
+            }
+            Cover::Fluid(m) => {
+                if place % 2 != 0 {
+                    p.man.leader = Some(prev);
+                    p.man.air_client = Some(prev);
+                    p.man.wingman_attacks_mode(1, 0);
+                } else {
+                    p.man.air_client = Some(lead);
+                    p.man.target = target;
+                    p.man.set_task(TASK_ATTACK_AIR);
+                    p.man.push(crate::maneuver::ATTACK);
+                    p.man.set_maneuver(m);
+                }
             }
         }
     }
