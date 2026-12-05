@@ -100,12 +100,16 @@ impl LoveNet {
         let sig = |s: f32| 1.0 / ((-(s as f64)).exp() as f32 + 1.0);
         let mut h = [0f32; HIDDEN];
         for (j, hj) in h.iter_mut().enumerate() {
-            let s = (0..INPUTS).rev().fold(0.0f32, |a, i| a + x[i] * self.w1[i][j]);
+            let s = (0..INPUTS)
+                .rev()
+                .fold(0.0f32, |a, i| a + x[i] * self.w1[i][j]);
             *hj = sig(s + self.b1[j]);
         }
         let mut best = (0, f32::MIN);
         for k in 0..OUTPUTS {
-            let s = (0..HIDDEN).rev().fold(0.0f32, |a, j| a + h[j] * self.w2[j][k]);
+            let s = (0..HIDDEN)
+                .rev()
+                .fold(0.0f32, |a, j| a + h[j] * self.w2[j][k]);
             let o = sig(s + self.b2[k]);
             if k == 0 || o > best.1 {
                 best = (k, o);
@@ -196,18 +200,36 @@ pub fn decide(net: &LoveNet, s: &Situation, rng: &mut Rnd) -> (Vec<i32>, Cover) 
 
     // Where the target is (ahead, abeam, behind) and how it sees us.
     let x = s.bearing;
-    let behind = if x <= -1.0 { 1.0 } else if x < 0.0 { x * x } else { 0.0 };
+    let behind = if x <= -1.0 {
+        1.0
+    } else if x < 0.0 {
+        x * x
+    } else {
+        0.0
+    };
     let abeam = (1.0 - x.abs()).max(0.0);
     let ahead = x.clamp(0.0, 1.0);
     let u = -s.aspect;
-    let u_low = if u <= -1.0 { 1.0 } else if u < 0.0 { u * u } else { 0.0 };
+    let u_low = if u <= -1.0 {
+        1.0
+    } else if u < 0.0 {
+        u * u
+    } else {
+        0.0
+    };
     let u_mid = (1.0 - u.abs()).max(0.0);
     let u_high = u.clamp(0.0, 1.0);
     let a0 = behind.max(u_low);
     let a1 = abeam.sqrt().max(u_mid.sqrt());
     let a2 = (ahead * ahead).max(u_high * u_high);
     let t = (0.5 * a1 + a0 * 0.0 + a2 + 1.0e-5) / (a0 + a1 + a2 + 1.0e-5);
-    let t_low = if t <= 0.0 { 1.0 } else if t < 0.5 { 1.0 - 2.0 * t } else { 0.0 };
+    let t_low = if t <= 0.0 {
+        1.0
+    } else if t < 0.5 {
+        1.0 - 2.0 * t
+    } else {
+        0.0
+    };
     let t_mid = if t <= 0.0 || t >= 1.0 {
         0.0
     } else if t <= 0.5 {
@@ -215,14 +237,32 @@ pub fn decide(net: &LoveNet, s: &Situation, rng: &mut Rnd) -> (Vec<i32>, Cover) 
     } else {
         2.0 - 2.0 * t
     };
-    let t_high = if t <= 0.5 { 0.0 } else if t < 1.0 { 2.0 * t - 1.0 } else { 1.0 };
+    let t_high = if t <= 0.5 {
+        0.0
+    } else if t < 1.0 {
+        2.0 * t - 1.0
+    } else {
+        1.0
+    };
 
     // Energy height over the target's (m).
     let vt = s.target_speed * k_speed;
     let e = (s.alt - s.target_alt * k_alt) + (s.speed * s.speed / 19.62 - vt * vt / 19.62);
-    let e_low = if e <= -7500.0 { 1.0 } else if e < 0.0 { -e / 7500.0 } else { 0.0 };
+    let e_low = if e <= -7500.0 {
+        1.0
+    } else if e < 0.0 {
+        -e / 7500.0
+    } else {
+        0.0
+    };
     let e_mid = (1.0 - e.abs() / 5000.0).max(0.0);
-    let e_high = if e <= 0.0 { 0.0 } else if e < 7500.0 { e / 7500.0 } else { 1.0 };
+    let e_high = if e <= 0.0 {
+        0.0
+    } else if e < 7500.0 {
+        e / 7500.0
+    } else {
+        1.0
+    };
 
     let out = s.out_num.clamp(-8, 8);
     let inputs = [
@@ -255,11 +295,7 @@ pub fn decide(net: &LoveNet, s: &Situation, rng: &mut Rnd) -> (Vec<i32>, Cover) 
     match case {
         0 => {
             let below = s.target_alt * k_alt < s.alt;
-            if below
-                && s.out_num < 1
-                && draw(rng, 8) > 4
-                && s.sub_skill / s.planes.max(1) > 6
-            {
+            if below && s.out_num < 1 && draw(rng, 8) > 4 && s.sub_skill / s.planes.max(1) > 6 {
                 (vec![92], Cover::Line)
             } else {
                 (vec![27], Cover::Free)

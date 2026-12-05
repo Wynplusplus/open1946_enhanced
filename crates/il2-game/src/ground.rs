@@ -384,10 +384,16 @@ impl Ground {
             return None;
         }
         let deck = self.classes[u.class].deck.as_ref()?;
-        let f = if landing { deck.landing.or(deck.takeoff) } else { deck.takeoff.or(deck.landing) }?;
+        let f = if landing {
+            deck.landing.or(deck.takeoff)
+        } else {
+            deck.takeoff.or(deck.landing)
+        }?;
         let rot = DQuat::from_rotation_z(u.yaw);
         let at = u.pos + rot * f.w_axis.truncate().as_dvec3();
-        let x = (rot * f.x_axis.truncate().as_dvec3()).truncate().normalize_or(glam::DVec2::X);
+        let x = (rot * f.x_axis.truncate().as_dvec3())
+            .truncate()
+            .normalize_or(glam::DVec2::X);
         Some((at, x, u.vel))
     }
 
@@ -748,10 +754,15 @@ fn unit_class(
             .or_else(|| s.get("MeshSummer"))?
             .trim()
             .to_owned();
-        armoured = ["PanzerBodyBack", "PanzerBodyTop", "PanzerBodySide", "PanzerHeadTop"]
-            .iter()
-            .map(|k| num(s, k).unwrap_or(0.001))
-            .fold(f64::MAX, f64::min)
+        armoured = [
+            "PanzerBodyBack",
+            "PanzerBodyTop",
+            "PanzerBodySide",
+            "PanzerHeadTop",
+        ]
+        .iter()
+        .map(|k| num(s, k).unwrap_or(0.001))
+        .fold(f64::MAX, f64::min)
             > 0.015;
         (
             mesh,

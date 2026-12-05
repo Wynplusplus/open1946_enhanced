@@ -127,6 +127,26 @@ impl Target {
         out
     }
 
+    /// Whether the segment `a`→`b` (world) meets a collision hull (`detectCollisionLine`);
+    /// chunks without hulls do not block.
+    pub fn line_blocked(&self, a: DVec3, b: DVec3) -> bool {
+        let Some(hulls) = self.hulls.as_ref() else {
+            return false;
+        };
+        let (ab, bb) = (
+            self.inv.transform_point3(a).as_vec3(),
+            self.inv.transform_point3(b).as_vec3(),
+        );
+        self.chunks.iter().any(|(node, inv, _, _)| {
+            let (p, q) = (inv.transform_point3(ab), inv.transform_point3(bb));
+            hulls.get(*node).is_some_and(|hs| {
+                hs.iter().any(|h| {
+                    segment_box(p, q, h.lo, h.hi).is_some() && segment_hull(p, q, h).is_some()
+                })
+            })
+        })
+    }
+
     /// The first chunk the segment `a`→`b` (world) passes through: node and fraction along it.
     pub fn hit(&self, a: DVec3, b: DVec3) -> Option<(usize, f64)> {
         if self.hulls.is_some() {

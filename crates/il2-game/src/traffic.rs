@@ -66,6 +66,9 @@ pub struct AiPlane {
     cut_seen: [bool; 3],
     /// `PILOT_DEAD` (44): the stick where the dead pilot left it (elevator, aileron).
     dead_stick: Option<(f64, f64)>,
+    /// Enemies the gunners have picked up (`visCheckTurret`), and when they look again.
+    gun_seen: Vec<usize>,
+    gun_look: f64,
     /// The ground unit this pilot attacks (`target_ground`, a `ground.rs` id).
     ground_unit: Option<usize>,
     /// Smoke and fire of its damaged systems.
@@ -91,6 +94,13 @@ pub struct Traffic {
     love: Option<std::sync::Arc<crate::group_love::LoveNet>>,
     opened: std::collections::HashSet<String>,
     clouds: (i32, f64),
+    /// Local time at the start, date and latitude, and the light they give (`vis`), worked
+    /// out again every minute.
+    sky: (f64, (u32, u32, u32), f64),
+    light: crate::vis::Light,
+    light_t: f64,
+    /// What the player's aircraft shows: smoke or fire, fire or gunfire, gunfire.
+    pub player_look: (bool, bool, bool),
     /// Flights in a ground attack (`AirGroup` task `ATTACK_GROUND`) and how they find targets.
     gtarg: HashMap<String, GTarg>,
     /// Airfields holding their runway for an aircraft cleared to land (`landingRequest`,
@@ -208,6 +218,10 @@ impl Traffic {
             love: None,
             opened: Default::default(),
             clouds: (0, 1000.0),
+            sky: (12.0, (1943, 6, 15), 50.0),
+            light: crate::vis::Light::new(12.0, (1943, 6, 15), 50.0, 0, 1000.0),
+            light_t: 0.0,
+            player_look: (false, false, false),
             gtarg: HashMap::new(),
             landing_hold: HashMap::new(),
             takeoff_hold: HashMap::new(),
@@ -221,6 +235,9 @@ impl Traffic {
             .and_then(|d| crate::group_love::LoveNet::from_dll(&d))
             .map(std::sync::Arc::new);
         t.clouds = (m.cloud_type, m.cloud_height);
+        let (month, day) = m.date.unwrap_or((6, 15));
+        t.sky = (m.time_hours, (m.year.max(1900), month, day), 50.0);
+        t.light = crate::vis::Light::new(t.sky.0, t.sky.1, t.sky.2, m.cloud_type, m.cloud_height);
         let mut by_class: HashMap<String, usize> = HashMap::new();
         for wing in &m.wings {
             let is_player = m.player_wing.as_deref() == Some(&wing.name);
@@ -358,6 +375,8 @@ impl Traffic {
                     f4u: classes_db.lineage(&wing.class).iter().any(|c| c == "F4U"),
                     cut_seen: [false; 3],
                     dead_stick: None,
+                    gun_seen: Vec::new(),
+                    gun_look: 0.0,
                     trails: Default::default(),
                 });
                 let (fighter, stormovik, dive) = {
@@ -443,6 +462,10 @@ impl Traffic {
             love: None,
             opened: Default::default(),
             clouds: (0, 1000.0),
+            sky: (12.0, (1943, 6, 15), 50.0),
+            light: crate::vis::Light::new(12.0, (1943, 6, 15), 50.0, 0, 1000.0),
+            light_t: 0.0,
+            player_look: (false, false, false),
             gtarg: HashMap::new(),
             landing_hold: HashMap::new(),
             takeoff_hold: HashMap::new(),
@@ -473,12 +496,14 @@ impl Traffic {
                 bomber: false,
                 gunners: 0,
                 ground_unit: None,
-                    removed: false,
-                    parked_t: 0.0,
-                    alone: false,
-                    f4u: false,
+                removed: false,
+                parked_t: 0.0,
+                alone: false,
+                f4u: false,
                 cut_seen: [false; 3],
-                    dead_stick: None,
+                dead_stick: None,
+                gun_seen: Vec::new(),
+                gun_look: 0.0,
                 trails: Default::default(),
             }],
         })
@@ -562,7 +587,9 @@ impl Traffic {
         for (wing, st) in &self.gtarg {
             let mine = self.planes.iter().filter(|q| &q.wing == wing);
             let busy = mine.clone().any(|q| {
-                !q.sim.structure.destroyed && q.pilot.phase == Phase::Cruise && q.man.task != TASK_WAIT
+                !q.sim.structure.destroyed
+                    && q.pilot.phase == Phase::Cruise
+                    && q.man.task != TASK_WAIT
             });
             let passes = mine.clone().any(|q| q.man.gattack_counter >= 7);
             if !busy || passes || st.destroyed {
@@ -691,10 +718,95 @@ impl Traffic {
         }
     }
 
+    /// The map's latitude (`WORLDPOS DECLIN`), for the sun and moon.
+    pub fn set_latitude(&mut self, lat: f64) {
+        self.sky.2 = lat;
+        self.light_t = -1.0;
+    }
+
+    fn update_light(&mut self) {
+        if self.light_t >= 0.0 && self.clock - self.light_t < 60.0 {
+            return;
+        }
+        self.light_t = self.clock;
+        let hours = (self.sky.0 + self.clock / 3600.0).rem_euclid(24.0);
+        self.light =
+            crate::vis::Light::new(hours, self.sky.1, self.sky.2, self.clouds.0, self.clouds.1);
+    }
+
+    /// `checkIfOwnPlaneBlocksVisibility`: whether AI aircraft `n`'s own airframe hides `t`
+    /// from its pilot (and from each gunner not firing). `defense`: only the wingtips count
+    /// (`checkDefense`).
+    fn own_blocks(&mut self, n: usize, t: &crate::maneuver::Other, defense: bool) -> bool {
+        let p = &mut self.planes[n];
+        let c = &self.classes[p.class].assets;
+        let find = |name: &str| {
+            c.rig
+                .names
+                .iter()
+                .position(|s| s.eq_ignore_ascii_case(name))
+        };
+        let Some(head) = find("Head1_D0") else {
+            return false;
+        };
+        let skill = p.man.skill as f64;
+        let spread = if p.man.rnd.range(0.0, 1.0) < (skill + 2.0) / 10.0 {
+            0.1 + 0.05 * skill
+        } else {
+            0.0
+        };
+        let lean = p.man.rnd.range(-spread, spread);
+        let mut nodes = world::pose(c, &p.sim.ct);
+        p.airframe.apply(&mut nodes, &p.sim);
+        let me = crate::hitbox::Target::new(1 + n, p.sim.pos, p.sim.ori, &nodes, &c.boxes)
+            .with_hulls(&c.hulls);
+        let (pos, ori) = (p.sim.pos, p.sim.ori);
+        let eye =
+            |node: usize, off: DVec3| pos + ori * (nodes[node].w_axis.truncate().as_dvec3() + off);
+        let dist = (t.pos - pos).length();
+        let clear_from = |e: DVec3| {
+            let mut points = Vec::new();
+            if !defense {
+                points.push(t.pos);
+                if t.conspicuous && !t.bright {
+                    points.push(t.pos + t.ori * DVec3::new(-250.0, 0.0, 0.0));
+                }
+                if t.firing {
+                    points.push(t.pos + t.ori * DVec3::new(250.0, 0.0, 0.0));
+                }
+            }
+            if dist < 2000.0 || defense {
+                for y in [1.0, -1.0] {
+                    points.push(t.pos + t.ori * DVec3::new(0.0, y * t.half_span, 0.0));
+                }
+            }
+            points.iter().any(|&q| {
+                let start = e + (q - e).normalize_or_zero();
+                !me.line_blocked(start, q)
+            })
+        };
+        if clear_from(eye(head, DVec3::new(0.2, lean, 0.1))) {
+            return false;
+        }
+        // Gunners of turrets not firing.
+        let mut turrets: Vec<i32> = p
+            .guns
+            .iter()
+            .filter(|g| g.trigger >= 10 && !g.firing)
+            .map(|g| g.trigger - 10)
+            .collect();
+        turrets.sort();
+        turrets.dedup();
+        !turrets.iter().any(|&k| {
+            find(&format!("Turret{}B_D0", k + 1))
+                .is_some_and(|b| clear_from(eye(b, DVec3::new(0.3, 0.0, 0.2))))
+        })
+    }
+
     /// Group detection (`War.checkGroupsContact`, `VisCheck.checkGroup`): every 32 ticks each
     /// AI pilot looks at a random aircraft of each enemy flight within 20 km; a sighting is
     /// shared with friendly flights within 12 km. Flights beyond 20 km are forgotten.
-    fn detect(&mut self, others: &[crate::maneuver::Other]) {
+    fn detect(&mut self, others: &[crate::maneuver::Other], field: &HeightField) {
         use std::collections::HashSet;
         let lead_pos = |wing: &str| {
             others
@@ -709,6 +821,7 @@ impl Traffic {
             }
         }
         let mut seen: Vec<(String, String)> = Vec::new();
+        let mut candidates: Vec<(usize, crate::maneuver::Other, String)> = Vec::new();
         for (n, p) in self.planes.iter_mut().enumerate() {
             p.look += 1;
             if (p.look + n as u32) % 32 != 0 || p.sim.structure.destroyed {
@@ -727,9 +840,34 @@ impl Traffic {
                 }
                 let t = members[p.man.rnd.int(0, members.len() as i32 - 1) as usize];
                 let roll = p.man.rnd.range(0.0, 100.0);
-                if crate::maneuver::sees(p.sim.pos, p.sim.ori, p.man.sk.sight, t, roll) {
-                    seen.push((p.wing.clone(), w.to_owned()));
+                let m = p.man.get_maneuver();
+                let look = crate::vis::Look::group(m);
+                let seen_t = crate::vis::Seen {
+                    pos: t.pos,
+                    half_span: t.half_span,
+                    conspicuous: t.conspicuous,
+                    bright: t.bright,
+                };
+                if crate::vis::notices(
+                    p.sim.pos,
+                    p.sim.ori,
+                    m,
+                    p.man.sk.sight,
+                    look,
+                    &seen_t,
+                    roll,
+                    &self.light,
+                ) && !ray_hits(field, p.sim.pos, t.pos)
+                {
+                    candidates.push((n, (*t).clone(), w.to_owned()));
                 }
+            }
+        }
+        // The last test, the costliest: our own airframe in the way.
+        for (n, t, w) in candidates {
+            let b = self.own_blocks(n, &t, false);
+            if !b {
+                seen.push((self.planes[n].wing.clone(), w));
             }
         }
         for (mine, enemy) in seen {
@@ -861,7 +999,9 @@ impl Traffic {
                 danger: None,
                 danger_aggr: 0.0,
                 half_span: 5.5,
-                conspicuous: false,
+                conspicuous: self.player_look.0,
+                bright: self.player_look.1,
+                firing: self.player_look.2,
             });
         }
         for (n, p) in self.planes.iter().enumerate() {
@@ -890,12 +1030,17 @@ impl Traffic {
                 danger: p.man.danger,
                 danger_aggr: p.man.danger_aggressiveness,
                 half_span: p.sim.ac.wingspan * 0.5,
-                conspicuous: p.guns.iter().any(|g| g.firing)
-                    || p.sim.systems.tanks.iter().any(|&t| t > 4)
-                    || p.sim.systems.engines.iter().any(|&e| e > 3),
+                conspicuous: looks(
+                    &p.sim.systems,
+                    p.guns.iter().any(|g| g.firing && g.trigger < 2),
+                )
+                .0,
+                bright: looks(&p.sim.systems, p.guns.iter().any(|g| g.firing)).1,
+                firing: p.guns.iter().any(|g| g.firing && g.trigger < 2),
             });
         }
-        self.detect(&others);
+        self.update_light();
+        self.detect(&others, field);
         self.chain_leaders(&others);
         let mut messages: Vec<crate::maneuver::Message> = Vec::new();
         let time_ms = (self.clock * 1000.0) as u64;
@@ -974,7 +1119,11 @@ impl Traffic {
             }
             if p.pilot.phase == Phase::Parked {
                 p.parked_t += dt;
-                let wait = if p.pilot.landing_ship.is_some() { 25.0 } else { 12.0 };
+                let wait = if p.pilot.landing_ship.is_some() {
+                    25.0
+                } else {
+                    12.0
+                };
                 if p.parked_t > wait {
                     p.removed = true;
                     p.trails = Default::default();
@@ -1010,13 +1159,10 @@ impl Traffic {
             if !in_gattack {
                 p.ground_unit = None;
             }
-            let ground_target = p
-                .ground_unit
-                .and_then(|id| ships?.target(id))
-                .map(|mut t| {
-                    t.pos.z = t.pos.z.max(field.height_at(t.pos.x, t.pos.y));
-                    t
-                });
+            let ground_target = p.ground_unit.and_then(|id| ships?.target(id)).map(|mut t| {
+                t.pos.z = t.pos.z.max(field.height_at(t.pos.x, t.pos.y));
+                t
+            });
             let torpedo = p
                 .stores
                 .iter()
@@ -1121,7 +1267,8 @@ impl Traffic {
                     let m = p.man.get_maneuver();
                     let free = p.man.delegate()
                         || m == crate::maneuver::FOLLOW
-                        || (m == crate::maneuver::NONE && p.man.task != crate::maneuver::TASK_FLY_WAYPOINT)
+                        || (m == crate::maneuver::NONE
+                            && p.man.task != crate::maneuver::TASK_FLY_WAYPOINT)
                         || (m == 59 && p.man.task == crate::maneuver::TASK_WAIT);
                     if free {
                         let gone = p
@@ -1140,7 +1287,8 @@ impl Traffic {
                                 }
                             }
                             Some((id, gt)) => {
-                                let last = p.pilot.cur + 1 >= p.pilot.way.len() && gattack.is_some();
+                                let last =
+                                    p.pilot.cur + 1 >= p.pilot.way.len() && gattack.is_some();
                                 match ground_attack_kind(
                                     p,
                                     gt.ship,
@@ -1376,7 +1524,9 @@ impl Traffic {
             if std::mem::take(&mut p.pilot.feedback_due) && p.pilot.ct.gear <= 0.0 {
                 let pt = p.pilot.circuit[p.pilot.lcur].pos;
                 let key = airfield_key(&p.pilot);
-                let held = key.and_then(|k| self.landing_hold.get(&k)).is_some_and(|&h| h > 0.0);
+                let held = key
+                    .and_then(|k| self.landing_hold.get(&k))
+                    .is_some_and(|&h| h > 0.0);
                 let near = runway_users
                     .iter()
                     .filter(|u| u.0 != n && (u.1 - pt).length() < 800.0);
@@ -1386,7 +1536,11 @@ impl Traffic {
                     2
                 } else {
                     if let Some(k) = key {
-                        let hold = if p.pilot.straight_in { 0.0 } else { 2000.0 * il2_fm::sim::TICK };
+                        let hold = if p.pilot.straight_in {
+                            0.0
+                        } else {
+                            2000.0 * il2_fm::sim::TICK
+                        };
                         self.landing_hold.insert(k, hold);
                     }
                     0
@@ -1410,8 +1564,13 @@ impl Traffic {
                         d < 70.0 && d < mine
                     }
                 });
-                let key = p.pilot.to_line.map(|(o, _)| ((o.x / 100.0).round() as i64, (o.y / 100.0).round() as i64));
-                let held = key.and_then(|k| self.takeoff_hold.get(&k)).is_some_and(|&h| h > 0.0);
+                let key = p
+                    .pilot
+                    .to_line
+                    .map(|(o, _)| ((o.x / 100.0).round() as i64, (o.y / 100.0).round() as i64));
+                let held = key
+                    .and_then(|k| self.takeoff_hold.get(&k))
+                    .is_some_and(|&h| h > 0.0);
                 if !blocked && !held {
                     p.pilot.to_cleared = true;
                     if let Some(k) = key {
@@ -1463,9 +1622,38 @@ impl Traffic {
             }
             p.pilot.constrain(&mut p.sim, g);
             if alive {
+                // The gunners look about once a second (`visCheckTurret`): a new enemy within
+                // 6.8 km is picked up with a draw, one already held is kept while in view.
+                p.gun_look -= dt;
+                if p.gun_look <= 0.0 {
+                    p.gun_look += 1.0;
+                    let known = self.known.get(&p.wing);
+                    let skill = p.pilot.skill as f64;
+                    let mut keep = Vec::new();
+                    for o in others.iter().filter(|o| {
+                        o.id != 1 + n
+                            && o.ok
+                            && o.army != p.army
+                            && (o.pos - p.sim.pos).length_squared() < 6822.0 * 6822.0
+                    }) {
+                        let acquire = (!p.gun_seen.contains(&o.id))
+                            .then(|| (rng.uniform(), known.is_some_and(|k| k.contains(&o.wing))));
+                        if crate::vis::gunner_sees(
+                            &self.light,
+                            p.sim.pos,
+                            o.pos,
+                            o.bright,
+                            skill,
+                            acquire,
+                        ) {
+                            keep.push(o.id);
+                        }
+                    }
+                    p.gun_seen = keep;
+                }
                 let enemies: Vec<(DVec3, DVec3)> = contacts
                     .iter()
-                    .filter(|c| c.0 != 1 + n && c.3 != p.army)
+                    .filter(|c| c.0 != 1 + n && c.3 != p.army && p.gun_seen.contains(&c.0))
                     .map(|c| (c.1, c.2))
                     .collect();
                 let arcs = self.classes[p.class].assets.turret_arcs.as_deref();
@@ -1514,10 +1702,14 @@ impl Traffic {
                 }
             }
             p.airframe.update(&mut p.sim, field, dt);
-            if !std::env::var("IL2_TRACE_AI").is_ok_and(|n| n.split(',').any(|n| n == p.name || n == "*")) {
+            if !std::env::var("IL2_TRACE_AI")
+                .is_ok_and(|n| n.split(',').any(|n| n == p.name || n == "*"))
+            {
                 p.airframe.messages.clear();
             }
-            if std::env::var("IL2_TRACE_AI").is_ok_and(|n| n.split(',').any(|n| n == p.name || n == "*")) {
+            if std::env::var("IL2_TRACE_AI")
+                .is_ok_and(|n| n.split(',').any(|n| n == p.name || n == "*"))
+            {
                 p.trace_t += dt;
                 if p.trace_t >= 2.0 {
                     p.trace_t = 0.0;
@@ -1548,9 +1740,25 @@ impl Traffic {
                     from,
                     de,
                 } if target >= 1 => {
-                    if let Some(q) = self.planes.get_mut(target - 1) {
-                        q.man.inc_danger(a, dist, from, de);
+                    let k = target - 1;
+                    let Some(q) = self.planes.get(k) else {
+                        continue;
+                    };
+                    // `checkDefense`: a fighter coming at us unescorted out of the sun, or
+                    // hidden by our own airframe, goes unnoticed.
+                    let attacker = others.iter().find(|o| o.id == from && o.fighter).cloned();
+                    if let Some(att) = attacker.filter(|_| q.man.new_danger(a, dist, from, de)) {
+                        let escorted = self.planes.iter().any(|e| {
+                            e.wing == q.wing && !e.removed && e.man.air_client == Some(target)
+                        });
+                        if !escorted {
+                            let dir = (att.pos - q.sim.pos).normalize_or_zero();
+                            if self.light.glare(dir) || self.own_blocks(k, &att, true) {
+                                continue;
+                            }
+                        }
                     }
+                    self.planes[k].man.inc_danger(a, dist, from, de);
                 }
                 crate::maneuver::Message::ShotAt { target, from } if target >= 1 => {
                     let army_from = if from == 0 {
@@ -1828,7 +2036,13 @@ enum GroundOrder {
 
 /// The runtime's choice of ground attack by weapons and target (`AirGroup.setTaskAndManeuver`,
 /// task `ATTACK_GROUND`).
-fn ground_attack_kind(p: &AiPlane, ship: bool, armoured: bool, last: bool, agl: f64) -> GroundOrder {
+fn ground_attack_kind(
+    p: &AiPlane,
+    ship: bool,
+    armoured: bool,
+    last: bool,
+    agl: f64,
+) -> GroundOrder {
     // A ground attack on the last waypoint is a one-way trip.
     if last {
         return GroundOrder::Attack(46);
@@ -1838,7 +2052,9 @@ fn ground_attack_kind(p: &AiPlane, ship: bool, armoured: bool, last: bool, agl: 
     let rockets = stores().any(|s| s.trigger == 2);
     let cannon = guns().any(|g| g.spec.bullets.first().is_some_and(|b| b.mass > 0.05));
     // `getWeaponMass`: everything left aboard.
-    let mass: f64 = stores().map(|s| s.spec.mass * s.count.max(1) as f64).sum::<f64>()
+    let mass: f64 = stores()
+        .map(|s| s.spec.mass * s.count.max(1) as f64)
+        .sum::<f64>()
         + guns()
             .map(|g| g.spec.bullets.first().map_or(0.0, |b| b.mass) * g.ammo as f64)
             .sum::<f64>();
@@ -1856,7 +2072,11 @@ fn ground_attack_kind(p: &AiPlane, ship: bool, armoured: bool, last: bool, agl: 
     }
     if let Some(b) = stores().find(|s| s.trigger == 3) {
         return GroundOrder::Attack(if b.spec.torpedo.is_some() {
-            if ship { 51 } else { 43 }
+            if ship {
+                51
+            } else {
+                43
+            }
         } else if b.spec.mass < 10.0 {
             52
         } else if p.man.dive_bomber && agl > 1200.0 {
@@ -1866,7 +2086,11 @@ fn ground_attack_kind(p: &AiPlane, ship: bool, armoured: bool, last: bool, agl: 
         });
     }
     // The F4U with a heavy rocket on its first rail (Tiny Tim) flies its own attack.
-    if p.f4u && stores().find(|s| s.trigger == 2).is_some_and(|s| s.spec.mass > 100.0) {
+    if p.f4u
+        && stores()
+            .find(|s| s.trigger == 2)
+            .is_some_and(|s| s.spec.mass > 100.0)
+    {
         return GroundOrder::Attack(47);
     }
     if p.man.fighter || p.stormovik {
@@ -2022,12 +2246,15 @@ fn apply_cover(
                         .iter()
                         .filter(|o| o.ok && o.army != army)
                         .min_by(|a, b| {
-                            (a.pos - me).length_squared().total_cmp(&(b.pos - me).length_squared())
+                            (a.pos - me)
+                                .length_squared()
+                                .total_cmp(&(b.pos - me).length_squared())
                         })
                         .map(|o| o.id)
                 });
                 p.man.set_task(TASK_ATTACK_AIR);
-                p.man.set_maneuver(if cover == Cover::Line { 92 } else { 93 });
+                p.man
+                    .set_maneuver(if cover == Cover::Line { 92 } else { 93 });
             }
             Cover::Fluid(m) => {
                 if place % 2 != 0 {
@@ -2139,6 +2366,22 @@ fn set_as_danger(p: &mut AiPlane, from: usize, army: u8, fighter: bool) {
         m.set_maneuver(NONE);
         m.clear_stack();
     }
+}
+
+/// What an aircraft shows to the eye (`VisCheck`): (conspicuous, bright). Bright is fire on
+/// board or gunfire; conspicuous adds smoke, which OpenIL2 takes from a damaged engine.
+pub fn looks(s: &il2_fm::systems::Systems, firing: bool) -> (bool, bool) {
+    let bright = firing || s.tanks.iter().any(|&t| t > 4) || s.engines.iter().any(|&e| e > 3);
+    (bright || s.engines.iter().any(|&e| e > 0), bright)
+}
+
+/// `Landscape.rayHitHQ`: the ground between `a` and `b` (sampled every 100 m at most).
+fn ray_hits(field: &HeightField, a: DVec3, b: DVec3) -> bool {
+    let n = ((b - a).length() / 100.0).ceil().clamp(1.0, 200.0) as usize;
+    (1..n).any(|i| {
+        let p = a.lerp(b, i as f64 / n as f64);
+        p.z < field.height_at(p.x, p.y)
+    })
 }
 
 /// `Formation.gather`: plane `k`'s slot behind the aircraft ahead of it (back, right, down;
@@ -2364,10 +2607,18 @@ impl Traffic {
         let mut queues: HashMap<(i64, i64), (glam::DVec2, f64, Vec<(Option<usize>, f64)>)> =
             HashMap::new();
         for wing in &m.wings {
-            let Some(w0) = wing.waypoints.first().filter(|w| w.kind.starts_with("TAKEOFF")) else {
+            let Some(w0) = wing
+                .waypoints
+                .first()
+                .filter(|w| w.kind.starts_with("TAKEOFF"))
+            else {
                 continue;
             };
-            if w0.target.as_ref().is_some_and(|(t, _)| t.ends_with("_Chief")) {
+            if w0
+                .target
+                .as_ref()
+                .is_some_and(|(t, _)| t.ends_with("_Chief"))
+            {
                 continue;
             }
             let Some((x, y, heading)) = world::takeoff_spot(runways, w0.x, w0.y) else {
@@ -2379,7 +2630,10 @@ impl Traffic {
                 .or_insert_with(|| (glam::DVec2::new(x, y), heading, Vec::new()));
             let is_player = m.player_wing.as_deref() == Some(&wing.name);
             for i in 0..wing.planes as usize {
-                let k = self.planes.iter().position(|p| p.wing == wing.name && p.slot == i);
+                let k = self
+                    .planes
+                    .iter()
+                    .position(|p| p.wing == wing.name && p.slot == i);
                 let r = match k {
                     Some(k) => {
                         let ac = &self.planes[k].sim.ac;

@@ -12,12 +12,12 @@ mod effects;
 mod flak;
 mod forest;
 mod ground;
+mod group_love;
 mod gunners;
 mod hitbone;
 mod hitbox;
 mod hud;
 mod joystick;
-mod group_love;
 mod maneuver;
 mod menu;
 mod mission_objects;
@@ -32,6 +32,7 @@ mod smoke;
 mod track;
 mod traffic;
 mod view;
+mod vis;
 mod weapons;
 mod world;
 
@@ -1560,6 +1561,9 @@ impl Game {
                 g.step(field, TICK);
             }
             if let Some(t) = self.traffic.as_mut() {
+                let firing = self.combat.guns.iter().any(|g| g.firing && g.trigger < 2);
+                let (c, b) = traffic::looks(&self.sim.systems, firing);
+                t.player_look = (c, b, firing);
                 let pl = (
                     self.sim.pos,
                     self.sim.vel,
@@ -2709,7 +2713,7 @@ fn main() {
         t0.elapsed().as_secs_f64(),
         map_objects.skipped.len()
     );
-    let (env, time_of_day) = {
+    let (env, time_of_day, latitude) = {
         let ini = vfs
             .read(&args.map)
             .map(|d| il2_formats::SectFile::parse(&d))
@@ -2731,8 +2735,12 @@ fn main() {
         (
             sky::environment(hours, sky::day_of_year(month, day), lat),
             hours,
+            lat,
         )
     };
+    if let Some(t) = traffic.as_mut() {
+        t.set_latitude(latitude);
+    }
     let forest = forest::Forest::load(&vfs, &args.map, &terrain.types);
     let roads = roads::Roads::load(&vfs, &args.map, &terrain.types, terrain.water);
     // Guns of the chosen loadout and their tracers.
@@ -2769,7 +2777,10 @@ fn main() {
     let mut sim = match start {
         Start::Takeoff { x, y, heading } => {
             // In the takeoff queue with the AI (`AirportStatic.setTakeoff`).
-            let d = traffic.as_ref().and_then(|t| t.player_queue_shift).unwrap_or(0.0);
+            let d = traffic
+                .as_ref()
+                .and_then(|t| t.player_queue_shift)
+                .unwrap_or(0.0);
             let (x, y) = (x + d * heading.cos(), y + d * heading.sin());
             world::spawn_on_ground(assets.fm.clone(), &field, x, y, heading, h, pitch)
         }
@@ -3012,6 +3023,9 @@ fn main() {
                 g.step(&field, TICK);
             }
             if let Some(t) = traffic.as_mut() {
+                let firing = combat.guns.iter().any(|g| g.firing && g.trigger < 2);
+                let (c, b) = traffic::looks(&sim.systems, firing);
+                t.player_look = (c, b, firing);
                 let pl = (sim.pos, sim.vel, t.player_army, !sim.structure.destroyed);
                 t.step(
                     &field,
@@ -3627,7 +3641,10 @@ fn circuit_test(ac: il2_fm::Aircraft) -> String {
     let mut pilot = ai::AiPilot::new(Vec::new(), 0, 0, 2);
     let td = circuit[circuit.len() - 1].pos;
     pilot.circuit = circuit;
-    pilot.phase = ai::Phase::Landing { at: td, heading: 0.0 };
+    pilot.phase = ai::Phase::Landing {
+        at: td,
+        heading: 0.0,
+    };
     let (mut t, mut first, mut was_ground, mut max_vz, mut last_pt) = (0.0, None, false, 0.0f64, 0);
     while t < 600.0 && pilot.phase != ai::Phase::Parked && !sim.structure.destroyed {
         let inputs = pilot.update(&sim, 0.0, &flat, TICK);
@@ -3654,7 +3671,9 @@ fn circuit_test(ac: il2_fm::Aircraft) -> String {
             );
         }
         last_pt = pilot.lcur;
-        if std::env::var_os("IL2_TRACE_CIRCUIT").is_some() && ((t / TICK).round() as usize).is_multiple_of(33) {
+        if std::env::var_os("IL2_TRACE_CIRCUIT").is_some()
+            && ((t / TICK).round() as usize).is_multiple_of(33)
+        {
             eprintln!(
                 "    t={t:5.1} pt {} pos {:.0} {:.0} {:.0} v {:.0} vz {:+.1} pitch {:+.1} bank {:+.0} ct a{:+.2} e{:+.2} thr {:.2} rail {}",
                 pilot.lcur, sim.pos.x, sim.pos.y, sim.pos.z, sim.vel.length() * 3.6, sim.vel.z,

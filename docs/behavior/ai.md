@@ -266,6 +266,15 @@ OpenIL2's gunner (own design): each step every turret gun picks the nearest enem
 `target + relative velocity × time of flight`, raised by the drop. The gun fires at its own rate
 with a gaussian scatter of 2/1.4/1/0.7°. The player's aircraft has AI gunners of veteran skill.
 
+An AI aircraft's gunners only take on enemies they have picked up (`visCheckTurret` without
+clouds, "Seeing" below). About once a second they look at each enemy within 6822 m:
+- one not yet held is picked up if it is not in the sun and lies within the light's range. At
+  night that test is a draw `U(0, 1)·range > d`, with the range halved for an enemy the flight
+  has not seen yet, and the skill adds 150 m a step.
+- One already held is kept while it stays within that range.
+
+The player's own gunners do not have this check yet.
+
 ## Ground attack
 OpenIL2's own level-bombing pilot, until the runtime's `GATTACK` maneuvers (dive bombing,
 strafing, rockets, torpedoes) are ported. At a `GATTACK` waypoint the target is the mission
@@ -371,18 +380,92 @@ takes its answer as false (so gunners decide).
 
 Flights whose leaders are within 20 km may notice each other. Every 32 ticks each pilot looks
 at a random member of each enemy flight it hasn't seen (`commonCheck`):
-- apparent size `a = atan(halfspan/d)/halfspan`; nothing below 1.5·10⁻⁴;
-- `k = min((4000·a)⁵, 50)`, ×10 when the target smokes, burns or fires;
-- by where it is: steeply below 0.1; ahead (body x > 0.9) 3 against the sky, else 1.2; sides
-  (x > −0.5) 1.3 or 0.5; behind 0.2 or 0.05. "Against the sky" means the direction's z is at
-  least `−1.296·10⁻⁵·height`. A turret watching that way multiplies the factor.
-- It is seen when `U(0, 100) ≤ sight·0.3·f + (sight + 1)/2·f·k`.
+- Apparent size: `a = atan(halfspan/d)/halfspan`. Nothing smaller than 1.5·10⁻⁴ is seen.
+- `k = min((4000·a)⁵ · light(target height), 50)` (light below). `k` is ×10 when the target
+  smokes, burns, shows lights or fires.
+- The factor `f` depends on where the target is, and "against the sky" (the direction's z is at
+  least `−1.296·10⁻⁵·height`) gives the higher value:
+
+  | Where | `f` | Look factor `m` |
+  |---|---|---|
+  | Steeply below (direction z < −0.9) | 0.1 | down |
+  | Ahead (body x > 0.9) | 3 against the sky, else 1.2 | front |
+  | Sides (body x > −0.5) | 1.3 or 0.5 | left or right |
+  | Behind | 0.2 or 0.05 | rear |
+
+- The look factors `m` are 1 each. Fishtailing (88/89) makes rear 2. Looking down (90/91)
+  takes the directions in the world frame and makes down 3.
+- Gunners watching a side raise its factor by 0.2 each, up to 2 (`obsDir`). OpenIL2 has no
+  `obsDir` data, so it leaves them at 1.
+- It is noticed when `U(0, 100) ≤ m·(sight·0.3·f + (sight + 1)/2·f·k)`.
+- Then the line must pass these tests (`visCheck`):
+  - it is clear of the ground;
+  - it is not within 5.7° of the sun (`|dir·toSun| > 0.995` while the sun is up);
+  - the target is within the light's range (below);
+  - the own airframe doesn't hide it (below).
 
 A sighting is shared with friendly flights within 12 km, and flights beyond 20 km are dropped.
-OpenIL2 does not yet model the sun's light, clouds or the own aircraft blocking the view.
 Fighters attack the nearest aircraft of a flight they know (in the runtime `AirGroup` picks
 target groups and assigns targets per aircraft; that part is still to port).
 
+**Light** (`Sun`). Each source's log brightness `zLight(z)`, for its direction's height `z`:
+- above −0.104: `12.9364 − 1.43485/(z + 0.22759545)`;
+- down to −0.31: the polynomial `0.4315 + z(−132.66 + z(−1830.9 + z(−6972.2 − 8738.5z)))`;
+- below that: none.
+
+The moon's value is lowered by 12.83, and by `0.01/m + 5.225 − 5.235m`, where
+`m = 1 − 2|phase − ½|` (phase 0 is new, ½ is full).
+
+The total `L = ln(e^sun + e^moon + 0.001076)` maps to a light level
+`clamp((L or L/6 if negative)·0.11 + 0.211, 0, 1)`. Clouds of type 3–6 dim the light below
+their layer by 4.8, 8, 12.8 or 16 before that mapping. The layer runs from base +200…+1000,
++200…+1600, +100…+1900 or +0…+1200 m. The light rises linearly through the layer to the full
+value above it.
+- The runtime works out the dimming for the *camera's* height. Above the layer there is none
+  at all. OpenIL2 always dims, as for a camera under the clouds.
+- The sun's position is OpenIL2's own (`sky.rs`), the one drawn.
+- The moon runs the sun's daily path `phase` of a day behind. Its phase comes from the mean
+  synodic month, from the new moon of 2000-01-06 18:14.
+- The main light's direction `toLight` is the sun's and moon's directions weighted by their
+  brightness. It is held at least 0.05 up (`z`).
+
+**Range** (`checkAmbientPos`): `light(target height)`, +0.05 when the target is against the
+sky.
+- By day it is multiplied by 0.7 × 14000 m (offline `DotRange`). So full daylight reaches
+  about 10 km, and heavy overcast under the clouds about 1.2 km.
+- At night it is ×2500 m. A target with lights, fire, gunfire or a burning engine is seen from
+  6000 m.
+- At night, a target within 15° of the line through the moon or `toLight` (either way along
+  it) is a silhouette, seen from 7000 m.
+- At night 150 m are added (per skill step for gunners).
+
+**Own airframe** (`checkIfOwnPlaneBlocksVisibility`). The eye sits at the `Head1_D0` chunk, plus
+(0.2, ±lean, 0.1) m in body axes.
+- The lean is `U(−s, s)`, where `s = 0.1 + 0.05·skill`, with chance `(skill + 2)/10` (else 0).
+- From 1 m out along each sight line to the end point, the line must miss the aircraft's
+  collision hulls; chunks without hulls don't block.
+- The end points tried are:
+  - the target;
+  - 250 m behind it when it smokes;
+  - 250 m ahead of it when it fires its guns;
+  - within 2 km, its wingtips.
+
+  One clear line is enough.
+- If all are blocked, each AI gunner not firing tries the same from its `Turret{n}B_D0` chunk,
+  +(0.3, 0, 0.2) m.
+- `getEyeLevelCorrection` (0 for most types) is taken as 0.
+
+**Out of the sun** (`checkDefense`): when a fighter's attack would make it a pilot's new danger,
+it may go unnoticed. That happens when no flight-mate covers the pilot (`airClient`) and the
+attacker is either:
+- within 5.7° of the sun, or
+- hidden by the own airframe at both wingtips (from the pilot and every idle gunner).
+
+The pilot's danger level is then left unchanged.
+
+**Clouds.** The runtime's cloud test (`EffClouds.getVisibility`) projects the point with the
+render camera and looks it up in a 32×24 screen grid filled by the cloud renderer. It belongs
+to the renderer, and OpenIL2 draws no clouds yet, so sight is not blocked by clouds.
 
 ### Damage: home, or down (`Pilot.setPriorities`, `EMERGENCY_LANDING`)
 

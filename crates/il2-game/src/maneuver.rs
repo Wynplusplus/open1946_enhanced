@@ -160,51 +160,11 @@ pub struct Other {
     pub danger_aggr: f64,
     pub aoa: f64,
     pub half_span: f64,
-    /// Smoking, burning or firing: easier to see.
+    /// Smoking, burning or firing: easier to see; burning or firing (seen at night); firing
+    /// its guns.
     pub conspicuous: bool,
-}
-
-/// `VisCheck.commonCheck` for group detection: whether `me` (sight sub-skill `sight`, nose
-/// along `fwd`) notices `t` this look. `p_rand` is a uniform 0..100 draw.
-pub fn sees(me_pos: DVec3, me_ori: DQuat, sight: i32, t: &Other, p_rand: f64) -> bool {
-    let rel = t.pos - me_pos;
-    let dist = rel.length();
-    let half = t.half_span.max(0.5);
-    let ang = half.atan2(dist) / half;
-    if ang < 1.5e-4 {
-        return false;
-    }
-    let mut k = (ang * 4000.0).powi(5).min(50.0);
-    if t.conspicuous {
-        k *= 10.0;
-    }
-    let dir = rel.normalize_or_zero();
-    let body = me_ori.inverse() * rel;
-    let bodyn = body.normalize_or_zero();
-    let horizon = me_pos.z * -1.296e-5;
-    let sky = dir.z >= horizon;
-    let f = if dir.z < -0.9 {
-        0.1
-    } else if bodyn.x > 0.9 {
-        if sky {
-            3.0
-        } else {
-            1.2
-        }
-    } else if bodyn.x > -0.5 {
-        if sky {
-            1.3
-        } else {
-            0.5
-        }
-    } else if sky {
-        0.2
-    } else {
-        0.05
-    };
-    let s = sight as f64;
-    let p = s * 0.3 * f + (s + 1.0) * 0.5 * f * k;
-    p_rand <= p
+    pub bright: bool,
+    pub firing: bool,
 }
 
 /// What the world offers a pilot this tick.
@@ -713,6 +673,13 @@ impl Maneuver {
     fn dec_danger(&mut self) {
         self.danger_aggressiveness = (self.danger_aggressiveness - 0.01).max(0.0);
         self.old_dan_coeff = (self.old_dan_coeff - 0.005).max(0.0);
+    }
+
+    /// Whether `incDangerAggressiveness` would take `from` as a new danger (the case where the
+    /// runtime first asks `checkDefense`).
+    pub fn new_danger(&self, a: f64, d: f64, from: usize, de: f64) -> bool {
+        (self.danger.is_none() || danger_coeff(de, a, d) > self.old_dan_coeff)
+            && self.danger != Some(from)
     }
 
     /// `incDangerAggressiveness(1, a, d, from)`: `de` is the attacker's energy lead (kgm/kg).
@@ -1441,7 +1408,11 @@ impl Maneuver {
             fm.ct.aileron = -0.04 * kren;
             fm.ct.rudder = 0.0;
             let gp = fm.s.ac.gear_pitch;
-            let att = if gp < 10.0 { tang + 3.0 } else { tang - gp + 10.0 };
+            let att = if gp < 10.0 {
+                tang + 3.0
+            } else {
+                tang - gp + 10.0
+            };
             let flare = (40.0 * (v - vminf * 1.15)
                 - 60.0 * att
                 - 240.0 * (fm.s.vel.z + 1.0)
@@ -2133,7 +2104,9 @@ impl Maneuver {
                     self.sub_man_count = 0;
                 }
                 if self.sub_man_count == 0 {
-                    let side = 6000.0 - self.rnd.int(0, 1) as f64 * 12000.0 - self.rnd.int(-2000, 2000) as f64;
+                    let side = 6000.0
+                        - self.rnd.int(0, 1) as f64 * 12000.0
+                        - self.rnd.int(-2000, 2000) as f64;
                     let mut v = fm.to_body(DVec3::new(self.rnd.int(8500, 10500) as f64, side, 0.0));
                     v.z = 0.0;
                     self.scaled_approach = v + fm.s.pos;
@@ -2205,7 +2178,8 @@ impl Maneuver {
                         0 => {
                             fm.ct.aileron = -0.04 * kren;
                             fm.ct.rudder = -0.1 * fm.aos();
-                            fm.ct.elevator = (fm.speed() * 3.6 - 180.0 - tang * 10.0 - fm.s.vel.z * 5.0) * 0.004;
+                            fm.ct.elevator =
+                                (fm.speed() * 3.6 - 180.0 - tang * 10.0 - fm.s.vel.z * 5.0) * 0.004;
                             self.sub_man_count += 1;
                             if self.sub_man_count > self.index * self.rnd.int(40, 75) {
                                 self.submaneuver += 1;
@@ -2214,7 +2188,8 @@ impl Maneuver {
                         1 => {
                             let v = DVec3::new(
                                 self.rnd.range(50.0, 250.0),
-                                10.0 - self.bracket_side as f64 * 20.0 + self.rnd.range(-50.0, 50.0),
+                                10.0 - self.bracket_side as f64 * 20.0
+                                    + self.rnd.range(-50.0, 50.0),
                                 self.rnd.range(50.0, 120.0),
                             );
                             self.scaled_approach = t.ori.inverse() * v;
@@ -2227,11 +2202,31 @@ impl Maneuver {
                     // Box: from above, each from its own side by place.
                     let r = &mut self.rnd;
                     let v = match self.index {
-                        0 => DVec3::new(r.range(800.0, 1200.0), r.range(-200.0, 200.0), r.range(800.0, 1200.0)),
-                        1 => DVec3::new(r.range(-100.0, 100.0), r.range(-800.0, -1200.0), r.range(800.0, 1200.0)),
-                        2 => DVec3::new(r.range(-100.0, 100.0), r.range(800.0, 1200.0), r.range(800.0, 1200.0)),
-                        3 => DVec3::new(r.range(-800.0, -1200.0), r.range(-200.0, 200.0), r.range(800.0, 1200.0)),
-                        _ => DVec3::new(r.range(-800.0, -1200.0), r.range(-100.0, 100.0), r.range(900.0, 1100.0)),
+                        0 => DVec3::new(
+                            r.range(800.0, 1200.0),
+                            r.range(-200.0, 200.0),
+                            r.range(800.0, 1200.0),
+                        ),
+                        1 => DVec3::new(
+                            r.range(-100.0, 100.0),
+                            r.range(-800.0, -1200.0),
+                            r.range(800.0, 1200.0),
+                        ),
+                        2 => DVec3::new(
+                            r.range(-100.0, 100.0),
+                            r.range(800.0, 1200.0),
+                            r.range(800.0, 1200.0),
+                        ),
+                        3 => DVec3::new(
+                            r.range(-800.0, -1200.0),
+                            r.range(-200.0, 200.0),
+                            r.range(800.0, 1200.0),
+                        ),
+                        _ => DVec3::new(
+                            r.range(-800.0, -1200.0),
+                            r.range(-100.0, 100.0),
+                            r.range(900.0, 1100.0),
+                        ),
                     };
                     self.scaled_approach = t.ori.inverse() * v;
                     self.tmp_loc = t.pos + self.scaled_approach;
@@ -2544,7 +2539,10 @@ impl Maneuver {
                 if self.submaneuver <= 4 {
                     self.max_aoa = 10.0 + 2.0 * self.skill as f64;
                     let g1 = 1.0 / kren.to_radians().cos().abs();
-                    if !(fm.overload() > g1) && !(fm.aoa() > self.max_aoa) && !(fm.ct.elevator > 1.0) {
+                    if !(fm.overload() > g1)
+                        && !(fm.aoa() > self.max_aoa)
+                        && !(fm.ct.elevator > 1.0)
+                    {
                         fm.ct.elevator += 0.4 * dt;
                     } else {
                         fm.ct.elevator -= 0.2 * dt;
@@ -3959,26 +3957,110 @@ impl Maneuver {
         let v = DVec3::new;
         match self.skill {
             0 => match (mode, f) {
-                (0 | 1 | 3 | 4, 0) => out = (65, v(r.range(150.0, 200.0), side(r, 100.0, 200.0) + r.range(-50.0, 50.0), r.range(-10.0, 50.0))),
-                (0 | 1 | 3 | 4, 1) => out = (65, v(r.range(100.0, 150.0), side(r, 200.0, 400.0) + r.range(-50.0, 50.0), r.range(-10.0, 20.0))),
-                (0 | 1 | 3 | 4, 2) => out = (65, v(r.range(50.0, 100.0), side(r, 300.0, 600.0) + r.range(-50.0, 50.0), r.range(-20.0, 10.0))),
-                (2, 0) => out = (65, v(r.range(100.0, 200.0), side(r, 100.0, 300.0) + r.range(-50.0, 50.0), r.range(-100.0, 150.0))),
-                (2, 1) => out = (65, v(r.range(100.0, 250.0), side(r, 200.0, 500.0) + r.range(-50.0, 50.0), r.range(-100.0, 120.0))),
-                (2, 2) => out = (65, v(r.range(50.0, 200.0), side(r, 300.0, 600.0) + r.range(-50.0, 50.0), r.range(-200.0, 100.0))),
+                (0 | 1 | 3 | 4, 0) => {
+                    out = (
+                        65,
+                        v(
+                            r.range(150.0, 200.0),
+                            side(r, 100.0, 200.0) + r.range(-50.0, 50.0),
+                            r.range(-10.0, 50.0),
+                        ),
+                    )
+                }
+                (0 | 1 | 3 | 4, 1) => {
+                    out = (
+                        65,
+                        v(
+                            r.range(100.0, 150.0),
+                            side(r, 200.0, 400.0) + r.range(-50.0, 50.0),
+                            r.range(-10.0, 20.0),
+                        ),
+                    )
+                }
+                (0 | 1 | 3 | 4, 2) => {
+                    out = (
+                        65,
+                        v(
+                            r.range(50.0, 100.0),
+                            side(r, 300.0, 600.0) + r.range(-50.0, 50.0),
+                            r.range(-20.0, 10.0),
+                        ),
+                    )
+                }
+                (2, 0) => {
+                    out = (
+                        65,
+                        v(
+                            r.range(100.0, 200.0),
+                            side(r, 100.0, 300.0) + r.range(-50.0, 50.0),
+                            r.range(-100.0, 150.0),
+                        ),
+                    )
+                }
+                (2, 1) => {
+                    out = (
+                        65,
+                        v(
+                            r.range(100.0, 250.0),
+                            side(r, 200.0, 500.0) + r.range(-50.0, 50.0),
+                            r.range(-100.0, 120.0),
+                        ),
+                    )
+                }
+                (2, 2) => {
+                    out = (
+                        65,
+                        v(
+                            r.range(50.0, 200.0),
+                            side(r, 300.0, 600.0) + r.range(-50.0, 50.0),
+                            r.range(-200.0, 100.0),
+                        ),
+                    )
+                }
                 _ => {}
             },
             1 => {
                 let close = |r: &mut Rnd, f: i32| match f {
-                    1 => Some((76, v(r.range(50.0, 100.0), side(r, 300.0, 600.0) + r.range(-50.0, 50.0), r.range(-20.0, 10.0)))),
-                    2 => Some((76, v(r.range(-50.0, 50.0), side(r, 300.0, 600.0) + r.range(-50.0, 50.0), r.range(-10.0, 10.0)))),
-                    3 => Some((76, v(r.range(-20.0, 20.0), side(r, 350.0, 700.0) + r.range(-50.0, 50.0), r.range(-10.0, 10.0)))),
+                    1 => Some((
+                        76,
+                        v(
+                            r.range(50.0, 100.0),
+                            side(r, 300.0, 600.0) + r.range(-50.0, 50.0),
+                            r.range(-20.0, 10.0),
+                        ),
+                    )),
+                    2 => Some((
+                        76,
+                        v(
+                            r.range(-50.0, 50.0),
+                            side(r, 300.0, 600.0) + r.range(-50.0, 50.0),
+                            r.range(-10.0, 10.0),
+                        ),
+                    )),
+                    3 => Some((
+                        76,
+                        v(
+                            r.range(-20.0, 20.0),
+                            side(r, 350.0, 700.0) + r.range(-50.0, 50.0),
+                            r.range(-10.0, 10.0),
+                        ),
+                    )),
                     _ => None,
                 };
                 match mode {
                     0 if self.sk.courage == 3 => match r.int(0, 2) {
                         0 => out = (ATTACK, DVec3::ZERO),
                         1 => out = (81, DVec3::ZERO),
-                        _ => out = (74, v(r.range(-20.0, 20.0), side(r, 350.0, 700.0) + r.range(-50.0, 100.0), 0.0)),
+                        _ => {
+                            out = (
+                                74,
+                                v(
+                                    r.range(-20.0, 20.0),
+                                    side(r, 350.0, 700.0) + r.range(-50.0, 100.0),
+                                    0.0,
+                                ),
+                            )
+                        }
                     },
                     0 | 1 => {
                         if let Some(o) = close(r, f) {
@@ -3986,12 +4068,48 @@ impl Maneuver {
                         }
                     }
                     2 => match f {
-                        1 => out = (65, v(r.range(100.0, 200.0), side(r, 100.0, 300.0) + r.range(-50.0, 50.0), r.range(-100.0, 150.0))),
-                        2 => out = (65, v(r.range(100.0, 250.0), side(r, 200.0, 500.0) + r.range(-50.0, 50.0), r.range(-100.0, 120.0))),
-                        3 => out = (65, v(r.range(50.0, 200.0), side(r, 300.0, 600.0) + r.range(-50.0, 50.0), r.range(-200.0, 100.0))),
+                        1 => {
+                            out = (
+                                65,
+                                v(
+                                    r.range(100.0, 200.0),
+                                    side(r, 100.0, 300.0) + r.range(-50.0, 50.0),
+                                    r.range(-100.0, 150.0),
+                                ),
+                            )
+                        }
+                        2 => {
+                            out = (
+                                65,
+                                v(
+                                    r.range(100.0, 250.0),
+                                    side(r, 200.0, 500.0) + r.range(-50.0, 50.0),
+                                    r.range(-100.0, 120.0),
+                                ),
+                            )
+                        }
+                        3 => {
+                            out = (
+                                65,
+                                v(
+                                    r.range(50.0, 200.0),
+                                    side(r, 300.0, 600.0) + r.range(-50.0, 50.0),
+                                    r.range(-200.0, 100.0),
+                                ),
+                            )
+                        }
                         _ => {}
                     },
-                    3 => out = (74, v(r.range(-10.0, 50.0), bracket + r.range(-200.0, 200.0), r.range(0.0, 250.0))),
+                    3 => {
+                        out = (
+                            74,
+                            v(
+                                r.range(-10.0, 50.0),
+                                bracket + r.range(-200.0, 200.0),
+                                r.range(0.0, 250.0),
+                            ),
+                        )
+                    }
                     4 => out = (-65, DVec3::ZERO),
                     _ => {}
                 }
@@ -4006,16 +4124,68 @@ impl Maneuver {
                         }
                     }
                     1 => match k {
-                        0 => out = (74, v(r.range(-20.0, 20.0), side(r, 350.0, 700.0) + r.range(-50.0, 100.0), 0.0)),
-                        1 => out = (74, v(r.range(-300.0, -100.0), side(r, 350.0, 700.0) + r.range(-50.0, 100.0), 0.0)),
-                        2 => out = (74, v(r.range(-100.0, -10.0), side(r, 350.0, 700.0) + r.range(-50.0, 100.0), -20.0)),
+                        0 => {
+                            out = (
+                                74,
+                                v(
+                                    r.range(-20.0, 20.0),
+                                    side(r, 350.0, 700.0) + r.range(-50.0, 100.0),
+                                    0.0,
+                                ),
+                            )
+                        }
+                        1 => {
+                            out = (
+                                74,
+                                v(
+                                    r.range(-300.0, -100.0),
+                                    side(r, 350.0, 700.0) + r.range(-50.0, 100.0),
+                                    0.0,
+                                ),
+                            )
+                        }
+                        2 => {
+                            out = (
+                                74,
+                                v(
+                                    r.range(-100.0, -10.0),
+                                    side(r, 350.0, 700.0) + r.range(-50.0, 100.0),
+                                    -20.0,
+                                ),
+                            )
+                        }
                         _ => {}
                     },
-                    2 | 4 if hi => out = (65, v(r.range(-10.0, 20.0), side(r, 100.0, 200.0) + r.range(-50.0, 50.0), 0.0)),
-                    2 => out = (65, v(r.range(-10.0, 50.0), side(r, 100.0, 250.0) + r.range(-50.0, 50.0), 0.0)),
+                    2 | 4 if hi => {
+                        out = (
+                            65,
+                            v(
+                                r.range(-10.0, 20.0),
+                                side(r, 100.0, 200.0) + r.range(-50.0, 50.0),
+                                0.0,
+                            ),
+                        )
+                    }
+                    2 => {
+                        out = (
+                            65,
+                            v(
+                                r.range(-10.0, 50.0),
+                                side(r, 100.0, 250.0) + r.range(-50.0, 50.0),
+                                0.0,
+                            ),
+                        )
+                    }
                     3 => {
                         let w = if hi { 200.0 } else { 150.0 };
-                        out = (74, v(r.range(-10.0, 50.0), bracket + r.range(-w, w), r.range(0.0, 550.0)));
+                        out = (
+                            74,
+                            v(
+                                r.range(-10.0, 50.0),
+                                bracket + r.range(-w, w),
+                                r.range(0.0, 550.0),
+                            ),
+                        );
                     }
                     4 => out = (-65, DVec3::ZERO),
                     _ => {}
