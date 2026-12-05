@@ -2513,7 +2513,8 @@ fn main() {
         print!("{}", ai_landing_test(&assets));
         print!("{}", ai_takeoff_test(&assets));
         print!("{}", ai_test(assets.fm.clone()));
-        println!("{}", land_test(assets.fm));
+        println!("{}", land_test(assets.fm.clone()));
+        println!("{}", circuit_test(assets.fm));
         return;
     }
     let mut start = Start::Default;
@@ -3563,6 +3564,75 @@ fn ai_test(ac: il2_fm::Aircraft) -> String {
         }
     }
     out
+}
+
+/// The runtime's landing circuit on flat ground: the runway end at the origin facing west, so
+/// the aircraft lands east; it starts on the downwind leg at the circuit's first point.
+fn circuit_test(ac: il2_fm::Aircraft) -> String {
+    let flat = |_: f64, _: f64| 0.0;
+    let circuit = ai::land_way((0.0, 0.0, std::f64::consts::PI), "LANDING", &ac, &flat);
+    let p0 = circuit[1].pos;
+    let dir = (circuit[2].pos - p0).normalize();
+    let mut sim = Sim::new(
+        ac,
+        p0,
+        glam::DQuat::from_rotation_z(dir.y.atan2(dir.x)),
+        circuit[1].speed,
+    );
+    sim.ai = true;
+    sim.ct.gear = 0.0;
+    let mut pilot = ai::AiPilot::new(Vec::new(), 0, 0, 2);
+    let td = circuit[circuit.len() - 1].pos;
+    pilot.circuit = circuit;
+    pilot.phase = ai::Phase::Landing { at: td, heading: 0.0 };
+    let (mut t, mut first, mut was_ground, mut max_vz, mut last_pt) = (0.0, None, false, 0.0f64, 0);
+    while t < 600.0 && pilot.phase != ai::Phase::Parked && !sim.structure.destroyed {
+        let inputs = pilot.update(&sim, 0.0, &flat, TICK);
+        if std::mem::take(&mut pilot.feedback_due) {
+            pilot.ct.gear = 1.0;
+        }
+        let vz = sim.vel.z;
+        if pilot.rail {
+            sim.ct = inputs;
+            pilot.rail_step(&mut sim, 0.0, TICK);
+        } else {
+            sim.tick(&inputs, &flat);
+        }
+        pilot.constrain(&mut sim, 0.0);
+        t += TICK;
+        if pilot.lcur != last_pt && std::env::var_os("IL2_TRACE").is_some() {
+            eprintln!(
+                "  circuit t={t:5.1} point {} at {:.0} {:.0} {:.0}, v {:.0} km/h",
+                pilot.lcur,
+                sim.pos.x,
+                sim.pos.y,
+                sim.pos.z,
+                sim.vel.length() * 3.6
+            );
+        }
+        last_pt = pilot.lcur;
+        if std::env::var_os("IL2_TRACE_CIRCUIT").is_some() && ((t / TICK).round() as usize).is_multiple_of(33) {
+            eprintln!(
+                "    t={t:5.1} pt {} pos {:.0} {:.0} {:.0} v {:.0} vz {:+.1} pitch {:+.1} bank {:+.0} ct a{:+.2} e{:+.2} thr {:.2} rail {}",
+                pilot.lcur, sim.pos.x, sim.pos.y, sim.pos.z, sim.vel.length() * 3.6, sim.vel.z,
+                (sim.ori * DVec3::X).z.asin().to_degrees(), sim.bank_deg(),
+                inputs.aileron, inputs.elevator, inputs.throttle, pilot.rail
+            );
+        }
+        if sim.on_ground && !was_ground {
+            max_vz = max_vz.max(-vz);
+            first.get_or_insert((t, sim.pos.x, sim.pos.y, sim.vel.length() * 3.6));
+        }
+        was_ground = sim.on_ground;
+    }
+    let (t0, x0, y0, v0) = first.unwrap_or((f64::NAN, f64::NAN, f64::NAN, f64::NAN));
+    format!(
+        "circuit: touchdown at {x0:.0},{y0:.0} m ({v0:.0} km/h, {t0:.0} s, sink {max_vz:.1} m/s), {} at {:.0},{:.0} m{}",
+        if pilot.phase == ai::Phase::Parked { "stopped" } else { "still moving" },
+        sim.pos.x,
+        sim.pos.y,
+        if sim.structure.destroyed { ", DESTROYED" } else { "" }
+    )
 }
 
 /// AI landing on flat ground: from the gate 5 km before the touchdown point at the origin

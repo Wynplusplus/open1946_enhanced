@@ -54,6 +54,10 @@ pub struct AiPlane {
     gunners: usize,
     /// The ground target this pilot attacks (`target_ground`), by object name: it stays
     /// after the flight's waypoint moves on.
+    /// Taken off the map: a landed aircraft whose engines stopped (`MsgDestroy` after 12 s).
+    pub removed: bool,
+    /// Seconds since it came to a stop after landing.
+    parked_t: f64,
     /// The ground unit this pilot attacks (`target_ground`, a `ground.rs` id).
     ground_unit: Option<usize>,
     /// Smoke and fire of its damaged systems.
@@ -81,6 +85,16 @@ pub struct Traffic {
     clouds: (i32, f64),
     /// Flights in a ground attack (`AirGroup` task `ATTACK_GROUND`) and how they find targets.
     gtarg: HashMap<String, GTarg>,
+    /// Airfields holding their runway for an aircraft cleared to land (`landingRequest`,
+    /// seconds left), keyed by the touchdown point.
+    landing_hold: HashMap<(i64, i64), f64>,
+}
+
+/// The airfield a landing pilot uses (`landingRequest` is per airport; OpenIL2 keys it by the
+/// touchdown point).
+fn airfield_key(p: &crate::ai::AiPilot) -> Option<(i64, i64)> {
+    let t = p.circuit.last()?.pos;
+    Some(((t.x / 100.0).round() as i64, (t.y / 100.0).round() as i64))
 }
 
 /// `AirGroup.gTargMode`: a column or ship (each pilot takes a random live unit of it) or a
@@ -178,6 +192,7 @@ impl Traffic {
             opened: Default::default(),
             clouds: (0, 1000.0),
             gtarg: HashMap::new(),
+            landing_hold: HashMap::new(),
         };
         t.love = vfs
             .read("DT.dll")
@@ -241,7 +256,18 @@ impl Traffic {
                         .clone()
                         .filter(|(t, _)| t.ends_with("_Chief"))
                         .map(|(t, u)| (t, u as usize));
-                    if let Some((x, y, heading)) = world::takeoff_spot(runways, l.x, l.y) {
+                    if pilot.landing_ship.is_none() {
+                        // `Airport.makeLandWay`: the circuit of the runway end nearest the
+                        // waypoint, touching down into the runway.
+                        if let Some(end) = world::nearest_runway_end(runways, l.x, l.y) {
+                            let ground = |x: f64, y: f64| field.height_at(x, y);
+                            pilot.circuit = crate::ai::land_way(end, &l.kind, &sim.ac, &ground);
+                            pilot.straight_in = l.kind.ends_with("_104");
+                            let td = pilot.circuit[pilot.circuit.len() - 1].pos;
+                            let td = DVec3::new(td.x, td.y, field.height_at(td.x, td.y));
+                            pilot.landing_runway = Some((td, end.2 + std::f64::consts::PI));
+                        }
+                    } else if let Some((x, y, heading)) = world::takeoff_spot(runways, l.x, l.y) {
                         let (fx, fy) = (heading.cos(), heading.sin());
                         let (tx, ty) = (x + fx * 300.0, y + fy * 300.0);
                         pilot.landing_runway =
@@ -296,6 +322,8 @@ impl Traffic {
                     bomber: a.bomber,
                     gunners: a.turret_arcs.as_ref().map_or(0, |t| t.len()),
                     ground_unit: None,
+                    removed: false,
+                    parked_t: 0.0,
                     trails: Default::default(),
                 });
                 let (fighter, stormovik, dive) = {
@@ -377,6 +405,7 @@ impl Traffic {
             opened: Default::default(),
             clouds: (0, 1000.0),
             gtarg: HashMap::new(),
+            landing_hold: HashMap::new(),
             planes: vec![AiPlane {
                 name: "target".into(),
                 army: 1,
@@ -401,6 +430,8 @@ impl Traffic {
                 bomber: false,
                 gunners: 0,
                 ground_unit: None,
+                    removed: false,
+                    parked_t: 0.0,
                 trails: Default::default(),
             }],
         })
@@ -518,14 +549,14 @@ impl Traffic {
     pub fn contacts(&self) -> Vec<(DVec3, DVec3, u8)> {
         self.planes
             .iter()
-            .filter(|p| !p.sim.structure.destroyed)
+            .filter(|p| !p.sim.structure.destroyed && !p.removed)
             .map(|p| (p.sim.pos, p.sim.vel, p.army))
             .collect()
     }
 
     /// Hit targets for the AI aircraft (ids 1 + index).
     pub fn targets(&self, out: &mut Vec<crate::hitbox::Target>) {
-        for (n, p) in self.planes.iter().enumerate() {
+        for (n, p) in self.planes.iter().enumerate().filter(|(_, p)| !p.removed) {
             let c = &self.classes[p.class].assets;
             let mut nodes = world::pose(c, &p.sim.ct);
             p.airframe.apply(&mut nodes, &p.sim);
@@ -586,7 +617,13 @@ impl Traffic {
                     .iter()
                     .position(|q| q.wing == wing && q.slot == s)
                 {
-                    if others.iter().any(|o| o.id == 1 + j && o.ok) {
+                    // `FOLLOW` lets go of a leader on its way down (`isLanding`): the wingman
+                    // flies its own route to its own landing.
+                    let landing = matches!(
+                        self.planes[j].pilot.phase,
+                        Phase::Landing { .. } | Phase::Parked
+                    );
+                    if !landing && others.iter().any(|o| o.id == 1 + j && o.ok) {
                         leader = Some((1 + j, s));
                         break;
                     }
@@ -722,7 +759,7 @@ impl Traffic {
             contacts.push((0, player.0, player.1, player.2));
         }
         for (n, p) in self.planes.iter().enumerate() {
-            if !p.sim.structure.destroyed && !matches!(p.pilot.phase, Phase::Lineup(_)) {
+            if !p.sim.structure.destroyed && !p.removed && !matches!(p.pilot.phase, Phase::Lineup(_)) {
                 contacts.push((1 + n, p.sim.pos, p.sim.vel, p.army));
             }
         }
@@ -788,7 +825,7 @@ impl Traffic {
                 ori: p.sim.ori,
                 w: p.sim.w + p.sim.wtrue,
                 army: p.army,
-                ok: !p.sim.structure.destroyed && flown && !p.sim.systems.mortal,
+                ok: !p.sim.structure.destroyed && !p.removed && flown && !p.sim.systems.mortal,
                 fighter: self.classes[p.class].assets.fighter,
                 energy: 9.81 * p.sim.pos.z + 0.5 * p.sim.vel.length_squared(),
                 t_turn: p.sim.ac.t_turn,
@@ -834,7 +871,39 @@ impl Traffic {
             ));
         }
         let mut group_end: Vec<String> = Vec::new();
+        // Who is landing (past point 5) or taking off, for `landingFeedback`.
+        let runway_users: Vec<(usize, DVec3, bool, bool)> = self
+            .planes
+            .iter()
+            .enumerate()
+            .filter(|(_, q)| !q.sim.structure.destroyed)
+            .map(|(k, q)| {
+                (
+                    k,
+                    q.sim.pos,
+                    matches!(q.pilot.phase, Phase::Landing { .. }) && q.pilot.lcur > 5,
+                    matches!(q.pilot.phase, Phase::Lineup(_) | Phase::Takeoff { .. }),
+                )
+            })
+            .collect();
+        for h in self.landing_hold.values_mut() {
+            *h -= dt;
+        }
         for (n, p) in self.planes.iter_mut().enumerate() {
+            if p.removed {
+                continue;
+            }
+            // `LANDING`: stopped with the engines off, an AI aircraft is taken away after 12 s
+            // (25 s on a carrier).
+            if p.pilot.phase == Phase::Parked {
+                p.parked_t += dt;
+                let wait = if p.pilot.landing_ship.is_some() { 25.0 } else { 12.0 };
+                if p.parked_t > wait {
+                    p.removed = true;
+                    p.trails = Default::default();
+                    continue;
+                }
+            }
             let g = field.height_at(p.sim.pos.x, p.sim.pos.y);
             let fighter = self.classes[p.class].assets.fighter;
             let mut fire = false;
@@ -1159,7 +1228,42 @@ impl Traffic {
                     }
                 }
             }
-            p.sim.tick(&inputs, &crate::ground::Surface(field, ships));
+            // `Airport.landingFeedback` at points 6 and 7: cleared, the gear goes down; another
+            // aircraft on final (or a held runway) or taking off within 800 m: go around.
+            if std::mem::take(&mut p.pilot.feedback_due) && p.pilot.ct.gear <= 0.0 {
+                let pt = p.pilot.circuit[p.pilot.lcur].pos;
+                let key = airfield_key(&p.pilot);
+                let held = key.and_then(|k| self.landing_hold.get(&k)).is_some_and(|&h| h > 0.0);
+                let near = runway_users
+                    .iter()
+                    .filter(|u| u.0 != n && (u.1 - pt).length() < 800.0);
+                let code = if held || near.clone().any(|u| u.2) {
+                    1
+                } else if near.clone().any(|u| u.3) {
+                    2
+                } else {
+                    if let Some(k) = key {
+                        let hold = if p.pilot.straight_in { 0.0 } else { 2000.0 * il2_fm::sim::TICK };
+                        self.landing_hold.insert(k, hold);
+                    }
+                    0
+                };
+                if code == 0 {
+                    p.pilot.ct.gear = 1.0;
+                } else {
+                    p.pilot.lcur = 0;
+                    p.pilot.ct.flaps = 0.4;
+                    p.pilot.ct.gear = 0.0;
+                }
+            }
+            if p.pilot.rail && alive {
+                // The runtime's final on rails: the flight model is skipped.
+                let g = field.height_at(p.sim.pos.x, p.sim.pos.y);
+                p.sim.ct = inputs;
+                p.pilot.rail_step(&mut p.sim, g, dt);
+            } else {
+                p.sim.tick(&inputs, &crate::ground::Surface(field, ships));
+            }
             // A kamikaze explodes with its load on the ship it reaches, or where it strikes
             // within 40 m of its target.
             if alive && p.man.kamikaze {
@@ -1185,6 +1289,12 @@ impl Traffic {
                 crate::system_event(&mut p.airframe, &mut p.sim, a, &ev);
             }
             let g = field.height_at(p.sim.pos.x, p.sim.pos.y);
+            // A wreck stops at the ground (one without its wings has no contact points left).
+            if p.sim.structure.destroyed && p.sim.pos.z < g {
+                p.sim.pos.z = g;
+                p.sim.vel = DVec3::ZERO;
+                p.sim.w = DVec3::ZERO;
+            }
             p.pilot.constrain(&mut p.sim, g);
             if alive {
                 let enemies: Vec<(DVec3, DVec3)> = contacts
@@ -1302,6 +1412,10 @@ impl Traffic {
             }
         }
         for p in &mut self.planes {
+            if p.removed {
+                p.gpu = None;
+                continue;
+            }
             let c = &self.classes[p.class];
             let Some(base) = &c.gpu else { continue };
             let g = p.gpu.get_or_insert_with(|| r.instance_of(base));

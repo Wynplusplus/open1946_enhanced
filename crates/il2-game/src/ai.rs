@@ -73,6 +73,79 @@ pub struct AiPilot {
     /// The touchdown point at the last step and its velocity (a moving deck).
     prev_at: Option<DVec3>,
     at_vel: DVec3,
+    /// The landing circuit on a land runway (`Airport.landWay`) and the point flown to.
+    pub circuit: Vec<CircuitPoint>,
+    pub lcur: usize,
+    lprev: f64,
+    near_t: f64,
+    /// Straight-in landing (`LANDING_104`): no hold on the airfield after us.
+    pub straight_in: bool,
+    /// The final is flown kinematically this step (`rail_step` instead of the flight model).
+    pub rail: bool,
+    /// Asking the airfield to land (points 6 and 7, `landingFeedback`).
+    pub feedback_due: bool,
+}
+
+/// A point of the landing circuit: position and speed (m/s).
+#[derive(Clone, Copy, Debug)]
+pub struct CircuitPoint {
+    pub pos: DVec3,
+    pub speed: f64,
+}
+
+/// `AirportStatic.landWay`: the nine circuit points in the frame of the runway end nearest the
+/// `LANDING` waypoint (`end` = position and outward heading, radians; x out of the runway, y
+/// to the left), by the waypoint's kind (`docs/behavior/ai.md`, "Landing").
+pub fn land_way(
+    end: (f64, f64, f64),
+    kind: &str,
+    ac: &il2_fm::Aircraft,
+    terrain: &dyn Fn(f64, f64) -> f64,
+) -> Vec<CircuitPoint> {
+    // From the last point (the roll-out) back to the first.
+    const X: [f64; 9] = [-500.0, 0.0, 220.0, 2000.0, 4000.0, 5000.0, 4000.0, 0.0, 0.0];
+    const Y: [f64; 9] = [0.0, 0.0, 0.0, 0.0, -500.0, -2000.0, -4000.0, -4000.0, -4000.0];
+    const Y_SHORT: [f64; 9] = [0.0, 0.0, 0.0, 0.0, -250.0, -1000.0, -2000.0, -2000.0, -2000.0];
+    const X_STRAIGHT: [f64; 9] = [-500.0, 0.0, 220.0, 2000.0, 3000.0, 4000.0, 5000.0, 5500.0, 6000.0];
+    const Z: [f64; 9] = [0.0, 6.0, 20.0, 160.0, 500.0, 600.0, 700.0, 700.0, 700.0];
+    const V_KMH: [f64; 9] = [0.0, 180.0, 220.0, 240.0, 270.0, 280.0, 300.0, 300.0, 300.0];
+    let variant = kind
+        .rsplit('_')
+        .next()
+        .and_then(|t| t.parse::<i32>().ok())
+        .map_or(0, |t| (t - 100).max(0));
+    // Light aircraft fly a smaller circuit; jets the full one, rockets a larger one.
+    let mut k = (ac.mass_empty / 3000.0).min(1.0);
+    match ac.engines.first().map(|e| e.kind) {
+        Some(il2_fm::engine::EngineKind::Rocket) => k = 1.5,
+        Some(il2_fm::engine::EngineKind::Jet) => k = 1.0,
+        _ => {}
+    }
+    let kz = k.min(1.0);
+    let (x0, y0, h) = end;
+    let f = glam::DVec2::new(h.cos(), h.sin());
+    let l = f.perp();
+    let rwy = terrain(x0, y0);
+    (0..9)
+        .rev()
+        .map(|i| {
+            let (x, y) = match variant {
+                1 => (X[i], -Y[i]),
+                2 => (X[i], Y_SHORT[i]),
+                3 => (X[i], -Y_SHORT[i]),
+                4 => (X_STRAIGHT[i], 0.0),
+                _ => (X[i], Y[i]),
+            };
+            let p = glam::DVec2::new(x0, y0) + f * (x * k) + l * (y * k);
+            // As the runtime has it: the height above the runway, less the rise of the ground
+            // under the point over the runway.
+            let z = rwy + Z[i] * kz - (terrain(p.x, p.y) - rwy);
+            CircuitPoint {
+                pos: DVec3::new(p.x, p.y, z),
+                speed: (V_KMH[i] / 3.6).min(ac.vmax * 0.7),
+            }
+        })
+        .collect()
 }
 
 impl AiPilot {
@@ -105,6 +178,13 @@ impl AiPilot {
             landing_ship: None,
             prev_at: None,
             at_vel: DVec3::ZERO,
+            circuit: Vec::new(),
+            lcur: 0,
+            lprev: 1e8,
+            near_t: 0.0,
+            straight_in: false,
+            rail: false,
+            feedback_due: false,
         }
     }
 
@@ -203,7 +283,10 @@ impl AiPilot {
             }
             Phase::Takeoff { heading } => return self.takeoff(s, ground, heading),
             Phase::Landing { at, heading } => {
-                return self.land(s, ground, terrain, at, heading, dt)
+                if !self.circuit.is_empty() {
+                    return self.land_circuit(s, ground, terrain, at, heading, dt);
+                }
+                return self.land(s, ground, terrain, at, heading, dt);
             }
             Phase::Parked => {
                 self.ct = Inputs {
@@ -467,6 +550,150 @@ impl AiPilot {
         ct
     }
 
+    /// The runtime's landing on a land runway: the circuit flown by the autopilot (points 0–5,
+    /// `AutopilotAI`), then `LANDING` (25) from point 6: the final on rails above 4.5 m over the
+    /// wheels (`rail_step`), the touchdown below.
+    fn land_circuit(
+        &mut self,
+        s: &Sim,
+        ground: f64,
+        terrain: &dyn Fn(f64, f64) -> f64,
+        at: DVec3,
+        heading: f64,
+        dt: f64,
+    ) -> Inputs {
+        self.rail = false;
+        let last = self.circuit.len() - 1;
+        // `Way.auto`: the first point is passed at once.
+        if self.lcur == 0 {
+            self.lcur = 1;
+            self.lprev = 1e8;
+        }
+        let pt = self.circuit[self.lcur];
+        let d2 = (s.pos - pt.pos).truncate().length_squared();
+        // OpenIL2: 40 s within 2 km of a point counts as passing it (an autopilot turning wider
+        // than 1 km would circle it for ever).
+        if d2 < 4e6 {
+            self.near_t += dt;
+        } else {
+            self.near_t = 0.0;
+        }
+        if self.lcur < last && ((d2 < 1e6 && d2 > self.lprev) || self.near_t > 40.0) {
+            self.lcur += 1;
+            self.lprev = 1e8;
+            self.near_t = 0.0;
+            if self.lcur == 6 || self.lcur == 7 {
+                self.feedback_due = true;
+            }
+        } else {
+            self.lprev = d2;
+        }
+        let pt = self.circuit[self.lcur];
+        // Far above a later point: round again.
+        if self.lcur > 3 && s.pos.z > pt.pos.z + 500.0 {
+            self.lcur = 1;
+            self.lprev = 1e8;
+        }
+        let wheels = -s
+            .ac
+            .gear
+            .iter()
+            .filter(|g| g.kind != il2_fm::ContactKind::Body)
+            .map(|g| g.pos.z)
+            .fold(0.0f64, f64::min);
+        let alt = (s.pos.z - ground).min(s.pos.z - self.circuit[last].pos.z);
+        if self.lcur <= 5 && !s.on_ground && !self.rollout {
+            // The circuit on the autopilot, gear up.
+            self.on_final = false;
+            self.stab_speed = pt.speed.max(1.2 * s.ac.vmin_flaps);
+            // OpenIL2: the height slopes along each leg from the last point's to the next's (the
+            // runtime's autopilot eases its climb and sink, at most 10 m/s, `landUpdate`).
+            let prev = self.circuit[self.lcur - 1].pos;
+            let leg = (pt.pos - prev).truncate().length().max(1.0);
+            let togo = (pt.pos - s.pos).truncate().length();
+            let t = (1.0 - togo / leg).clamp(0.0, 1.0);
+            self.stab_alt = prev.z + (pt.pos.z - prev.z) * t;
+            self.ct.gear = 0.0;
+            self.ct.flaps = 0.0;
+            return self.steer(s, pt.pos, ground, terrain, dt);
+        }
+        if self.lcur < last && alt > 4.5 + wheels && !s.on_ground && !self.rollout {
+            // `LANDING` above the touchdown zone: on rails.
+            self.rail = true;
+            self.on_final = true;
+            let mut ct = self.ct;
+            let var = (0.7 * (20.0 - alt)).max(0.0);
+            ct.elevator = 0.05 + 0.3 * var;
+            ct.flaps = if alt > 60.0 {
+                if alt < 160.0 { 0.32 } else { 0.0 }
+            } else {
+                1.0
+            };
+            ct.throttle = 0.2;
+            self.ct = ct;
+            return ct;
+        }
+        // The touchdown zone and roll-out (the runtime's rules, as for any landing).
+        self.on_final = true;
+        self.ct.gear = 1.0;
+        self.land(s, ground, terrain, at, heading, dt)
+    }
+
+    /// `LANDING` (25) on rails (the runtime skips the flight model): the velocity turns towards
+    /// the circuit line through the current point, at most 2 m/s² faster or slower towards
+    /// 2 × VminFLAPS before point 6 and 1.2 × VminFLAPS (at least 14 m/s) after, and the
+    /// attitude eases towards the flight path, nose 4° up plus 0.7° per m under 20 m, banked
+    /// towards the line.
+    pub fn rail_step(&mut self, s: &mut Sim, ground: f64, dt: f64) {
+        let last = self.circuit.len() - 1;
+        let po = self.circuit[self.lcur].pos - DVec3::new(0.0, 0.0, 3.0);
+        let pc = self.circuit[self.lcur.saturating_sub(1)].pos;
+        let ve = po - s.pos;
+        let dist = ve.length();
+        let d = (po - pc).normalize_or_zero();
+        // Past the point and far from it: start the circuit again.
+        if d.dot(ve) < 0.0 && dist > 1000.0 {
+            self.lcur = 0;
+            self.ct.gear = 0.0;
+            self.rail = false;
+            return;
+        }
+        let along = d.dot(ve);
+        let mut side = po - d * along - s.pos;
+        let k = (5e-4 * (3000.0 - dist)).clamp(0.1, 1.0);
+        let mut off = side.length();
+        if off > 40.0 * k {
+            off = 40.0 * k;
+            side = side.normalize_or_zero() * off;
+        }
+        let vmin = s.ac.vmin_flaps;
+        let want = if self.lcur < 6 { 2.0 * vmin } else { (1.2 * vmin).max(14.0) };
+        let speed = s.vel.length();
+        let dv = (want - speed).clamp(-2.0 * dt, 2.0 * dt);
+        let mut turn = ve.normalize_or_zero() * speed + side - s.vel;
+        let lim = (50.0 * k - off) * dt;
+        if turn.length() > lim {
+            turn = turn.normalize_or_zero() * lim;
+        }
+        let v = (s.vel + turn).normalize_or_zero() * (speed + dv);
+        s.vel = v;
+        s.pos += v * dt;
+        // Attitude: along the path, pitched up and banked towards the line, eased in at half
+        // the step's time.
+        let alt = (s.pos.z - ground).min(s.pos.z - self.circuit[last].pos.z);
+        let up = (0.7 * (20.0 - alt)).max(0.0);
+        let side_body = (s.ori.inverse() * side).y;
+        let yaw = v.y.atan2(v.x);
+        let pitch = v.z.atan2(v.truncate().length()) + (4.0 + up).to_radians();
+        let roll = -(side_body * 0.5).to_radians();
+        let want_ori = DQuat::from_rotation_z(yaw)
+            * DQuat::from_rotation_y(-pitch)
+            * DQuat::from_rotation_x(roll);
+        s.ori = s.ori.slerp(want_ori, (0.5 * dt).min(1.0)).normalize();
+        s.w = DVec3::ZERO;
+        self.ct.rudder = (-side_body * 0.02).clamp(-1.0, 1.0);
+    }
+
     /// The runtime's hand on a landing aircraft below 60 m (`docs/behavior/ai.md`, "Landing"):
     /// the attitude is kept between −5° and the gear pitch + 10°, and below 10 m, while faster than
     /// 0.6·VminFLAPS, sinking is damped (×0.94 per tick beyond 0.6 m/s, at most 2.5 m/s) and
@@ -475,6 +702,20 @@ impl AiPilot {
         let Phase::Landing { at, heading } = self.phase else {
             return;
         };
+        // `AutopilotAI.landUpdate` on the circuit: the climb or sink eased by 1 m/s² towards
+        // the point's height, looking 5 s ahead (at most 10 m/s).
+        if !self.circuit.is_empty() && !self.rail && !s.on_ground && self.lcur <= 5 {
+            // OpenIL2: towards the leg's sloping height (the runtime: the point's).
+            let sa = self.stab_alt;
+            let dt = il2_fm::sim::TICK;
+            if s.pos.z - 10.0 + s.vel.z * 5.0 - sa > 0.0 {
+                if s.vel.z > -10.0 {
+                    s.vel.z -= dt;
+                }
+            } else if s.vel.z < 10.0 {
+                s.vel.z += dt;
+            }
+        }
         if !self.on_final {
             return;
         }

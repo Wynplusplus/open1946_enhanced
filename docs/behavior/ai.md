@@ -63,13 +63,63 @@ after the takeoff ones. Flights starting in the air begin at their first waypoin
 (40 m back, 30 m to the side per aircraft).
 
 ## Landing
-OpenIL2's own landing pilot, until the runway logic of the runtime's `LANDING` maneuver and
-`Airport.makeLandWay` is ported. At the `LANDING` waypoint the pilot uses the takeoff spot of the
-nearest runway, touching down 300 m beyond it in the takeoff direction.
+**Land runways** (the runtime's `Airport.makeLandWay`, `AirportStatic.landWay`, `AutopilotAI`
+and the `LANDING` maneuver, 25). At the `LANDING` waypoint the pilot takes the runway end
+nearest the waypoint (within 15 km; a runway end marker points out of the runway) and flies a
+circuit of nine points given in that end's frame (x out of the runway, y to the left), from the
+last point back to the first:
 
-- **Gate**: he flies to a point 5 km before touchdown, 400 m above it, at 1.6 `v_ref`. He takes
-  the final within 1.5 km of the gate, or when 2–6 km out, within a quarter of the distance of the
-  centre line and heading within 60° of the runway.
+| point | x (m) | y (m) | height (m) | speed (km/h) |
+|---|---|---|---|---|
+| 8 | −500 | 0 | 0 | 0 |
+| 7 | 0 | 0 | 6 | 180 |
+| 6 | 220 | 0 | 20 | 220 |
+| 5 | 2000 | 0 | 160 | 240 |
+| 4 | 4000 | −500 | 500 | 270 |
+| 3 | 5000 | −2000 | 600 | 280 |
+| 2 | 4000 | −4000 | 700 | 300 |
+| 1, 0 | 0 | −4000 | 700 | 300 |
+
+- The waypoint's kind picks the shape: `LANDING` as above; `_101` with y mirrored; `_102` with
+  y halved (−250, −1000, −2000); `_103` halved and mirrored; `_104` straight in (x 3000, 4000,
+  5000, 5500, 6000 for points 4–0, y 0), which also does not hold the airfield (below).
+- x and y scale with `min(empty mass/3000 kg, 1)`; jets use 1, rocket aircraft 1.5; heights
+  scale with the same factor capped at 1. Speeds are capped at 0.7·Vmax.
+- Heights are over the runway, less the rise of the ground under the point above the runway
+  (the runtime subtracts the difference once more).
+- Point 0 counts as passed at once; a point counts as reached within 1 km once the distance
+  grows again. Above a later point (past 3) by more than 500 m, the pilot goes back to point 1.
+- Points 1–5 are flown by the autopilot, gear up, the vertical speed eased by 1 m/s² towards
+  reaching the height in 5 s (at most 10 m/s; `landUpdate`).
+  **OpenIL2**: the wanted height slopes along each leg from the last point's to the next's
+  (the runtime aims at the point's height), and 40 s within 2 km of a point counts as passing
+  it (an autopilot turning wider than 1 km would circle it for ever).
+- At points 6 and 7 the pilot asks the airfield (`landingFeedback`): with gear already down,
+  cleared. Held (another aircraft was cleared within the last 2000 ticks, 60 s), or another
+  aircraft on final (past point 5) within 800 m of the point: go around (back to point 0,
+  flaps 0.4, gear up). An aircraft taking off within 800 m: go around too. Cleared: the gear
+  goes down and the airfield is held (not for `_104`). OpenIL2 keys the hold by touchdown
+  point (the runtime: by airport).
+- **On rails** from point 6 while more than 4.5 m over the wheels: the runtime moves the
+  aircraft itself, the flight model skipped. The point aimed at is 3 m below the waypoint.
+  The velocity turns towards the line through the last and current points (the cross offset
+  limited to `40·k` m, `k = 5·10⁻⁴·(3000 − distance)` in 0.1…1), by at most `(50·k − offset)`
+  m/s per second, and changes speed by at most 2 m/s² towards 1.2·VminFLAPS (at least 14 m/s;
+  2·VminFLAPS before point 6). The attitude eases at half the step's time towards the flight
+  path, the nose `4° + 0.7°·(20 − height)` up (height under 20 m) and banked towards the line
+  by 0.5° per m. Flaps: none above 160 m, 0.32 to 60 m, full below. Passing a point that lies
+  more than 1 km behind restarts the circuit with the gear up.
+- Wingmen leave formation when their leader starts its landing and fly their own route to
+  their own circuit (`FOLLOW`).
+- Stopped with the engines off, the aircraft is taken away after 12 s (25 s on a carrier).
+- `openil2 --aircraft CLASS --ai-test` ends with a circuit landing on flat ground ("circuit:").
+
+**Carriers**: OpenIL2's own approach until `AirportCarrier.landWay` is ported. The pilot
+flies to a gate 5 km before the touchdown point, 400 m above it, at 1.6 `v_ref`, and down a 4°
+glide path:
+
+- **Gate**: he takes the final within 1.5 km of the gate, or when 2–6 km out, within a quarter
+  of the distance of the centre line and heading within 60° of the runway.
 - **Final** (OpenIL2): gear and flaps down. `v_ref` is the faster of 1.25·VminFLAPS and the speed
   for a lift coefficient of 1.1 at sea level. The localizer intercept heading is
   `runway − 0.004·offset` (at most 30°), bank `−2·heading error` (at most 20°). The glide path is
@@ -82,6 +132,8 @@ nearest runway, touching down 300 m beyond it in the takeoff direction.
 - **Flare** (OpenIL2) from 12 m wheel height: the wanted sink is `0.3 + 0.3·(wheel height − 0.5)`
   m/s, `p_i` learns at 1.5 °/s per m/s, the attitude is capped at the touchdown attitude (the
   three-point angle between main and tail wheels for tail-draggers, 6° for nose-wheel types).
+
+**Both**:
 - **Touchdown zone** (**Verified**, the runtime's `LANDING` maneuver below 60 m): the attitude is kept
   between −5° and `[Gear] Pitch` + 10°. Below 10 m, while faster than 0.6·VminFLAPS, the runtime acts
   on the velocity itself each 0.03 s tick: a sink beyond 0.6 m/s is multiplied by 0.94 and limited to
@@ -93,9 +145,6 @@ nearest runway, touching down 300 m beyond it in the takeoff direction.
   full below 0.75 `v_ref`), rudder on the runway heading; stopped is the end of the flight. After a
   touchdown a bounce does not restart the approach; a float beyond 1.2 km past the touchdown point
   does.
-- The runtime flies the final itself above 4.5 m + gear height: it moves the aircraft along the
-  landing path kinematically (position, velocity and attitude set directly, the flight model
-  skipped) at 1.2·VminFLAPS. OpenIL2 flies it with the controls instead.
 - `openil2 --aircraft CLASS --ai-test` ends with a landing from the 5 km gate onto flat ground: all
   55 aircraft of a sample across `air.ini` touch down within 300 m of the aim point at ≤ 3.5 m/s and
   stop within 600 m of it.

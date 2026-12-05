@@ -731,6 +731,25 @@ fn forward(yaw_deg: f32) -> (f64, f64) {
 
 /// Takeoff position for a waypoint (`docs/formats/static.md`, "Runways and takeoff"):
 /// returns position on the ground and heading (radians, counter-clockwise from east).
+/// `AirportStatic.nearestRunway`: the runway end nearest a point (within 15 km), as position
+/// and outward heading (radians, counter-clockwise from east).
+pub fn nearest_runway_end(
+    ends: &[il2_formats::statics::Placed],
+    x: f64,
+    y: f64,
+) -> Option<(f64, f64, f64)> {
+    let near = ends
+        .iter()
+        .min_by(|a, b| {
+            let da = (a.x as f64 - x).hypot(a.y as f64 - y);
+            let db = (b.x as f64 - x).hypot(b.y as f64 - y);
+            da.total_cmp(&db)
+        })
+        .filter(|e| (e.x as f64 - x).hypot(e.y as f64 - y) <= 15_000.0)?;
+    let (fx, fy) = forward(near.yaw);
+    Some((near.x as f64, near.y as f64, fy.atan2(fx)))
+}
+
 pub fn takeoff_spot(
     ends: &[il2_formats::statics::Placed],
     x: f64,
