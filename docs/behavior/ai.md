@@ -82,10 +82,16 @@ starts at the far end (the opposite end, or 1000 m back without one).
   `1.3·Vmin` once the clock passes 60 + 3·index s (all heights and speeds ×1.7 with bombs
   aboard): flaps and gear up, on to the waypoints after the takeoff ones.
 
-**Carriers**: OpenIL2's own takeoff pilot, until `AirportCarrier` is ported. Aircraft start
-15 s apart in their deck slots: full power, flaps 0.2, rudder holding the heading, tail up from
-0.6·`v_r`, lift-off at `v_r = 1.2·VminFLAPS` (elevator `0.5 + 0.08·(8° − pitch)`). They climb
-straight out to 200 m.
+**Carriers** (`AirportCarrier`, the same maneuver's ship cases). The aircraft stand in
+OpenIL2's deck slots (`carrier.md`; the runtime's deck cell grid is not ported). The line is
+the deck's takeoff hook (`_RWY_TO`), moving with the ship; heights count from it. The engines,
+clearance and run are as above, except:
+
+- brakes (chocks) off only past 95 % power;
+- the pitch target is 14° (rate term 0.3·pitch rate) above the deck, 18° (0.05) below it;
+- below 9 m over the sea a sink is damped ×0.85 a tick;
+- **OpenIL2**: the gear comes up once airborne (the runtime raises it on the deck, where our
+  gear would fold).
 
 Flights starting in the air begin at their first waypoint in echelon (40 m back, 30 m to the
 side per aircraft).

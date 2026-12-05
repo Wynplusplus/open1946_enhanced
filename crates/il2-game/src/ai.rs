@@ -28,8 +28,6 @@ fn wrap(a: f64) -> f64 {
 /// What the pilot is doing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Phase {
-    /// On the runway, waiting `f64` seconds for the aircraft ahead.
-    Lineup(f64),
     /// On a land runway before the takeoff run (the runtime's `TAKEOFF` maneuver, 26): engines
     /// off, then started one by one, then waiting for clearance.
     Start,
@@ -90,6 +88,10 @@ pub struct AiPilot {
     /// Landing on a carrier by the runtime's circuit: the ship's speed (m/s); the circuit is
     /// rebuilt on the moving ship every step by the caller (`carrier_way`).
     pub ship_speed: Option<f64>,
+    /// Taking off from a carrier: its column and unit, and the deck's height over the sea (the
+    /// takeoff hook's, `AirportCarrier.height`); `to_line` follows the ship (set by the caller).
+    pub takeoff_ship: Option<(String, usize)>,
+    pub deck_h: f64,
     /// Takeoff from a land runway: the runway line (a point on it and its heading, `rwLoc`).
     pub to_line: Option<(glam::DVec2, f64)>,
     /// The takeoff maneuver's clock (`mn_time`, a quarter of game time).
@@ -231,6 +233,8 @@ impl AiPilot {
             rail: false,
             feedback_due: false,
             ship_speed: None,
+            takeoff_ship: None,
+            deck_h: 0.0,
             to_line: None,
             to_t: 0.0,
             to_engine: None,
@@ -320,7 +324,9 @@ impl AiPilot {
     fn takeoff_run(&mut self, s: &Sim, ground: f64, heading: f64, dt: f64) -> Inputs {
         let (origin, _) = self.to_line.unwrap_or((s.pos.truncate(), heading));
         self.to_t += 0.25 * dt;
-        let alt = s.pos.z - ground;
+        let carrier = self.takeoff_ship.is_some();
+        // Over a carrier the height counts from the deck.
+        let alt = s.pos.z - ground - if carrier { self.deck_h } else { 0.0 };
         let v = s.vel.length();
         self.ct.throttle = 1.1;
         self.ct.tail_lock = false;
@@ -330,7 +336,7 @@ impl AiPilot {
         let wy = s.w.y;
         let awy = (wy - self.to_wy) / dt.max(1e-6);
         self.to_wy = wy;
-        if s.ct.throttle > 0.4 {
+        if s.ct.throttle > if carrier { 0.95 } else { 0.4 } {
             self.ct.brakes = 0.0;
             let ac = &s.ac;
             let crit = ac.wing.cfg[0].aoa_crit_h;
@@ -347,9 +353,15 @@ impl AiPilot {
             }
             .max(1.0)
             .min(crit - 2.0);
+            // Off a carrier: 14° with more rate damping, 18° below the deck.
+            let (target, kw) = match (carrier, alt >= 0.0) {
+                (true, true) => (14.0, 0.3),
+                (true, false) => (18.0, 0.05),
+                _ => (target, 1.5),
+            };
             let p = pitch(s);
             let k = if p < target { -0.7 } else { -0.1 };
-            let d = k * (p - target) + 1.5 * wy + 0.5 * awy;
+            let d = k * (p - target) + kw * wy + 0.5 * awy;
             self.ct.elevator += (d - self.ct.elevator) * (3.0 * dt).min(1.0);
             self.ct.elevator = self.ct.elevator.clamp(-1.0, 1.0);
         } else {
@@ -374,7 +386,9 @@ impl AiPilot {
         }
         // As the runtime has it: the roll damping reads the pitch rate.
         self.ct.aileron = (-0.05 * s.bank_deg() + 0.3 * wy).clamp(-1.0, 1.0);
-        if alt > 5.0 {
+        // OpenIL2: off a carrier the gear comes up once airborne (the runtime raises it on the
+        // deck, where our gear would fold under the aircraft).
+        if alt > 5.0 || (carrier && !s.on_ground) {
             self.ct.gear = 0.0;
         }
         let f = if self.to_heavy { 1.7 } else { 1.0 };
@@ -387,55 +401,6 @@ impl AiPilot {
             self.ct.flaps = 0.0;
             self.ct.gear = 0.0;
             self.phase = Phase::Cruise;
-            while self.cur + 1 < self.way.len() && self.way[self.cur].kind.starts_with("TAKEOFF") {
-                self.cur += 1;
-            }
-        }
-        self.ct
-    }
-
-    /// Full power down the runway heading; the tail comes up, the aircraft lifts off at 1.2 times its
-    /// flaps-down minimum speed and climbs out. OpenIL2's own simple takeoff pilot.
-    fn takeoff(&mut self, s: &Sim, ground: f64, heading: f64) -> Inputs {
-        let fwd = s.ori * DVec3::X;
-        let (h0, f) = (
-            glam::DVec2::new(heading.cos(), heading.sin()),
-            fwd.truncate().normalize_or_zero(),
-        );
-        let yaw_err = h0.perp_dot(f);
-        let v = s.vel.length();
-        let vr = 1.2 * s.ac.vmin_flaps;
-        let pitch = pitch(s);
-        let target = if v < 0.6 * vr {
-            99.0
-        } else if v < vr {
-            1.5
-        } else {
-            8.0
-        };
-        self.ct.throttle = 1.0;
-        self.ct.brakes = 0.0;
-        self.ct.tail_lock = v < 0.6 * vr;
-        self.ct.flaps = 0.2;
-        self.ct.rudder = (2.0 * yaw_err + 0.8 * s.w.z).clamp(-1.0, 1.0);
-        // With the AI flight model the elevator sets the angle of attack it settles at.
-        self.ct.elevator = if target > 90.0 {
-            0.0
-        } else if v < vr {
-            (0.08 * (target - pitch) + 0.3 * s.w.y).clamp(-1.0, 1.0)
-        } else {
-            (0.5 + 0.08 * (target - pitch)).clamp(0.0, 1.0)
-        };
-        self.ct.aileron = (-0.05 * s.bank_deg() - 0.3 * s.w.x).clamp(-1.0, 1.0);
-        let agl = s.pos.z - ground;
-        if !s.on_ground && agl > 15.0 {
-            self.ct.gear = 0.0;
-        }
-        if agl > 200.0 && !s.on_ground {
-            self.ct.flaps = 0.0;
-            self.ct.tail_lock = false;
-            self.phase = Phase::Cruise;
-            // Takeoff waypoints are behind once airborne.
             while self.cur + 1 < self.way.len() && self.way[self.cur].kind.starts_with("TAKEOFF") {
                 self.cur += 1;
             }
@@ -464,28 +429,8 @@ impl AiPilot {
         dt: f64,
     ) -> Inputs {
         match self.phase {
-            Phase::Lineup(t) => {
-                self.ct = Inputs {
-                    throttle: 0.0,
-                    gear: 1.0,
-                    brakes: 1.0,
-                    tail_lock: true,
-                    ..Default::default()
-                };
-                self.phase = if t > dt {
-                    Phase::Lineup(t - dt)
-                } else {
-                    Phase::Takeoff {
-                        heading: (s.ori * DVec3::X).y.atan2((s.ori * DVec3::X).x),
-                    }
-                };
-                return self.ct;
-            }
             Phase::Start => return self.start(s, dt),
-            Phase::Takeoff { heading } if self.to_line.is_some() => {
-                return self.takeoff_run(s, ground, heading, dt)
-            }
-            Phase::Takeoff { heading } => return self.takeoff(s, ground, heading),
+            Phase::Takeoff { heading } => return self.takeoff_run(s, ground, heading, dt),
             Phase::Landing { at, heading } => {
                 if !self.circuit.is_empty() {
                     return self.land_circuit(s, ground, terrain, at, heading, dt);
@@ -927,6 +872,14 @@ impl AiPilot {
     /// 0.6·VminFLAPS, sinking is damped (×0.94 per tick beyond 0.6 m/s, at most 2.5 m/s) and
     /// climbing too (×0.91 per tick). Call after each tick.
     pub fn constrain(&self, s: &mut Sim, ground: f64) {
+        // Off a carrier's bow, low over the sea: a sink is damped ×0.85 a tick.
+        if matches!(self.phase, Phase::Takeoff { .. })
+            && self.takeoff_ship.is_some()
+            && s.pos.z - ground < 9.0
+            && s.vel.z < 0.0
+        {
+            s.vel.z *= 0.85;
+        }
         let Phase::Landing { at, heading } = self.phase else {
             return;
         };

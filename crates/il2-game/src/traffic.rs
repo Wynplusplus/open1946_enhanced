@@ -782,7 +782,7 @@ impl Traffic {
             contacts.push((0, player.0, player.1, player.2));
         }
         for (n, p) in self.planes.iter().enumerate() {
-            if !p.sim.structure.destroyed && !p.removed && !matches!(p.pilot.phase, Phase::Lineup(_) | Phase::Start) {
+            if !p.sim.structure.destroyed && !p.removed && !matches!(p.pilot.phase, Phase::Start) {
                 contacts.push((1 + n, p.sim.pos, p.sim.vel, p.army));
             }
         }
@@ -905,7 +905,7 @@ impl Traffic {
                     k,
                     q.sim.pos,
                     matches!(q.pilot.phase, Phase::Landing { .. }) && q.pilot.lcur > 5,
-                    matches!(q.pilot.phase, Phase::Lineup(_) | Phase::Start | Phase::Takeoff { .. }),
+                    matches!(q.pilot.phase, Phase::Start | Phase::Takeoff { .. }),
                 )
             })
             .collect();
@@ -1259,6 +1259,19 @@ impl Traffic {
                 }
             };
             // A carrier's landing spot moves with the ship.
+            // The deck under a carrier takeoff moves: so does the takeoff line.
+            if let (Some((chief, unit)), Some(g)) = (&p.pilot.takeoff_ship, ships) {
+                if matches!(p.pilot.phase, Phase::Start | Phase::Takeoff { .. }) {
+                    if let Some((o, x, _)) = g.carrier_frame(chief, *unit, false) {
+                        let h = x.y.atan2(x.x);
+                        p.pilot.to_line = Some((o.truncate(), h));
+                        p.pilot.deck_h = o.z;
+                        if let Phase::Takeoff { .. } = p.pilot.phase {
+                            p.pilot.phase = Phase::Takeoff { heading: h };
+                        }
+                    }
+                }
+            }
             if let (Some((chief, unit)), Some(g)) = (&p.pilot.landing_ship, ships) {
                 if p.pilot.ship_speed.is_some() {
                     match g.carrier_frame(chief, *unit, true) {
@@ -2195,11 +2208,17 @@ fn spawn_on_deck(
     let ori =
         glam::DQuat::from_rotation_z(heading) * glam::DQuat::from_rotation_y(-pitch.to_radians());
     let mut sim = Sim::new(a.fm.clone(), at + DVec3::new(0.0, 0.0, h), ori, 0.0);
-    sim.set_engines_idle(true);
+    sim.set_engines_cold();
     sim.vel = vel;
     let skill = wing.skills.get(i).copied().unwrap_or(1);
     let mut p = AiPilot::new(wing.waypoints.clone(), 0, i, skill);
-    p.phase = Phase::Lineup(3.0 + 15.0 * slot as f64);
+    // The runtime's takeoff (26) from the deck: the line is the takeoff hook's.
+    p.phase = Phase::Start;
+    let (o, x, _) = ships.carrier_frame(chief, unit, false)?;
+    p.to_line = Some((o.truncate(), x.y.atan2(x.x)));
+    p.deck_h = o.z;
+    p.takeoff_ship = Some((chief.to_owned(), unit));
+    let _ = slot;
     Some((sim, p))
 }
 
