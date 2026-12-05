@@ -294,6 +294,9 @@ impl Recorder {
 pub struct Track {
     pub options: Vec<String>,
     pub frames: Vec<Frame>,
+    /// Mission seconds already flown when the track begins; ships and columns are moved on by
+    /// this much first (original tracks; OpenIL2's own record from the start).
+    pub start_time: f64,
 }
 
 pub fn read(path: &std::path::Path) -> Result<Track, String> {
@@ -315,7 +318,11 @@ pub fn read(path: &std::path::Path) -> Result<Track, String> {
         let Some(f) = frame(&mut r) else { break };
         frames.push(f);
     }
-    Ok(Track { options, frames })
+    Ok(Track {
+        options,
+        frames,
+        start_time: 0.0,
+    })
 }
 
 fn frame(r: &mut R) -> Option<Frame> {

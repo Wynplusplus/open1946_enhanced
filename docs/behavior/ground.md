@@ -47,3 +47,7 @@ field. A battery engages the nearest enemy aircraft within `AttackMaxDistance`, 
 A burst, and any other explosion, damages aircraft nearby. Half the TNT reaching the aircraft
 (`damage.md`, the realistic falloff with the aircraft's radius) strikes its chunk nearest the burst
 with the generic chunk damage.
+
+
+Ships start on their first route point at mission time 0 (`BigshipGeneric` positions a ship
+by mission time along its path); vehicle columns start drawn out behind their first point.

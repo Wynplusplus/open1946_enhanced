@@ -295,6 +295,17 @@ system states as in flight. Seen and not yet used: 7 engine dies, 8 soot, 16 sta
 damage, 23 cockpit damage bits, 25 engine readiness, 27 cylinders knocked out, 29
 engine stuck, 39 (once per plane early on).
 
-Not yet replayed: ground units and ships (their own filtered messages) and the
+**Mission time.** `Mission` message 13 is `u8 13` + `i64` mission time (ms) when
+recording began; the player sets its clock to it (`NetMissionTrack.playingStartTime`).
+It ranges from 0.5 s to 680 s across the shipped tracks (Intro3b: 39.6 s). Ships and
+columns are not replicated continuously: they run locally on their mission routes, so
+playback steps them forward by this time first and then simulates them. Their filtered
+messages are sparse corrections (tens to hundreds per track). A ship starts on its
+first route point at mission time 0 (`BigshipGeneric.setMovablePosition(serverTime)`);
+with that, Intro3b's parked F4Fs sit 70 m aft of the Essex's centre and the Zeros 62 m
+aft of the Akagi's. `Mission` message 3 lists the net ids of the mission's actors in
+creation order (`u16` each, 0 = invalid), up to 64 per message.
+
+Not yet replayed: the ground units' correction messages and the
 recording pilot's key events. `F8` (or `--view-plane n`) points the outside cameras at
 another aircraft.

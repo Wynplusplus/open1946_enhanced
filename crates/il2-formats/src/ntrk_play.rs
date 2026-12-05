@@ -271,6 +271,9 @@ pub struct Recording {
     pub track_writer: Option<u16>,
     /// The recording pilot's aircraft: the one its `FlightModelTrack` refers to.
     pub player_aircraft: Option<u16>,
+    /// Mission time (ms) when recording began (`Mission` message 13); ships and columns have
+    /// moved on their routes for this long at the track's start.
+    pub start_time_ms: Option<u64>,
 }
 
 /// Reads a whole `.ntrk` file into a [`Recording`].
@@ -351,15 +354,23 @@ pub fn recording_from_traffic(traffic: &[u8]) -> Result<Recording, NtrkError> {
             data: m.data,
         })
         .collect();
+    let mut mission_id = None;
     for &id in &spawned {
         if let Some(s) = sectfile_from_messages(&msgs, id) {
             if s.iter().any(|sec| sec.name == "MAIN") {
                 mission = Some(StreamedSection::render_mis_text(&s));
+                mission_id = Some(id);
                 break;
             }
         }
     }
     let mission = mission.ok_or(NtrkError::Truncated)?;
+    // Mission message 13: `i64` mission time at the start of the recording.
+    let start_time_ms = guaranted.iter().find_map(|(_, m)| {
+        let d = m.data;
+        (Some(m.obj_index & 0x7fff) == mission_id && d.len() == 9 && d[0] == 13)
+            .then(|| u64::from_be_bytes(d[1..9].try_into().unwrap()))
+    });
     // Aircraft = senders of state updates that look like aircraft: at least a few updates.
     let mut aircraft: BTreeMap<u16, AircraftTimeline> = updates
         .into_iter()
@@ -439,6 +450,7 @@ pub fn recording_from_traffic(traffic: &[u8]) -> Result<Recording, NtrkError> {
         spawns,
         track_writer,
         player_aircraft,
+        start_time_ms,
     })
 }
 

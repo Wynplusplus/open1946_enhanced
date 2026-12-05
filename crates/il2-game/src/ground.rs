@@ -141,9 +141,15 @@ impl Ground {
                 wait_left: 0.0,
                 units,
             };
-            // The column starts drawn out behind its first point.
-            let head = col.units.len() as f64 * g.classes[col.units[0].class].spacing;
-            col.s = head.min(road_length(&col.road) * 0.5);
+            // A column starts drawn out behind its first point; a ship starts on it
+            // (`BigshipGeneric.setMovablePosition` at mission time 0).
+            let lead = &g.classes[col.units[0].class];
+            col.s = if lead.ship {
+                0.0
+            } else {
+                let head = col.units.len() as f64 * lead.spacing;
+                head.min(road_length(&col.road) * 0.5)
+            };
             g.columns.push(col);
         }
         let n: usize = g.columns.iter().map(|c| c.units.len()).sum();

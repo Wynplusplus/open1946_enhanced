@@ -972,6 +972,15 @@ impl Game {
         let Some(mut pb) = self.playback.take() else {
             return;
         };
+        if pb.t == 0.0 && pb.track.start_time > 0.0 {
+            // Ships and columns have been under way since the mission began.
+            if let Some(g) = self.ground.as_mut() {
+                let n = (pb.track.start_time / TICK).ceil() as usize;
+                for _ in 0..n {
+                    g.step(&self.field, pb.track.start_time / n as f64);
+                }
+            }
+        }
         pb.t += dt;
         let n = pb.track.frames.len();
         while pb.idx < n && pb.track.frames[pb.idx].t <= pb.t {
@@ -1092,6 +1101,22 @@ impl Game {
             &mut self.view.objects,
             &mut self.combat.rng,
         );
+        // Tracks without unit states (original tracks): ships and columns move on their mission
+        // routes as in flight, the way the original runs them locally while playing a track.
+        let simulate_units = self
+            .playback
+            .as_ref()
+            .and_then(|pb| pb.track.frames.first())
+            .is_some_and(|f| f.units.is_empty());
+        if let (true, Some(g)) = (simulate_units, self.ground.as_mut()) {
+            let n = (dt / TICK).ceil().max(1.0) as usize;
+            for _ in 0..n {
+                g.step(&self.field, dt / n as f64);
+            }
+            for &(at, power, _) in &booms {
+                g.explode(at, power);
+            }
+        }
         for (at, power, _) in booms {
             particles::impact(
                 &mut self.view.effects,
@@ -3136,6 +3161,11 @@ fn main() {
                 ))
                 .collect::<Vec<_>>())
         );
+        if let Some(g) = &game.ground {
+            for u in g.columns.iter().flat_map(|c| c.units.iter()) {
+                eprintln!("  unit at {:.0?} alive {}", u.pos, u.alive);
+            }
+        }
         if let Some(pb) = &game.playback {
             if let Some(f) = pb.track.frames.iter().rev().find(|f| f.t <= pb.t) {
                 eprintln!(

@@ -142,6 +142,7 @@ pub fn to_track(rec: &Recording, m: &Mission, mission_path: &str) -> Track {
     Track {
         options: vec!["--mission".into(), mission_path.into()],
         frames,
+        start_time: rec.start_time_ms.unwrap_or(0) as f64 / 1000.0,
     }
 }
 
