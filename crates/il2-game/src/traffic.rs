@@ -91,6 +91,8 @@ pub struct Traffic {
     /// `Airport.takeoffRequest`: seconds a runway (keyed by its takeoff point) stays held after a
     /// clearance (300 ticks).
     takeoff_hold: HashMap<(i64, i64), f64>,
+    /// `AirportCarrier.landingRequest` per ship: seconds the deck stays held after a clearance.
+    carrier_hold: HashMap<(String, usize), f64>,
     /// The player's place in the takeoff queue: metres down the runway from its start.
     pub player_queue_shift: Option<f64>,
 }
@@ -199,6 +201,7 @@ impl Traffic {
             gtarg: HashMap::new(),
             landing_hold: HashMap::new(),
             takeoff_hold: HashMap::new(),
+            carrier_hold: HashMap::new(),
             player_queue_shift: None,
         };
         t.love = vfs
@@ -274,6 +277,15 @@ impl Traffic {
                             let td = DVec3::new(td.x, td.y, field.height_at(td.x, td.y));
                             pilot.landing_runway = Some((td, end.2 + std::f64::consts::PI));
                         }
+                    } else if let Some((o, x, v)) = pilot
+                        .landing_ship
+                        .as_ref()
+                        .zip(ships)
+                        .and_then(|((c, u), g)| g.carrier_frame(c, *u, true))
+                    {
+                        // `AirportCarrier.landWay`, rebuilt on the moving ship every step.
+                        pilot.circuit = crate::ai::carrier_way(o, x, &sim.ac);
+                        pilot.ship_speed = Some(v.length());
                     } else if let Some((x, y, heading)) = world::takeoff_spot(runways, l.x, l.y) {
                         let (fx, fy) = (heading.cos(), heading.sin());
                         let (tx, ty) = (x + fx * 300.0, y + fy * 300.0);
@@ -415,6 +427,7 @@ impl Traffic {
             gtarg: HashMap::new(),
             landing_hold: HashMap::new(),
             takeoff_hold: HashMap::new(),
+            carrier_hold: HashMap::new(),
             player_queue_shift: None,
             planes: vec![AiPlane {
                 name: "target".into(),
@@ -896,7 +909,12 @@ impl Traffic {
                 )
             })
             .collect();
-        for h in self.landing_hold.values_mut().chain(self.takeoff_hold.values_mut()) {
+        for h in self
+            .landing_hold
+            .values_mut()
+            .chain(self.takeoff_hold.values_mut())
+            .chain(self.carrier_hold.values_mut())
+        {
             *h -= dt;
         }
         // Friendly aircraft for the takeoff clearance: the player too.
@@ -1242,6 +1260,16 @@ impl Traffic {
             };
             // A carrier's landing spot moves with the ship.
             if let (Some((chief, unit)), Some(g)) = (&p.pilot.landing_ship, ships) {
+                if p.pilot.ship_speed.is_some() {
+                    match g.carrier_frame(chief, *unit, true) {
+                        Some((o, x, v)) => {
+                            p.pilot.circuit = crate::ai::carrier_way(o, x, &p.sim.ac);
+                            p.pilot.ship_speed = Some(v.length());
+                        }
+                        // The ship is gone: no landing there (`rebuildLandWay`).
+                        None => {}
+                    }
+                }
                 if let Some((at, heading)) = g.carrier_landing(chief, *unit) {
                     p.pilot.landing_runway = Some((at, heading));
                     if matches!(p.pilot.phase, Phase::Landing { .. }) {
@@ -1251,6 +1279,28 @@ impl Traffic {
             }
             // `Airport.landingFeedback` at points 6 and 7: cleared, the gear goes down; another
             // aircraft on final (or a held runway) or taking off within 800 m: go around.
+            if p.pilot.ship_speed.is_some() && std::mem::take(&mut p.pilot.feedback_due) {
+                // `AirportCarrier.landingFeedback`: anyone of ours within 50 m of the landing
+                // hook, go around; gear down already, go on; else the deck is held 3000 ticks.
+                // The hook point, from the two deck points 10 and 20 m (scaled) ahead of it.
+                let c = &p.pilot.circuit;
+                let hook = c[c.len() - 3].pos * 2.0 - c[c.len() - 2].pos;
+                let crowded = friends
+                    .iter()
+                    .any(|f| f.0 != 1 + n && f.2 == p.army && (f.1 - hook).length() < 50.0);
+                let key = p.pilot.landing_ship.clone().unwrap_or_default();
+                let held = self.carrier_hold.get(&key).is_some_and(|&h| h > 0.0);
+                if !crowded && (p.pilot.ct.gear > 0.0 || !held) {
+                    if p.pilot.ct.gear <= 0.0 {
+                        self.carrier_hold.insert(key, 3000.0 * il2_fm::sim::TICK);
+                    }
+                    p.pilot.ct.gear = 1.0;
+                } else {
+                    p.pilot.lcur = 0;
+                    p.pilot.ct.flaps = 0.4;
+                    p.pilot.ct.gear = 0.0;
+                }
+            }
             if std::mem::take(&mut p.pilot.feedback_due) && p.pilot.ct.gear <= 0.0 {
                 let pt = p.pilot.circuit[p.pilot.lcur].pos;
                 let key = airfield_key(&p.pilot);

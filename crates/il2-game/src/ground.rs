@@ -369,6 +369,28 @@ impl Ground {
         Some((at, u.yaw + heading as f64, u.vel))
     }
 
+    /// The frame of a carrier's runway hook (`_RWY_LDG` for `landing`, else `_RWY_TO`) in world
+    /// coordinates, as `AirportCarrier` uses it: origin, the hook's x axis (horizontal, unit),
+    /// and the ship's velocity. Heave and pitching are left out (the runtime's `initLoc`).
+    pub fn carrier_frame(
+        &self,
+        chief: &str,
+        unit: usize,
+        landing: bool,
+    ) -> Option<(DVec3, glam::DVec2, DVec3)> {
+        let col = self.columns.iter().find(|c| c.name == chief)?;
+        let u = col.units.get(unit).or(col.units.first())?;
+        if !u.alive {
+            return None;
+        }
+        let deck = self.classes[u.class].deck.as_ref()?;
+        let f = if landing { deck.landing.or(deck.takeoff) } else { deck.takeoff.or(deck.landing) }?;
+        let rot = DQuat::from_rotation_z(u.yaw);
+        let at = u.pos + rot * f.w_axis.truncate().as_dvec3();
+        let x = (rot * f.x_axis.truncate().as_dvec3()).truncate().normalize_or(glam::DVec2::X);
+        Some((at, x, u.vel))
+    }
+
     /// Where aircraft landing on unit `unit` of column `chief` aim: the deck's landing spot
     /// (`_RWY_LDG`) in world coordinates on the deck, and the ship's heading.
     /// A class's hull seen from above: the extents of its mesh boxes in its own frame.

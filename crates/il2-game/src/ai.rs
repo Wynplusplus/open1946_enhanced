@@ -87,6 +87,9 @@ pub struct AiPilot {
     pub rail: bool,
     /// Asking the airfield to land (points 6 and 7, `landingFeedback`).
     pub feedback_due: bool,
+    /// Landing on a carrier by the runtime's circuit: the ship's speed (m/s); the circuit is
+    /// rebuilt on the moving ship every step by the caller (`carrier_way`).
+    pub ship_speed: Option<f64>,
     /// Takeoff from a land runway: the runway line (a point on it and its heading, `rwLoc`).
     pub to_line: Option<(glam::DVec2, f64)>,
     /// The takeoff maneuver's clock (`mn_time`, a quarter of game time).
@@ -168,6 +171,28 @@ pub fn land_way(
         .collect()
 }
 
+/// `AirportCarrier.landWay`: the nine circuit points in the frame of the deck's landing hook
+/// (`_RWY_LDG`, x pointing aft, y to its left), scaled by `min(max(empty mass/3000, 0.4), 1)`
+/// in all three axes, speeds capped at 0.6·Vmax.
+pub fn carrier_way(origin: DVec3, x: glam::DVec2, ac: &il2_fm::Aircraft) -> Vec<CircuitPoint> {
+    const X: [f64; 9] = [-100.0, -20.0, -10.0, 1000.0, 3000.0, 4000.0, 3000.0, 0.0, 0.0];
+    const Y: [f64; 9] = [0.0, 0.0, 0.0, 0.0, -500.0, -1500.0, -3000.0, -3000.0, -3000.0];
+    const Z: [f64; 9] = [-4.0, 5.0, 5.0, 150.0, 450.0, 500.0, 500.0, 500.0, 500.0];
+    const V_KMH: [f64; 9] = [0.0, 80.0, 100.0, 180.0, 250.0, 270.0, 280.0, 300.0, 300.0];
+    let k = (ac.mass_empty * 3.333e-4).clamp(0.4, 1.0);
+    let y = x.perp();
+    (0..9)
+        .rev()
+        .map(|i| {
+            let h = x * (X[i] * k) + y * (Y[i] * k);
+            CircuitPoint {
+                pos: origin + DVec3::new(h.x, h.y, Z[i] * k),
+                speed: (V_KMH[i] * 0.278).min(ac.vmax * 0.6),
+            }
+        })
+        .collect()
+}
+
 impl AiPilot {
     pub fn new(way: Vec<Waypoint>, cur: usize, index: usize, skill: u8) -> Self {
         AiPilot {
@@ -205,6 +230,7 @@ impl AiPilot {
             straight_in: false,
             rail: false,
             feedback_due: false,
+            ship_speed: None,
             to_line: None,
             to_t: 0.0,
             to_engine: None,
@@ -751,7 +777,7 @@ impl AiPilot {
         let d2 = (s.pos - pt.pos).truncate().length_squared();
         // OpenIL2: 40 s within 2 km of a point counts as passing it (an autopilot turning wider
         // than 1 km would circle it for ever).
-        if d2 < 4e6 {
+        if d2 < 4e6 && self.lcur <= 5 {
             self.near_t += dt;
         } else {
             self.near_t = 0.0;
@@ -779,7 +805,13 @@ impl AiPilot {
             .filter(|g| g.kind != il2_fm::ContactKind::Body)
             .map(|g| g.pos.z)
             .fold(0.0f64, f64::min);
-        let alt = (s.pos.z - ground).min(s.pos.z - self.circuit[last].pos.z);
+        // Over a carrier the runtime's height is over the sea.
+        let ship = self.ship_speed.is_some();
+        let alt = if ship {
+            s.pos.z - ground
+        } else {
+            (s.pos.z - ground).min(s.pos.z - self.circuit[last].pos.z)
+        };
         if self.lcur <= 5 && !s.on_ground && !self.rollout {
             // The circuit on the autopilot, gear up.
             self.on_final = false;
@@ -800,8 +832,15 @@ impl AiPilot {
             self.rail = true;
             self.on_final = true;
             let mut ct = self.ct;
-            let var = (0.7 * (20.0 - alt)).max(0.0);
-            ct.elevator = 0.05 + 0.3 * var;
+            let var = if ship {
+                (0.9 * (45.0 - alt)).max(0.0)
+            } else {
+                (0.7 * (20.0 - alt)).max(0.0)
+            };
+            ct.elevator = (0.05 + 0.3 * var).min(1.0);
+            if ship && ct.gear >= 1.0 {
+                ct.arrestor = 1.0;
+            }
             ct.flaps = if alt > 60.0 {
                 if alt < 160.0 { 0.32 } else { 0.0 }
             } else {
@@ -845,7 +884,14 @@ impl AiPilot {
             side = side.normalize_or_zero() * off;
         }
         let vmin = s.ac.vmin_flaps;
-        let want = if self.lcur < 6 { 2.0 * vmin } else { (1.2 * vmin).max(14.0) };
+        let want = if self.lcur < 6 {
+            2.0 * vmin
+        } else if let Some(ship) = self.ship_speed {
+            // A carrier: VminFLAPS, or 10 m/s over the ship's speed if that is more.
+            vmin.max(ship + 10.0).max(14.0)
+        } else {
+            (1.2 * vmin).max(14.0)
+        };
         let speed = s.vel.length();
         let dv = (want - speed).clamp(-2.0 * dt, 2.0 * dt);
         let mut turn = ve.normalize_or_zero() * speed + side - s.vel;
@@ -858,8 +904,12 @@ impl AiPilot {
         s.pos += v * dt;
         // Attitude: along the path, pitched up and banked towards the line, eased in at half
         // the step's time.
-        let alt = (s.pos.z - ground).min(s.pos.z - self.circuit[last].pos.z);
-        let up = (0.7 * (20.0 - alt)).max(0.0);
+        let up = if self.ship_speed.is_some() {
+            (0.9 * (45.0 - (s.pos.z - ground))).max(0.0)
+        } else {
+            let alt = (s.pos.z - ground).min(s.pos.z - self.circuit[last].pos.z);
+            (0.7 * (20.0 - alt)).max(0.0)
+        };
         let side_body = (s.ori.inverse() * side).y;
         let yaw = v.y.atan2(v.x);
         let pitch = v.z.atan2(v.truncate().length()) + (4.0 + up).to_radians();

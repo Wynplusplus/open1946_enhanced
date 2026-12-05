@@ -142,9 +142,39 @@ last point back to the first:
 - Stopped with the engines off, the aircraft is taken away after 12 s (25 s on a carrier).
 - `openil2 --aircraft CLASS --ai-test` ends with a circuit landing on flat ground ("circuit:").
 
-**Carriers**: OpenIL2's own approach until `AirportCarrier.landWay` is ported. The pilot
-flies to a gate 5 km before the touchdown point, 400 m above it, at 1.6 `v_ref`, and down a 4°
-glide path:
+**Carriers** (`AirportCarrier.landWay`, `landingFeedback` and the `LANDING` maneuver's ship
+cases). The circuit is given in the frame of the deck's landing hook (`_RWY_LDG`: x aft, y to
+its left), rebuilt on the moving ship every step (heave and pitching left out), from the last
+point back to the first:
+
+| point | x (m) | y (m) | height (m) | speed (km/h) |
+|---|---|---|---|---|
+| 8 | −100 | 0 | −4 | 0 |
+| 7 | −20 | 0 | 5 | 80 |
+| 6 | −10 | 0 | 5 | 100 |
+| 5 | 1000 | 0 | 150 | 180 |
+| 4 | 3000 | −500 | 450 | 250 |
+| 3 | 4000 | −1500 | 500 | 270 |
+| 2 | 3000 | −3000 | 500 | 280 |
+| 1, 0 | 0 | −3000 | 500 | 300 |
+
+- All three axes scale with `empty mass/3000 kg`, between 0.4 and 1; speeds are capped at
+  0.6·Vmax.
+- At points 6 and 7 the carrier answers: another of ours within 50 m of the hook, go around;
+  gear already down, go on; the deck held (another aircraft cleared within 3000 ticks, 90 s),
+  go around; else cleared, gear down, the deck held.
+- On rails up to point 8 (the height over the sea, so the whole way onto the deck): the speed
+  after point 6 is VminFLAPS, or the ship's speed + 10 m/s if that is more (at least 14 m/s);
+  the nose `4° + 0.9°·(45 − height)` up; the hook goes down with the gear. The rails carry
+  the aircraft over the wires (the flight model, which would catch them, is skipped), so it
+  touches down past them and brakes to a stop.
+- Stopped, the aircraft is taken away after 25 s.
+- `--test` from a deck start ends with an AI circuit landing on the mission's carrier
+  ("carrier landing:").
+
+The touchdown and roll-out after the rails use OpenIL2's own final-approach pilot (also
+used when a carrier has no landing hook, which flies to a gate 5 km before the touchdown point,
+400 m above it, at 1.6 `v_ref`, and down a 4° glide path):
 
 - **Gate**: he takes the final within 1.5 km of the gate, or when 2–6 km out, within a quarter
   of the distance of the centre line and heading within 60° of the runway.

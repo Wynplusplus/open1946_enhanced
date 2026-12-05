@@ -2208,22 +2208,53 @@ fn carrier_ai_landing_test(
         return "carrier landing: no deck".to_owned();
     };
     let dir = DVec3::new(heading.cos(), heading.sin(), 0.0);
-    let start = at - dir * 5000.0 + DVec3::new(0.0, 0.0, 400.0);
-    let mut sim = Sim::new(ac, start, glam::DQuat::from_rotation_z(heading), 60.0);
+    // `AirportCarrier.landWay`: the circuit from its point 1, abeam the ship.
+    let Some((o, x, v)) = ships.carrier_frame(chief, 0, true) else {
+        return "carrier landing: no deck".to_owned();
+    };
+    let way = ai::carrier_way(o, x, &ac);
+    let start = way[1].pos;
+    let toward = way[2].pos - start;
+    let mut sim = Sim::new(
+        ac,
+        start,
+        glam::DQuat::from_rotation_z(toward.y.atan2(toward.x)),
+        way[1].speed,
+    );
     sim.ai = true;
     sim.ct.gear = 0.0;
     let mut pilot = ai::AiPilot::new(Vec::new(), 0, 0, 2);
     pilot.landing_ship = Some((chief.to_owned(), 0));
     pilot.phase = ai::Phase::Landing { at, heading };
+    pilot.circuit = way;
+    pilot.ship_speed = Some(v.length());
+    pilot.lcur = 1;
     let (mut t, mut caught) = (0.0, None);
-    while t < 400.0 && pilot.phase != ai::Phase::Parked && !sim.structure.destroyed {
+    let mut last_cur = 0;
+    while t < 600.0 && pilot.phase != ai::Phase::Parked && !sim.structure.destroyed {
         if let Some((at, heading)) = ships.carrier_landing(chief, 0) {
             pilot.phase = ai::Phase::Landing { at, heading };
         }
+        if let Some((o, x, v)) = ships.carrier_frame(chief, 0, true) {
+            pilot.circuit = ai::carrier_way(o, x, &sim.ac);
+            pilot.ship_speed = Some(v.length());
+        }
         let g = field.height_at(sim.pos.x, sim.pos.y);
         let inputs = pilot.update(&sim, g, &flat, TICK);
+        if std::mem::take(&mut pilot.feedback_due) {
+            pilot.ct.gear = 1.0;
+        }
+        if pilot.lcur != last_cur && std::env::var_os("IL2_TRACE").is_some() {
+            eprintln!("  cvland point {} at t={t:.0}", pilot.lcur);
+            last_cur = pilot.lcur;
+        }
         ships.step(field, TICK);
-        sim.tick(&inputs, &ground::Surface(field, Some(ships)));
+        if pilot.rail {
+            sim.ct = inputs;
+            pilot.rail_step(&mut sim, g, TICK);
+        } else {
+            sim.tick(&inputs, &ground::Surface(field, Some(ships)));
+        }
         pilot.constrain(&mut sim, g);
         t += TICK;
         if let Some(w) = sim.gear.towed {
