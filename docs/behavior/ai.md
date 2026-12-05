@@ -420,6 +420,34 @@ away after 30 s within 900 m of an airfield, else 60 s.
 `PILOT_DEAD` (44), all pilots dead: the stick stays where it fell (elevator `U(−0.07, 0.4)`,
 ailerons `U(−0.15, 0.15)`).
 
+### Looking round (`checkBlindSpots`)
+
+A fighter flying alone on its route (21), or last in its flight's formation (24), checks every
+256 ticks. With one crew, not busy, healthy, able to fight and over 1 km from its waypoint, it
+waits a first `U(5, 100 − 20·skill)` s. Then, flying level (bank under 10°, pitch under
+20°), it draws `nextInt(1, 7)` (`nextInt(4, 7)` below 700 m): 2 looks down left (90), 3 down
+right (91), 4–5 fishtails left (88), 6–7 right (89), else nothing. It waits
+`U(60 − 15·skill, 200 − 55·skill)` s for the next look; **OpenIL2** has no front markers, so
+the runtime's doubled wait over its own ground is left out.
+- **Fishtail** (88/89, 0.8 s of the maneuver clock): the rudder steps 0.1 a step to 0.9 one
+  way, wings level, the nose held towards 180 km/h above 50 m.
+- **Look down** (90/91, 0.8 s): full rudder, rolled up to 60° and held, the elevator
+  `−0.002·|roll|`.
+- In formation both keep the leader's climb (and sideways speed when looking down).
+
+### Special attacks
+
+- **Tiny Tim** (47, `groundAttackTinyTim`): an F4U whose first rocket rail holds a rocket over
+  100 kg, with no bombs. Out to 3 km behind the target (along its course, or our line to it)
+  and 500 m up, then in at 80 m over it at 120 m/s. It fires within 1.5 km once the target
+  sits within 40 m sideways and 30 m up or down, then pulls away. The game data installed
+  here has no such rocket, so this is untried.
+- **Not ported**: the Hs 293 and Fritz X glide bombs (71, 72: they need the guided weapons
+  themselves) and the ToKG angled torpedo attack (73). As decompiled, the torpedo's gyro turn
+  rotates its velocity by the whole gyro angle every tick while the angle ramps up; that
+  needs checking in the original before porting.
+- Never set by the runtime: 68, 75 and 94. Only the He Lerche III uses 69 and 70.
+
 ### Ported so far (`il2-game/src/maneuver.rs`)
 
 The maneuver stack and `set_flags`; the per-tick frame (AOA limits, stall, overspeed, the
@@ -430,10 +458,10 @@ as the runtime does); `turnToDirection`, `farTurnToDirection`, `attackTurnToDire
 16 points); `setSpeedControl` modes 1–11. In modes 1/10 OpenIL2 takes the base power as 0.6
 (the runtime uses the tail's own power for the same type) and leaves out the
 forward-acceleration term; engine overheat and radiator handling are not ported.
-Maneuvers: 0, 2, 3, 4, 6, 7, 8, 10, 12–20, 22, 23, 27 (`fighterVsFighter`), 44, 49, 56 (three
+Maneuvers: 0, 2, 3, 4, 6, 7, 8, 10, 12–20, 22, 23, 27 (`fighterVsFighter`), 44, 47, 49, 56 (three
 jinking pulls), 57, 58, 60, 61, 67 (random evasion, offsets growing within 700 m),
 62 (`goodFighterVsFighter` with `boomAttack`), 74–81 (cover, cloud hide, run away, bracket,
-free attack on the flight's object), 85 (fighters split-S, others push into a 45° dive), 84
+free attack on the flight's object), 88–91 (looking round), 85 (fighters split-S, others push into a 45° dive), 84
 (as `PULL_UP`: the native
 `nLandAvoidance` is not specified), 86, 101, 103–105. Others return to the maneuver below
 them. Waypoint and formation flight (21, 24) stay with the ported autopilot.

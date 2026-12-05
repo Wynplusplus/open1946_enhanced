@@ -58,6 +58,8 @@ pub struct AiPlane {
     pub removed: bool,
     /// Seconds since it came to a stop after landing.
     parked_t: f64,
+    /// An F4U (`ground_attack_kind`: Tiny Tim attacks).
+    f4u: bool,
     /// Left its flight to go home (`setReadyToReturn`: a flight of its own).
     alone: bool,
     /// Control runs seen cut (aileron, elevator, rudder), for the one-off damage rolls.
@@ -353,6 +355,7 @@ impl Traffic {
                     removed: false,
                     parked_t: 0.0,
                     alone: false,
+                    f4u: classes_db.lineage(&wing.class).iter().any(|c| c == "F4U"),
                     cut_seen: [false; 3],
                     dead_stick: None,
                     trails: Default::default(),
@@ -473,7 +476,8 @@ impl Traffic {
                     removed: false,
                     parked_t: 0.0,
                     alone: false,
-                    cut_seen: [false; 3],
+                    f4u: false,
+                cut_seen: [false; 3],
                     dead_stick: None,
                 trails: Default::default(),
             }],
@@ -1205,6 +1209,15 @@ impl Traffic {
                 let world = crate::maneuver::World {
                     is_water: &water,
                     last_way: p.pilot.way.last().map(|w| DVec3::new(w.x, w.y, w.z)),
+                    flight_size: members
+                        .get(&p.wing)
+                        .map_or(1, |v| v.iter().filter(|m| m.3).count()),
+                    last_in_flight: members.get(&p.wing).is_some_and(|v| {
+                        v.iter().filter(|m| m.3).map(|m| m.0).max() == Some(p.slot)
+                    }),
+                    way_dist: w
+                        .as_ref()
+                        .map_or(0.0, |w| (DVec3::new(w.x, w.y, w.z) - p.sim.pos).length()),
                     others: &others,
                     height: &ground,
                     way_speed: w.as_ref().map_or(0.0, |w| w.speed / 3.6),
@@ -1851,6 +1864,10 @@ fn ground_attack_kind(p: &AiPlane, ship: bool, armoured: bool, last: bool, agl: 
         } else {
             43
         });
+    }
+    // The F4U with a heavy rocket on its first rail (Tiny Tim) flies its own attack.
+    if p.f4u && stores().find(|s| s.trigger == 2).is_some_and(|s| s.spec.mass > 100.0) {
+        return GroundOrder::Attack(47);
     }
     if p.man.fighter || p.stormovik {
         GroundOrder::Attack(43)

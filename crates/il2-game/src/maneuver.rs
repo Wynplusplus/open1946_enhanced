@@ -240,6 +240,11 @@ pub struct World<'a> {
     /// Open water at a point (`Landscape.isWater`), and the route's last waypoint.
     pub is_water: &'a dyn Fn(f64, f64) -> bool,
     pub last_way: Option<DVec3>,
+    /// Aircraft fit to fly in our flight, whether we are its last, and the distance to the
+    /// current waypoint (for `checkBlindSpots`).
+    pub flight_size: usize,
+    pub last_in_flight: bool,
+    pub way_dist: f64,
 }
 
 impl World<'_> {
@@ -393,6 +398,8 @@ pub struct Maneuver {
     aw_y: f64,
     /// Stopped on the ground after an emergency landing (`setStationedOnGround`).
     pub stationed: bool,
+    /// `lookAroundTime` (ms): when a lone fighter next glances round (`checkBlindSpots`).
+    look_around: Option<u64>,
     /// `RANDOM_EVASION` (67): the control offsets drawn each round.
     ra_ail: f64,
     ra_rud: f64,
@@ -516,6 +523,7 @@ impl Maneuver {
             prev_wy: 0.0,
             aw_y: 0.0,
             stationed: false,
+            look_around: None,
             ra_ail: 0.0,
             ra_rud: 0.0,
             ra_elev: 0.0,
@@ -1505,6 +1513,46 @@ impl Maneuver {
         fm.ct.rudder = fm.ct.rudder.clamp(-1.0, 1.0);
     }
 
+    /// `checkBlindSpots`: a lone fighter (one crew, not busy, healthy, a waypoint over 1 km
+    /// off) now and then glances behind or below when flying level.
+    fn check_blind_spots(&mut self, fm: &mut Fm, world: &World) {
+        if !self.fighter
+            || self.busy
+            || fm.s.systems.crew.len() != 1
+            || world.way_dist < 1000.0
+            || fm.s.systems.crew[0] > 80
+            || self.ready_to_die
+        {
+            return;
+        }
+        let now = world.time_ms;
+        let skill = self.skill as i32;
+        let next = *self
+            .look_around
+            .get_or_insert_with(|| now + self.rnd.int(5000, 100_000 - skill * 20_000) as u64);
+        if next >= now {
+            return;
+        }
+        if fm.kren().abs() < 10.0 && fm.tangage().abs() < 20.0 {
+            let from = if self.alt < 700.0 { 4 } else { 1 };
+            let m = match self.rnd.int(from, 7) {
+                2 => Some(90),
+                3 => Some(91),
+                4 | 5 => Some(88),
+                6 | 7 => Some(89),
+                _ => None,
+            };
+            if let Some(m) = m {
+                self.push_current();
+                self.push(m);
+                self.pop();
+            }
+        }
+        // OpenIL2: no front markers, so the longer wait over own ground is not applied.
+        let (a, b) = (60_000 - skill * 15_000, 200_000 - skill * 55_000);
+        self.look_around = Some(now + self.rnd.int(a, b) as u64);
+    }
+
     fn target_valid<'w>(&self, world: &'w World) -> Option<&'w Other> {
         let t = world.get(self.target?)?;
         (t.army != world.army && t.ok && world.bullet_speed.is_some()).then_some(t)
@@ -1519,6 +1567,9 @@ impl Maneuver {
         match self.maneuver {
             NONE | WAYPOINT | TAKEOFF => {
                 self.set_speed_mode(3);
+                if self.maneuver == WAYPOINT && world.flight_size == 1 && self.is_tick(256, 0) {
+                    self.check_blind_spots(fm, world);
+                }
                 // Bombers over a bombing waypoint without a particular target release when the
                 // bombs' fall carries them there (`WAYPOINT`).
                 if self.maneuver == WAYPOINT && !self.fighter && !self.stormovik && !self.bombs_out
@@ -1532,7 +1583,7 @@ impl Maneuver {
                     }
                 }
             }
-            43 | 46 | 50 | 51 | 52 => {
+            43 | 46 | 47 | 50 | 51 | 52 => {
                 let Some(gt) = world.ground_target else {
                     self.next_waypoint = true;
                     self.task = TASK_FLY_WAYPOINT;
@@ -1543,6 +1594,8 @@ impl Maneuver {
                 let (tp, tv) = (gt.pos, gt.vel);
                 if self.maneuver == 46 {
                     self.ground_attack_kamikaze(fm, world, gt, dt);
+                } else if self.maneuver == 47 {
+                    self.ground_attack_tiny_tim(fm, gt, dt);
                 } else if self.maneuver == 52 {
                     self.ground_attack_cassette(fm, world, gt, dt);
                 } else if self.maneuver == 51 {
@@ -1601,7 +1654,12 @@ impl Maneuver {
                     self.pop();
                 }
             }
-            FOLLOW => self.follow(fm, world, dt),
+            FOLLOW => {
+                self.follow(fm, world, dt);
+                if self.maneuver == FOLLOW && world.last_in_flight && self.is_tick(256, 0) {
+                    self.check_blind_spots(fm, world);
+                }
+            }
             65 | 74 | 76 => self.cover(fm, world, dt),
             59 => self.be_near(fm, world),
             63 => {
@@ -2424,6 +2482,49 @@ impl Maneuver {
                 }
             }
             49 => self.emergency_landing(fm, world, dt),
+            88 | 89 => {
+                // Fishtail: a rudder kick to see behind, the nose held at 180 km/h.
+                fm.ct.aileron = -0.04 * kren;
+                if self.alt > 50.0 {
+                    fm.ct.elevator =
+                        (fm.speed() * 3.6 - 180.0 - tang * 10.0 - fm.s.vel.z * 5.0) * 0.004;
+                }
+                fm.ct.rudder = if self.maneuver == 88 {
+                    (fm.ct.rudder - 0.1).max(-0.9)
+                } else {
+                    (fm.ct.rudder + 0.1).min(0.9)
+                };
+                if self.mn_time > 0.8 {
+                    self.pop();
+                }
+                if let Some(l) = self.leader.and_then(|l| world.get(l)) {
+                    fm.s.vel.z = l.vel.z;
+                }
+            }
+            90 | 91 => {
+                // Look down: rolled up to 60° against full rudder, nose held level.
+                self.set_speed_mode(6);
+                let left = self.maneuver == 90;
+                fm.ct.rudder = if left { 1.0 } else { -1.0 };
+                let roll = kren.abs();
+                if roll > 90.0 {
+                    fm.ct.aileron = 0.0;
+                } else if roll > 60.0 {
+                    fm.ct.aileron *= 0.8;
+                } else if left {
+                    fm.ct.aileron = (fm.ct.aileron - 0.03).max(-1.0);
+                } else {
+                    fm.ct.aileron = (fm.ct.aileron + 0.03).min(1.0);
+                }
+                fm.ct.elevator = roll * -0.002;
+                if self.mn_time > 0.8 {
+                    self.pop();
+                }
+                if let Some(l) = self.leader.and_then(|l| world.get(l)) {
+                    fm.s.vel.z = l.vel.z;
+                    fm.s.vel.y = l.vel.y;
+                }
+            }
             56 => {
                 // Jinking: three hard pulls, banked the other way each time (10–20°), the rudder
                 // kicking against the bank.
@@ -2915,6 +3016,71 @@ impl Maneuver {
 
     /// `groundAttackCassette` (52): small bombs strewn in a low level pass along the target's
     /// line, from 3 km behind and 250 m up, down to 45 m over it.
+    /// `groundAttackTinyTim` (47): out to 3 km behind the target (along its course, or our
+    /// line to it) and 500 m up, then in at 80 m over it at 120 m/s, the heavy rocket fired
+    /// within 1.5 km once it sits within 40 m sideways and 30 m up or down.
+    fn ground_attack_tiny_tim(&mut self, fm: &mut Fm, gt: GroundTarget, dt: f64) {
+        self.max_g = 5.0;
+        self.max_aoa = 8.0;
+        self.set_speed_mode(4);
+        self.sm_const_speed = 120.0;
+        match self.submaneuver {
+            0 => {
+                if self.sub_man_count == 0 {
+                    self.vtarg = gt.pos;
+                    let mut d = gt.vel;
+                    if d.length() < 0.5 {
+                        d = self.vtarg - fm.s.pos;
+                    }
+                    let d = d.normalize_or_zero();
+                    self.vtarg.x -= d.x * 3000.0;
+                    self.vtarg.y -= d.y * 3000.0;
+                    self.vtarg.z += 500.0;
+                }
+                let ve = self.vtarg - fm.s.pos;
+                self.sub_man_count += 1;
+                if ve.length() < 1000.0 {
+                    self.submaneuver += 1;
+                    self.sub_man_count = 0;
+                }
+                self.aim(fm, ve);
+                self.far_turn_to_direction(fm, 4.0);
+            }
+            1 => {
+                self.vtarg = gt.pos + DVec3::new(0.0, 0.0, 80.0);
+                let ve = self.vtarg - fm.s.pos;
+                let d = ve.length();
+                let b = fm.to_body(ve);
+                self.sub_man_count += 1;
+                if d < 1500.0 {
+                    if b.y.abs() < 40.0 && b.z.abs() < 30.0 {
+                        self.triggers[2] = true;
+                    }
+                    self.push(NONE);
+                    self.push(10);
+                    self.push(48);
+                    self.pop();
+                    self.dont_switch = true;
+                }
+                if d < 500.0 && b.x < 0.0 {
+                    self.push(NONE);
+                    self.push(10);
+                    self.pop();
+                }
+                self.aim(fm, ve);
+                if self.ve.x < 0.8 {
+                    self.turn_to_direction(fm, dt);
+                } else {
+                    self.attack_turn(fm, d, dt, 2.0 + self.skill as f64 * 1.5, false);
+                }
+            }
+            _ => {
+                self.submaneuver = 0;
+                self.sub_man_count = 0;
+            }
+        }
+    }
+
     fn ground_attack_cassette(&mut self, fm: &mut Fm, _world: &World, gt: GroundTarget, dt: f64) {
         self.max_g = 5.0;
         self.max_aoa = 8.0;
