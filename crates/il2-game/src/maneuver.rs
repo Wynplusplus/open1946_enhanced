@@ -25,6 +25,7 @@ pub const ATTACK_HARD: i32 = 101;
 
 // Tasks.
 pub const TASK_NONE: i32 = 0;
+pub const TASK_WAIT: i32 = 1;
 pub const TASK_STAY_FORMATION: i32 = 2;
 pub const TASK_FLY_WAYPOINT: i32 = 3;
 pub const TASK_DEFENCE: i32 = 4;

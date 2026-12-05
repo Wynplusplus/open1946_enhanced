@@ -54,7 +54,8 @@ pub struct AiPlane {
     gunners: usize,
     /// The ground target this pilot attacks (`target_ground`), by object name: it stays
     /// after the flight's waypoint moves on.
-    ground_name: Option<String>,
+    /// The ground unit this pilot attacks (`target_ground`, a `ground.rs` id).
+    ground_unit: Option<usize>,
     /// Smoke and fire of its damaged systems.
     trails: crate::smoke::Trails,
 }
@@ -78,6 +79,49 @@ pub struct Traffic {
     love: Option<std::sync::Arc<crate::group_love::LoveNet>>,
     opened: std::collections::HashSet<String>,
     clouds: (i32, f64),
+    /// Flights in a ground attack (`AirGroup` task `ATTACK_GROUND`) and how they find targets.
+    gtarg: HashMap<String, GTarg>,
+}
+
+/// `AirGroup.gTargMode`: a column or ship (each pilot takes a random live unit of it) or a
+/// point with a radius (any enemy unit near it).
+#[derive(Clone)]
+enum GMode {
+    Chief(String),
+    Point(DVec3, f64),
+}
+
+#[derive(Clone)]
+struct GTarg {
+    mode: GMode,
+    found: bool,
+    destroyed: bool,
+}
+
+impl GTarg {
+    fn new(mode: GMode) -> GTarg {
+        GTarg {
+            mode,
+            found: false,
+            destroyed: false,
+        }
+    }
+
+    /// `AirGroup.setGAttackObject`.
+    fn pick(&mut self, g: &crate::ground::Ground, army: u8, rng: &mut Rng) -> Option<usize> {
+        let t = match &self.mode {
+            GMode::Chief(name) => g.random_from_chief(name, rng),
+            GMode::Point(p, r) => g.nearest_enemy(*p, *r, army, rng),
+        };
+        if t.is_some() {
+            self.found = true;
+            self.destroyed = false;
+        } else if self.found {
+            self.destroyed = true;
+            self.found = false;
+        }
+        t
+    }
 }
 
 /// Regiment name -> army (1 red, 2 blue) from `PaintSchemes/regiments.ini`.
@@ -133,6 +177,7 @@ impl Traffic {
             love: None,
             opened: Default::default(),
             clouds: (0, 1000.0),
+            gtarg: HashMap::new(),
         };
         t.love = vfs
             .read("DT.dll")
@@ -250,7 +295,7 @@ impl Traffic {
                     stormovik: a.stormovik,
                     bomber: a.bomber,
                     gunners: a.turret_arcs.as_ref().map_or(0, |t| t.len()),
-                    ground_name: None,
+                    ground_unit: None,
                     trails: Default::default(),
                 });
                 let (fighter, stormovik, dive) = {
@@ -331,6 +376,7 @@ impl Traffic {
             love: None,
             opened: Default::default(),
             clouds: (0, 1000.0),
+            gtarg: HashMap::new(),
             planes: vec![AiPlane {
                 name: "target".into(),
                 army: 1,
@@ -354,7 +400,7 @@ impl Traffic {
                 stormovik: false,
                 bomber: false,
                 gunners: 0,
-                ground_name: None,
+                ground_unit: None,
                 trails: Default::default(),
             }],
         })
@@ -430,6 +476,45 @@ impl Traffic {
     }
 
     /// Position, velocity and army of every AI aircraft still flying.
+    /// `AirGroup.update`, ground task: the attack ends when nobody is at it any more, someone
+    /// has made 7 passes or the targets are all gone; the flight returns to its route past the
+    /// attack waypoint.
+    fn ground_attack_end(&mut self, mut ended: Vec<String>) {
+        use crate::maneuver::{TASK_ATTACK_GROUND, TASK_FLY_WAYPOINT, TASK_WAIT};
+        for (wing, st) in &self.gtarg {
+            let mine = self.planes.iter().filter(|q| &q.wing == wing);
+            let busy = mine.clone().any(|q| {
+                !q.sim.structure.destroyed && q.pilot.phase == Phase::Cruise && q.man.task != TASK_WAIT
+            });
+            let passes = mine.clone().any(|q| q.man.gattack_counter >= 7);
+            if !busy || passes || st.destroyed {
+                ended.push(wing.clone());
+            }
+        }
+        for wing in ended {
+            if self.gtarg.remove(&wing).is_none() {
+                continue;
+            }
+            for q in self.planes.iter_mut().filter(|q| q.wing == wing) {
+                q.man.gattack_counter = 0;
+                q.ground_unit = None;
+                if matches!(q.man.task, TASK_ATTACK_GROUND | TASK_WAIT) {
+                    q.man.set_task(TASK_FLY_WAYPOINT);
+                    q.man.clear_stack();
+                    q.man.set_maneuver(crate::maneuver::NONE);
+                }
+                let at_gattack = q
+                    .pilot
+                    .way
+                    .get(q.pilot.cur)
+                    .is_some_and(|w| w.kind.starts_with("GATTACK"));
+                if at_gattack && q.pilot.cur + 1 < q.pilot.way.len() {
+                    q.pilot.cur += 1;
+                }
+            }
+        }
+    }
+
     pub fn contacts(&self) -> Vec<(DVec3, DVec3, u8)> {
         self.planes
             .iter()
@@ -629,7 +714,6 @@ impl Traffic {
         rng: &mut Rng,
         bullets: &mut Vec<Bullet>,
         projectiles: &mut Vec<Projectile>,
-        target_of: &dyn Fn(&str) -> Option<crate::maneuver::GroundTarget>,
     ) {
         let ground = |x: f64, y: f64| field.height_at(x, y);
         // Everyone the pilots can see: id, position, velocity, army.
@@ -739,6 +823,17 @@ impl Traffic {
             e.1 = (e.1 + q.man.sk.sub_skill).min(60);
         }
         let mut orders: Vec<(String, crate::group_love::Cover, usize)> = Vec::new();
+        // Each flight's aircraft (place, id, task, fit to fly) for `waitGroup`.
+        let mut members: HashMap<String, Vec<(usize, usize, i32, bool)>> = HashMap::new();
+        for (n, q) in self.planes.iter().enumerate() {
+            members.entry(q.wing.clone()).or_default().push((
+                q.slot,
+                1 + n,
+                q.man.task,
+                !q.sim.structure.destroyed && q.pilot.phase == Phase::Cruise,
+            ));
+        }
+        let mut group_end: Vec<String> = Vec::new();
         for (n, p) in self.planes.iter_mut().enumerate() {
             let g = field.height_at(p.sim.pos.x, p.sim.pos.y);
             let fighter = self.classes[p.class].assets.fighter;
@@ -762,32 +857,27 @@ impl Traffic {
                 .find(|s| s.trigger == 3 && s.count > 0)
                 .is_some_and(|s| s.spec.mass < 10.0 && s.spec.torpedo.is_none());
             let has_rockets = p.stores.iter().any(|s| s.trigger == 2 && s.count > 0);
-            // The ground target of a `GATTACK` waypoint (a named object or column), and the
-            // bombing point of one without a target.
+            // The ground target: the unit the flight's ground attack gave this pilot.
             let w = p.pilot.way.get(p.pilot.cur).cloned();
             let gattack = w.as_ref().filter(|w| w.kind.starts_with("GATTACK"));
-            if p.man.task != crate::maneuver::TASK_ATTACK_GROUND {
-                p.ground_name = None;
+            let in_gattack = self.gtarg.contains_key(&p.wing);
+            if !in_gattack {
+                p.ground_unit = None;
             }
-            let way_name = gattack
-                .and_then(|w| w.target.as_ref())
-                .map(|(n, _)| n.clone());
-            let named = p
-                .ground_name
-                .as_ref()
-                .or(way_name.as_ref())
-                .and_then(|n| target_of(n));
-            let ground_target = named.map(|mut t| {
-                t.pos.z = t.pos.z.max(field.height_at(t.pos.x, t.pos.y));
-                t
-            });
+            let ground_target = p
+                .ground_unit
+                .and_then(|id| ships?.target(id))
+                .map(|mut t| {
+                    t.pos.z = t.pos.z.max(field.height_at(t.pos.x, t.pos.y));
+                    t
+                });
             let torpedo = p
                 .stores
                 .iter()
                 .find(|s| s.trigger == 3 && s.count > 0)
                 .and_then(|s| s.spec.torpedo.clone());
             let bomb_point = gattack
-                .filter(|_| named.is_none())
+                .filter(|_| ground_target.is_none() && !in_gattack)
                 .map(|w| (DVec3::new(w.x, w.y, 0.0) - p.sim.pos).truncate().length());
             if alive
                 && p.pilot.phase == Phase::Cruise
@@ -828,34 +918,121 @@ impl Traffic {
                         }
                     }
                 }
-                // `AirGroup` ground task: within 5 km of a `GATTACK` waypoint with a target, the
-                // flight attacks it (`Pilot.setManeuverByTask`, task 7).
-                if let Some(gt) = ground_target {
-                    let tp = gt.pos;
-                    let free = p.man.delegate() || p.man.get_maneuver() == crate::maneuver::FOLLOW;
-                    let near = (tp - p.sim.pos).truncate().length() < 5000.0;
-                    // Without bombs only fighters and attack aircraft go in (with guns and rockets);
-                    // the rest keep to the route (`AirGroup`, ground task).
-                    if near && free && (has_bombs || p.man.fighter || p.stormovik) {
-                        p.man.set_task(crate::maneuver::TASK_ATTACK_GROUND);
-                        p.ground_name = way_name.clone();
-                        p.man.clear_stack();
-                        let dive = has_bombs && p.man.dive_bomber && p.sim.pos.z - g > 1200.0;
-                        // Torpedoes go for ships (`TORPEDO_ATTACK`, 51); small bombs are strewn
-                        // (52); a ground attack with no waypoint after it is a kamikaze dive (46).
-                        let torp = torpedo.is_some() && gt.ship;
-                        let last = p.pilot.cur + 1 >= p.pilot.way.len();
-                        p.man.set_maneuver(if last {
-                            46
-                        } else if torp {
-                            51
-                        } else if has_bombs && small_bombs {
-                            52
-                        } else if dive {
-                            50
-                        } else {
-                            43
+                // `AirGroup.update`, route task at a `GATTACK` waypoint: within 5 km the leader
+                // looks for the target; found, the flight goes over to the ground attack.
+                if let (Some(w), Some(gd), true) = (
+                    gattack,
+                    ships,
+                    p.slot == 0 && p.man.leader.is_none() && !in_gattack,
+                ) {
+                    let wp = DVec3::new(w.x, w.y, field.height_at(w.x, w.y));
+                    let wd = (wp - p.sim.pos).truncate().length();
+                    if wd < 5000.0 {
+                        let mut start: Option<(GTarg, usize)> = None;
+                        let mut point = true;
+                        let named = w.target.as_ref().and_then(|(n, _)| {
+                            let c = gd.column(n)?;
+                            let u = c.units.iter().find(|u| u.alive)?;
+                            Some((n.clone(), c.fixed && !gd.unit_size(u).1, u.pos))
                         });
+                        if let Some((name, fixed, at)) = named {
+                            // `setGTargMode(Actor)`: a stationary vehicle means anything within
+                            // 200 m of it; a column or ship, its units.
+                            let mut st = GTarg::new(if fixed {
+                                GMode::Point(at, 200.0)
+                            } else {
+                                GMode::Chief(name)
+                            });
+                            match st.pick(gd, p.army, rng) {
+                                Some(t)
+                                    if gd.target(t).is_some_and(|t| {
+                                        (t.pos - p.sim.pos).length() < 12000.0
+                                    }) =>
+                                {
+                                    start = Some((st, t));
+                                    point = false;
+                                }
+                                _ => point = wd < 1500.0,
+                            }
+                        }
+                        if point {
+                            // No target, or none found: any enemy within 800 m of the waypoint.
+                            let mut st = GTarg::new(GMode::Point(wp, 800.0));
+                            if let Some(t) = st.pick(gd, p.army, rng) {
+                                start = Some((st, t));
+                            }
+                        }
+                        if let Some((st, t)) = start {
+                            self.gtarg.insert(p.wing.clone(), st);
+                            p.ground_unit = Some(t);
+                        }
+                    }
+                }
+                // `setTaskAndManeuver`, ground task: each free pilot of the flight takes a target
+                // (a new one when its own is gone or over 4 km away) and the attack its
+                // weapons allow.
+                if let (Some(st), Some(gd)) = (self.gtarg.get_mut(&p.wing), ships) {
+                    let m = p.man.get_maneuver();
+                    let free = p.man.delegate()
+                        || m == crate::maneuver::FOLLOW
+                        || (m == crate::maneuver::NONE && p.man.task != crate::maneuver::TASK_FLY_WAYPOINT)
+                        || (m == 59 && p.man.task == crate::maneuver::TASK_WAIT);
+                    if free {
+                        let gone = p
+                            .ground_unit
+                            .and_then(|id| gd.target(id))
+                            .is_none_or(|t| (t.pos - p.sim.pos).length() > 4000.0);
+                        if gone {
+                            p.ground_unit = st.pick(gd, p.army, rng);
+                        }
+                        let target = p.ground_unit.and_then(|id| gd.target(id).map(|t| (id, t)));
+                        let mates = members.get(&p.wing).map_or(&[][..], |v| &v[..]);
+                        match target {
+                            None => {
+                                if !wait_group(p, mates) && p.slot == 0 {
+                                    group_end.push(p.wing.clone());
+                                }
+                            }
+                            Some((id, gt)) => {
+                                let last = p.pilot.cur + 1 >= p.pilot.way.len() && gattack.is_some();
+                                match ground_attack_kind(
+                                    p,
+                                    gt.ship,
+                                    gd.armoured(id),
+                                    last,
+                                    p.sim.pos.z - g,
+                                ) {
+                                    GroundOrder::Attack(m) => {
+                                        p.man.set_task(crate::maneuver::TASK_ATTACK_GROUND);
+                                        p.man.clear_stack();
+                                        p.man.set_maneuver(m);
+                                    }
+                                    GroundOrder::Route => {
+                                        if p.man.task != crate::maneuver::TASK_FLY_WAYPOINT {
+                                            p.man.set_task(crate::maneuver::TASK_FLY_WAYPOINT);
+                                            p.man.clear_stack();
+                                            p.man.set_maneuver(crate::maneuver::NONE);
+                                        }
+                                        p.ground_unit = None;
+                                    }
+                                    GroundOrder::Skip => {
+                                        if p.pilot.cur + 1 < p.pilot.way.len() {
+                                            p.pilot.cur += 1;
+                                        }
+                                        p.man.set_task(crate::maneuver::TASK_FLY_WAYPOINT);
+                                        p.man.clear_stack();
+                                        p.man.set_maneuver(crate::maneuver::NONE);
+                                        p.ground_unit = None;
+                                    }
+                                    GroundOrder::OutOfAmmo => {
+                                        p.ground_unit = None;
+                                        if !wait_group(p, mates) && p.slot == 0 {
+                                            group_end.push(p.wing.clone());
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 let known = self.known.get(&p.wing).cloned().unwrap_or_default();
@@ -891,7 +1068,11 @@ impl Traffic {
                     army: p.army,
                     my_id: 1 + n,
                     time_ms,
-                    ground_target,
+                    // Read again: the flight may have just handed out targets.
+                    ground_target: p.ground_unit.and_then(|id| ships?.target(id)).map(|mut t| {
+                        t.pos.z = t.pos.z.max(field.height_at(t.pos.x, t.pos.y));
+                        t
+                    }),
                     torpedo: torpedo.clone(),
                     over_water: field.is_water(p.sim.pos.x, p.sim.pos.y),
                     cloud_height: self.clouds.1,
@@ -914,8 +1095,7 @@ impl Traffic {
                 }
                 man_fire = p.man.triggers;
                 // Done with a ground-attack or bombing waypoint: on to the next one.
-                if std::mem::take(&mut p.man.next_waypoint) || p.man.gattack_counter >= 7 {
-                    p.man.gattack_counter = 0;
+                if std::mem::take(&mut p.man.next_waypoint) {
                     if p.pilot.cur + 1 < p.pilot.way.len() {
                         p.pilot.cur += 1;
                     }
@@ -1076,6 +1256,7 @@ impl Traffic {
                 }
             }
         }
+        self.ground_attack_end(group_end);
         // The flights' cover orders (`coverClose` …), applied to the other aircraft in place
         // order.
         for (wing, cover, lead) in orders {
@@ -1286,6 +1467,88 @@ fn decide(
                 p.man.set_maneuver(WAYPOINT);
             }
         }
+    }
+}
+
+/// What a pilot does about its ground target (`setTaskAndManeuver`, ground task).
+enum GroundOrder {
+    Attack(i32),
+    /// Not armed for it: back on the route.
+    Route,
+    /// The target is proof against our weapons: on to the next waypoint.
+    Skip,
+    OutOfAmmo,
+}
+
+/// The runtime's choice of ground attack by weapons and target (`AirGroup.setTaskAndManeuver`,
+/// task `ATTACK_GROUND`).
+fn ground_attack_kind(p: &AiPlane, ship: bool, armoured: bool, last: bool, agl: f64) -> GroundOrder {
+    // A ground attack on the last waypoint is a one-way trip.
+    if last {
+        return GroundOrder::Attack(46);
+    }
+    let stores = || p.stores.iter().filter(|s| s.count != 0);
+    let guns = || p.guns.iter().filter(|g| g.ammo > 0);
+    let rockets = stores().any(|s| s.trigger == 2);
+    let cannon = guns().any(|g| g.spec.bullets.first().is_some_and(|b| b.mass > 0.05));
+    // `getWeaponMass`: everything left aboard.
+    let mass: f64 = stores().map(|s| s.spec.mass * s.count.max(1) as f64).sum::<f64>()
+        + guns()
+            .map(|g| g.spec.bullets.first().map_or(0.0, |b| b.mass) * g.ammo as f64)
+            .sum::<f64>();
+    if mass < 1.0 || (!rockets && !cannon && mass < 7.0) {
+        return GroundOrder::OutOfAmmo;
+    }
+    if armoured {
+        let heaviest = stores()
+            .map(|s| s.spec.mass)
+            .chain(guns().filter_map(|g| g.spec.bullets.first().map(|b| b.mass)))
+            .fold(0.0, f64::max);
+        if heaviest < 0.08 || (ship && heaviest < 0.55) {
+            return GroundOrder::Skip;
+        }
+    }
+    if let Some(b) = stores().find(|s| s.trigger == 3) {
+        return GroundOrder::Attack(if b.spec.torpedo.is_some() {
+            if ship { 51 } else { 43 }
+        } else if b.spec.mass < 10.0 {
+            52
+        } else if p.man.dive_bomber && agl > 1200.0 {
+            50
+        } else {
+            43
+        });
+    }
+    if p.man.fighter || p.stormovik {
+        GroundOrder::Attack(43)
+    } else {
+        GroundOrder::Route
+    }
+}
+
+/// `AirGroup.waitGroup`: with another aircraft of the flight still fighting (not the one
+/// following us), circle it (`BE_NEAR`, task `WAIT`); otherwise back to the route. Returns
+/// whether someone was found.
+fn wait_group(p: &mut AiPlane, mates: &[(usize, usize, i32, bool)]) -> bool {
+    use crate::maneuver::{TASK_ATTACK_AIR, TASK_ATTACK_GROUND, TASK_DEFENCE};
+    let mut sorted = mates.to_vec();
+    sorted.sort_by_key(|m| m.0);
+    let other = sorted.iter().find(|&&(slot, _, task, ok)| {
+        slot != p.slot
+            && slot != p.slot + 1
+            && ok
+            && matches!(task, TASK_ATTACK_GROUND | TASK_ATTACK_AIR | TASK_DEFENCE)
+    });
+    p.man.clear_stack();
+    if let Some(&(_, id, _, _)) = other {
+        p.man.air_client = Some(id);
+        p.man.set_task(crate::maneuver::TASK_WAIT);
+        p.man.set_maneuver(59);
+        true
+    } else {
+        p.man.set_task(crate::maneuver::TASK_FLY_WAYPOINT);
+        p.man.set_maneuver(crate::maneuver::NONE);
+        false
     }
 }
 

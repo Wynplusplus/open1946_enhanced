@@ -32,6 +32,13 @@ yet. OpenIL2's columns:
   `40·PanzerBodyTop` kg (at least 0.08 kg) destroys a vehicle; ships need 30 kg.
 - Wrecks stay, sunk a little and tilted. The rest of the column drives on.
 
+`[NStationary]` vehicles, guns and ships (`vehicles.stationary.Stationary$…`,
+`vehicles.artillery.Artillery$…`, `ships.Ship$…`) are fixed units of one each, named after the
+object, with the object's army. They take hits and blasts like column units; a destroyed gun
+stops firing. A unit is *armoured* (proof against rifle-calibre rounds, the runtime's
+`HITBY_MASK` −2) when its thinnest plate (`PanzerBodyBack`, `…Top`, `…Side`, `PanzerHeadTop`,
+0.001 m when not given) is over 15 mm; ships always are.
+
 ## Anti-aircraft fire (OpenIL2's own design)
 Stationary artillery of `[NStationary]` (`vehicles.artillery.Artillery$…`) whose `technics.ini`
 entry has a `Gun` and `GunMaxPitch` of 45° or more is anti-aircraft. The army is the object's army

@@ -24,6 +24,9 @@ struct UnitClass {
     ship: bool,
     /// Armour, m (`PanzerBodyTop`; ships: none, they take blasts only).
     armour: f64,
+    /// Proof against rifle-calibre rounds (`HITBY_MASK` −2: the thinnest plate over 15 mm,
+    /// and all ships).
+    armoured: bool,
     /// Flight deck of airport ships (carriers).
     deck: Option<crate::deck::Deck>,
 }
@@ -47,6 +50,8 @@ pub struct Column {
     waited: Vec<bool>,
     wait_left: f64,
     pub units: Vec<Unit>,
+    /// A mission's `[NStationary]` object: one unit that never moves.
+    pub fixed: bool,
 }
 
 pub struct Ground {
@@ -75,6 +80,19 @@ impl il2_fm::gear::Ground for Surface<'_> {
                 .collect()
         })
     }
+}
+
+/// `[NStationary]` classes that become fixed ground units (vehicles, guns, ships).
+pub fn stationary_unit(class: &str) -> bool {
+    matches!(
+        class.split('$').next().unwrap_or(""),
+        "vehicles.stationary.Stationary" | "vehicles.artillery.Artillery" | "ships.Ship"
+    )
+}
+
+/// Whether a mission places any fixed ground units.
+pub fn has_stationary_units(m: &Mission) -> bool {
+    m.stationary.iter().any(|s| stationary_unit(&s.class))
 }
 
 fn ini(vfs: &Vfs, p: &str) -> SectFile {
@@ -140,6 +158,7 @@ impl Ground {
                 s: 0.0,
                 wait_left: 0.0,
                 units,
+                fixed: false,
             };
             // A column starts drawn out behind its first point; a ship starts on it
             // (`BigshipGeneric.setMovablePosition` at mission time 0).
@@ -152,6 +171,46 @@ impl Ground {
             };
             g.columns.push(col);
         }
+        // `[NStationary]` vehicles, guns and ships: single fixed units.
+        for st in &m.stationary {
+            if !stationary_unit(&st.class) {
+                continue;
+            }
+            let class = format!("com.maddox.il2.objects.{}", st.class);
+            let idx = *by_name.entry(class.clone()).or_insert_with(|| {
+                let uc = unit_class(vfs, &classes_db, &technics, &ships, &class, mesh_key)?;
+                g.classes.push(uc);
+                Some(g.classes.len() - 1)
+            });
+            let Some(i) = idx else {
+                continue;
+            };
+            // Mission yaw is clockwise.
+            let yaw = (-st.yaw).to_radians();
+            g.columns.push(Column {
+                name: st.name.clone(),
+                army: st.flag.clamp(0, 255) as u8,
+                road: vec![RoadPoint {
+                    x: st.x,
+                    y: st.y,
+                    width: 0.0,
+                    wait: 0.0,
+                    speed: None,
+                }],
+                s: 0.0,
+                waited: vec![false],
+                wait_left: 0.0,
+                units: vec![Unit {
+                    class: i,
+                    alive: true,
+                    pos: DVec3::new(st.x, st.y, 0.0),
+                    yaw,
+                    vel: DVec3::ZERO,
+                    gpu: None,
+                }],
+                fixed: true,
+            });
+        }
         let n: usize = g.columns.iter().map(|c| c.units.len()).sum();
         eprintln!(
             "ground: {} columns, {n} units, {} classes ({skipped} columns skipped)",
@@ -160,7 +219,7 @@ impl Ground {
         );
         g.place_all(field);
         // Moving from the start (ships carry the aircraft on their decks).
-        for col in &mut g.columns {
+        for col in g.columns.iter_mut().filter(|c| !c.fixed) {
             let (i, _) = segment_at(&col.road, col.s);
             let lead = &g.classes[col.units[0].class];
             let speed = col.road[i].speed.unwrap_or(lead.speed).max(0.5);
@@ -192,6 +251,14 @@ impl Ground {
 
     fn place_all(&mut self, field: &HeightField) {
         for col in &mut self.columns {
+            if col.fixed {
+                for u in &mut col.units {
+                    if !self.classes[u.class].ship {
+                        u.pos.z = field.height_at(u.pos.x, u.pos.y);
+                    }
+                }
+                continue;
+            }
             let mut back = 0.0;
             for u in &mut col.units {
                 let c = &self.classes[u.class];
@@ -338,6 +405,91 @@ impl Ground {
             }
         }
         None
+    }
+
+    /// Every unit with its id: (id, column, unit).
+    pub fn units(&self) -> impl Iterator<Item = (usize, &Column, &Unit)> {
+        self.columns
+            .iter()
+            .flat_map(|c| c.units.iter().map(move |u| (c, u)))
+            .enumerate()
+            .map(|(k, (c, u))| (ID_BASE + k, c, u))
+    }
+
+    /// Live unit `id` as a target for the AI.
+    pub fn target(&self, id: usize) -> Option<crate::maneuver::GroundTarget> {
+        let (_, col, u) = self.units().nth(id.checked_sub(ID_BASE)?)?;
+        if !u.alive {
+            return None;
+        }
+        let (radius, ship) = self.unit_size(u);
+        Some(crate::maneuver::GroundTarget {
+            pos: u.pos,
+            vel: u.vel,
+            radius,
+            ship,
+            fixed: col.fixed,
+        })
+    }
+
+    /// Whether unit `id` is proof against rifle-calibre rounds (`HitbyMask() & 1 == 0`).
+    pub fn armoured(&self, id: usize) -> bool {
+        self.units()
+            .nth(id.wrapping_sub(ID_BASE))
+            .is_some_and(|(_, _, u)| self.classes[u.class].armoured)
+    }
+
+    /// The column called `name`.
+    pub fn column(&self, name: &str) -> Option<&Column> {
+        self.columns.iter().find(|c| c.name == name)
+    }
+
+    /// `War.GetRandomFromChief`: a random live unit of column `name` (after a few random tries,
+    /// the first live one).
+    pub fn random_from_chief(&self, name: &str, rng: &mut crate::weapons::Rng) -> Option<usize> {
+        let first = self.units().position(|(_, c, _)| c.name == name)?;
+        let col = &self.columns.iter().find(|c| c.name == name)?;
+        let n = col.units.len();
+        for _ in 0..n {
+            let k = ((rng.uniform() * n as f64) as usize).min(n - 1);
+            if col.units[k].alive {
+                return Some(ID_BASE + first + k);
+            }
+        }
+        col.units
+            .iter()
+            .position(|u| u.alive)
+            .map(|k| ID_BASE + first + k)
+    }
+
+    /// `NearestTargets.getEnemy` (any kind): one of the 32 nearest live units of another
+    /// side (not neutral) within `radius` of `p`, picked at random.
+    pub fn nearest_enemy(
+        &self,
+        p: DVec3,
+        radius: f64,
+        army: u8,
+        rng: &mut crate::weapons::Rng,
+    ) -> Option<usize> {
+        let mut near: Vec<(f64, usize)> = self
+            .units()
+            .filter(|(_, c, u)| u.alive && c.army != 0 && c.army != army)
+            .map(|(id, _, u)| ((u.pos - p).length_squared(), id))
+            .filter(|&(d, _)| d <= radius * radius)
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        near.truncate(32);
+        if near.is_empty() {
+            return None;
+        }
+        let k = ((rng.uniform() * near.len() as f64) as usize).min(near.len() - 1);
+        Some(near[k].1)
+    }
+
+    /// Whether column `name`'s unit still lives (stationary guns).
+    pub fn alive(&self, name: &str) -> bool {
+        self.column(name)
+            .is_some_and(|c| c.units.iter().any(|u| u.alive))
     }
 
     /// A unit's collision radius (half its footprint's diagonal) and whether it is a ship.
@@ -557,6 +709,7 @@ fn unit_class(
             .map(f64::from)
     };
     let mut airport = false;
+    let mut armoured = true;
     let (him, speed, spacing, ship, armour) = if class.contains(".ships.") {
         let s = ships.section(short)?;
         airport = num(s, "IsAirport").is_some_and(|v| v != 0.0);
@@ -573,6 +726,11 @@ fn unit_class(
             .or_else(|| s.get("MeshSummer"))?
             .trim()
             .to_owned();
+        armoured = ["PanzerBodyBack", "PanzerBodyTop", "PanzerBodySide", "PanzerHeadTop"]
+            .iter()
+            .map(|k| num(s, k).unwrap_or(0.001))
+            .fold(f64::MAX, f64::min)
+            > 0.015;
         (
             mesh,
             num(s, "SpeedAverage").map_or(20.0, |v| v / 3.6),
@@ -586,6 +744,7 @@ fn unit_class(
             let l = s.to_ascii_lowercase();
             l.starts_with("3do/") && (l.ends_with(".him") || l.ends_with(".sim"))
         })?;
+        armoured = false;
         (mesh, 40.0 / 3.6, 18.0, false, 0.008)
     };
     let mut loader = Loader::new(vfs);
@@ -627,6 +786,7 @@ fn unit_class(
         spacing,
         ship,
         armour,
+        armoured,
         deck,
     })
 }

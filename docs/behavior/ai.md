@@ -488,9 +488,37 @@ within 12 km of that flight's lead:
 
 ### Ground attack
 
-A flight within 5 km of a `GATTACK` waypoint that names a target starts the ground task. Each
-pilot keeps its own target (`target_ground`) until the attack ends, even after the flight's
-waypoint moves on. The maneuver depends on what the pilot carries:
+**Finding targets** (`AirGroup`, `setGTargMode`, `setGAttackObject`). Within 5 km of a
+`GATTACK` waypoint the leader looks for a target:
+- a column or ship named by the waypoint: each pilot takes a random live unit of it;
+- a named stationary vehicle or gun: one of the (up to 32) nearest enemy units within 200 m of
+  it, at random;
+- if the named target is gone, or none is named, or it was found only beyond 12 km and the
+  leader is within 1500 m of the waypoint: one of the nearest enemy units (not neutral) within
+  800 m of the waypoint.
+
+Found, the flight starts the ground task. Every pilot free to act (on the route, in formation,
+circling, done with a pass) takes a target the same way when it has none, its own is destroyed
+or more than 4 km away. Each pilot keeps its own target (`target_ground`). A pilot that finds
+nothing, or is out of weapons, circles another aircraft of the flight still fighting
+(`waitGroup`: `BE_NEAR` 59 with task `WAIT`; not the aircraft following it); with none, it
+returns to the route, and a leader then ends the attack.
+
+The attack ends when every aircraft is waiting, any pilot has made 7 passes
+(`gattackCounter`), or the targets ran out after some were found. The flight then returns to
+the route, past the attack waypoint.
+
+**Weapons** (`setTaskAndManeuver`, task `ATTACK_GROUND`):
+- a `GATTACK` as the last waypoint: kamikaze (46);
+- out of weapons: everything left aboard (`getWeaponMass`, bombs and rounds) under 1 kg, or
+  under 7 kg without rockets or cannon (rounds over 50 g);
+- an armoured target needs the heaviest round or store at 80 g or more (550 g for ships),
+  otherwise the pilot skips to the next waypoint;
+- bombs: torpedoes attack ships (51) and anything else as level bombing (43); bombs under
+  10 kg are strewn (52); a dive bomber above 1200 m dives (50); otherwise 43;
+- no bombs: fighters and attack aircraft strafe (43); others keep to the route.
+
+The maneuver depends on what the pilot carries:
 - **Dive bomber** (`TypeDiveBomber`) with bombs, above 1200 m: `DIVE_BOMB` (50).
   - It runs in level to `man1Dist` from the target (400 m below 1200 m, 50 m above 4500 m,
     linear between), with an aim point raised by a random 60–350 m.

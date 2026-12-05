@@ -24,6 +24,9 @@ pub struct Battery {
     count: u32,
     /// Owner id of its rounds (`hitbox::Target::id` space).
     pub id: usize,
+    /// The mission object's name; a destroyed gun stops firing.
+    pub name: String,
+    pub alive: bool,
 }
 
 impl Battery {
@@ -74,6 +77,8 @@ pub fn batteries(
         out.push(Battery {
             pos: DVec3::new(s.x, s.y, z),
             army: s.flag.clamp(0, 255) as u8,
+            name: s.name.clone(),
+            alive: true,
             spec,
             reach: num("AttackMaxDistance", 2000.0),
             ceiling: num("AttackMaxHeight", 2000.0),
@@ -99,7 +104,7 @@ pub fn step(
     rng: &mut Rng,
     bullets: &mut Vec<Bullet>,
 ) {
-    for b in batteries.iter_mut() {
+    for b in batteries.iter_mut().filter(|b| b.alive) {
         b.cooldown -= dt;
         b.next_shot -= dt;
         let target = aircraft

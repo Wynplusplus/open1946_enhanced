@@ -12,6 +12,7 @@ pub fn add_mission(
     fms: &il2_data::FlightModels,
     m: &Mission,
     statics_ini: &SectFile,
+    units_in_ground: bool,
 ) {
     let ini = |p: &str| vfs.read(p).map(|d| SectFile::parse(&d)).unwrap_or_default();
     let technics = ini("com/maddox/il2/objects/technics.ini");
@@ -28,6 +29,10 @@ pub fn add_mission(
         let Some((kind, short)) = s.class.split_once('$') else {
             continue;
         };
+        // Vehicles, guns and ships are ground units when the game runs them (`ground.rs`).
+        if units_in_ground && crate::ground::stationary_unit(&s.class) {
+            continue;
+        }
         // Mission yaw is clockwise.
         let yaw = -s.yaw;
         let placed = match kind {
@@ -192,7 +197,7 @@ mod tests {
         for f in &files {
             let m = il2_formats::mission::Mission::parse(&std::fs::read(f).unwrap());
             b.skipped.clear();
-            super::add_mission(&mut b, &vfs, &fms, &m, &statics_ini);
+            super::add_mission(&mut b, &vfs, &fms, &m, &statics_ini, false);
             bad.extend(b.skipped.iter().filter(|c| !effect(c)).cloned());
         }
         assert!(

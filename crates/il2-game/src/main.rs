@@ -429,48 +429,6 @@ fn aircraft_blasts(
     });
 }
 
-/// Where the mission's named ground targets are now: columns (their lead unit still alive) and
-/// stationary objects.
-fn target_names(
-    m: Option<&il2_formats::mission::Mission>,
-    g: Option<&ground::Ground>,
-) -> std::collections::HashMap<String, maneuver::GroundTarget> {
-    let mut out = std::collections::HashMap::new();
-    if let Some(m) = m {
-        for s in &m.stationary {
-            let ship = s.class.starts_with("ships.");
-            out.insert(
-                s.name.clone(),
-                maneuver::GroundTarget {
-                    pos: DVec3::new(s.x, s.y, 0.0),
-                    vel: DVec3::ZERO,
-                    radius: if ship { 60.0 } else { 5.0 },
-                    ship,
-                    fixed: true,
-                },
-            );
-        }
-    }
-    if let Some(g) = g {
-        for c in &g.columns {
-            if let Some(u) = c.units.iter().find(|u| u.alive) {
-                let (radius, ship) = g.unit_size(u);
-                out.insert(
-                    c.name.clone(),
-                    maneuver::GroundTarget {
-                        pos: u.pos,
-                        vel: u.vel,
-                        radius,
-                        ship,
-                        fixed: false,
-                    },
-                );
-            }
-        }
-    }
-    out
-}
-
 /// Gunfire and blasts on ground units; destroyed ones burst into flames.
 fn ground_hits(combat: &mut Combat, ground: &mut ground::Ground, view: &mut view::WorldView) {
     let mut killed = Vec::new();
@@ -1547,6 +1505,11 @@ impl Game {
                 if !self.sim.structure.destroyed {
                     flying.push((self.sim.pos, self.sim.vel, self.player_army));
                 }
+                if let Some(g) = self.ground.as_ref() {
+                    for b in &mut self.flak {
+                        b.alive = b.alive && (g.column(&b.name).is_none() || g.alive(&b.name));
+                    }
+                }
                 flak::step(
                     &mut self.flak,
                     &flying,
@@ -1603,7 +1566,6 @@ impl Game {
                     t.player_army,
                     !self.sim.structure.destroyed,
                 );
-                let names = target_names(self.mission.as_ref(), self.ground.as_ref());
                 t.step(
                     field,
                     self.ground.as_ref(),
@@ -1612,7 +1574,6 @@ impl Game {
                     &mut self.combat.rng,
                     &mut self.combat.bullets,
                     &mut self.combat.projectiles,
-                    &|n| names.get(n).cloned(),
                 );
                 t.update_trails(&mut self.view.effects);
                 for (at, power) in std::mem::take(&mut t.booms) {
@@ -2640,10 +2601,11 @@ fn main() {
     };
     let mut columns = mission
         .as_ref()
-        .filter(|m| !args.no_ai && !m.chiefs.is_empty())
+        .filter(|m| !args.no_ai && (!m.chiefs.is_empty() || ground::has_stationary_units(m)))
         .map(|m| {
             ground::Ground::from_mission(&vfs, &fms, m, &field, &objects::season(&vfs, &args.map))
         });
+    let units_in_ground = columns.is_some();
     let mut traffic = mission.as_ref().filter(|_| !args.no_ai).map(|m| {
         traffic::Traffic::from_mission(
             &vfs,
@@ -2702,7 +2664,7 @@ fn main() {
         b.add_map(&vfs, &args.map, &statics_ini)
             .unwrap_or_else(|e| fail(e));
         if let Some(m) = &mission {
-            mission_objects::add_mission(&mut b, &vfs, &fms, m, &statics_ini);
+            mission_objects::add_mission(&mut b, &vfs, &fms, m, &statics_ini, units_in_ground);
         }
         b.finish()
     };
@@ -2968,6 +2930,11 @@ fn main() {
                 if !sim.structure.destroyed {
                     flying.push((sim.pos, sim.vel, player_army));
                 }
+                if let Some(g) = columns.as_ref() {
+                    for b in &mut batteries {
+                        b.alive = b.alive && (g.column(&b.name).is_none() || g.alive(&b.name));
+                    }
+                }
                 flak::step(
                     &mut batteries,
                     &flying,
@@ -3011,7 +2978,6 @@ fn main() {
             }
             if let Some(t) = traffic.as_mut() {
                 let pl = (sim.pos, sim.vel, t.player_army, !sim.structure.destroyed);
-                let names = target_names(mission.as_ref(), columns.as_ref());
                 t.step(
                     &field,
                     columns.as_ref(),
@@ -3020,7 +2986,6 @@ fn main() {
                     &mut combat.rng,
                     &mut combat.bullets,
                     &mut combat.projectiles,
-                    &|n| names.get(n).cloned(),
                 );
                 t.update_trails(&mut view.effects);
             }
@@ -3427,7 +3392,6 @@ fn bomb_test(
             &mut rng,
             &mut bullets,
             &mut projectiles,
-            &|_| None,
         );
         for (at, power, _) in
             weapons::fly(&mut projectiles, TICK, &field, &mut objects, &mut rng, None)
