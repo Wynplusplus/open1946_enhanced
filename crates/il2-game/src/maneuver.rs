@@ -219,8 +219,12 @@ pub struct World<'a> {
     pub army: u8,
     pub my_id: usize,
     pub time_ms: u64,
-    /// The ground target (`target_ground`): position and velocity.
-    pub ground_target: Option<(DVec3, DVec3)>,
+    /// The ground target (`target_ground`).
+    pub ground_target: Option<GroundTarget>,
+    /// The torpedo on the racks, if that is what they hold.
+    pub torpedo: Option<crate::weapons::TorpedoSpec>,
+    /// Open water below us.
+    pub over_water: bool,
     /// Bombs left on the racks.
     pub has_bombs: bool,
     /// The current waypoint is a bombing point without a particular target, and the
@@ -342,6 +346,8 @@ pub struct Maneuver {
     shooting_deviation: f64,
     wander: DVec3,
     wander_new: DVec3,
+    /// Torpedo run: the side we come in from, and the aim's scatter.
+    direc: bool,
     /// The pilot is done with the waypoint (the caller moves on).
     pub next_waypoint: bool,
     follow_targ_shift: DVec3,
@@ -440,6 +446,7 @@ impl Maneuver {
             shooting_deviation: 6.0,
             wander: DVec3::ZERO,
             wander_new: DVec3::ZERO,
+            direc: false,
             next_waypoint: false,
             follow_targ_shift: DVec3::ZERO,
             follow_cur_shift: DVec3::ZERO,
@@ -705,6 +712,17 @@ fn rot_z(v: DVec3, a: f64) -> DVec3 {
         v.x * a.sin() + v.y * a.cos(),
         v.z,
     )
+}
+
+/// A ground target as the AI sees it: where it is and goes, its collision radius, whether it is
+/// a ship, and whether it never moves (a stationary object).
+#[derive(Clone, Copy, Debug)]
+pub struct GroundTarget {
+    pub pos: DVec3,
+    pub vel: DVec3,
+    pub radius: f64,
+    pub ship: bool,
+    pub fixed: bool,
 }
 
 /// Wraps degrees into −180..180.
@@ -1260,15 +1278,18 @@ impl Maneuver {
                     }
                 }
             }
-            43 | 50 => {
-                let Some((tp, tv)) = world.ground_target else {
+            43 | 50 | 51 => {
+                let Some(gt) = world.ground_target else {
                     self.next_waypoint = true;
                     self.task = TASK_FLY_WAYPOINT;
                     self.push(PULL_UP);
                     self.pop();
                     return;
                 };
-                if self.maneuver == 50 {
+                let (tp, tv) = (gt.pos, gt.vel);
+                if self.maneuver == 51 {
+                    self.ground_attack_torpedo(fm, world, gt, dt);
+                } else if self.maneuver == 50 {
                     self.ground_attack_dive_bomber(fm, world, tp, tv, dt);
                     if self.mn_time > 120.0 {
                         self.set_speed_mode(6);
@@ -2274,6 +2295,137 @@ impl Maneuver {
         } else {
             fm.ct.elevator -= 0.2 * dt;
         }
+    }
+
+    /// `groundAttackTorpedo` (51): swing out 3 km to the target's beam, come in at the drop
+    /// height and speed, lead the ship by the torpedo's run and drop inside 800 m, then break
+    /// away level.
+    fn ground_attack_torpedo(&mut self, fm: &mut Fm, world: &World, gt: GroundTarget, dt: f64) {
+        let Some(t) = world.torpedo.clone() else {
+            self.next_waypoint = true;
+            self.set_maneuver(NONE);
+            return;
+        };
+        self.max_g = 5.0;
+        self.max_aoa = 8.0;
+        self.set_speed_mode(4);
+        self.sm_const_speed = t.drop_speed / 3.7;
+        let drop_alt = t.drop_altitude + 10.0;
+        let mut size = 0.0;
+        let mut high = 0.0;
+        let rel = gt.pos - fm.s.pos;
+        if self.first {
+            self.vtarg = gt.pos;
+            self.submaneuver = 0;
+        }
+        if self.submaneuver == 1 && self.sub_man_count == 0 {
+            // Out to the beam: 3 km to the side of the target's course, on our side of it.
+            let mut along = gt.pos - self.vtarg;
+            if along.length() > 1.0e-4 {
+                along = along.normalize();
+            }
+            let mut side = DVec3::new(along.y * 3000.0, -along.x * 3000.0, 0.0);
+            self.direc = side.dot(rel) > 0.0;
+            if self.direc {
+                side = -side;
+            }
+            self.vtarg += side;
+            self.vtarg.x += gt.vel.x * 80.0;
+            self.vtarg.y += gt.vel.y * 80.0;
+            self.vtarg.z = 80.0;
+            let k = 3.5 - self.skill as f64;
+            self.targ_dev = DVec3::new(
+                self.rnd.range(-16.0, 16.0) * k,
+                self.rnd.range(-16.0, 16.0) * k,
+                0.0,
+            );
+        }
+        if self.submaneuver == 2 {
+            // Lead the ship by the torpedo's run to it.
+            if gt.radius > 80.0 {
+                size = 50.0;
+            }
+            if gt.radius > 130.0 {
+                size = 100.0;
+            }
+            if gt.radius < 25.0 {
+                size = -50.0;
+            }
+            let mut run = 950.0;
+            if drop_alt > 110.0 {
+                high = drop_alt;
+                run += drop_alt * 0.4;
+            }
+            let throw = (0.204 * fm.s.pos.z.max(0.0)).sqrt() * fm.speed();
+            let lead = (run + size - throw) / t.velocity.max(1.0);
+            self.vtarg = gt.pos + DVec3::new(gt.vel.x * lead, gt.vel.y * lead, 0.0);
+            self.vtarg.z = drop_alt;
+            if fm.s.pos.z < 30.0 {
+                self.vtarg.z += 3.0 * (30.0 - fm.s.pos.z);
+            }
+            self.vtarg += self.targ_dev;
+        }
+        let ve = self.vtarg - fm.s.pos;
+        let dist = ve.length();
+        if self.alt < drop_alt - 5.0 {
+            if fm.s.vel.z < 0.0 {
+                fm.s.vel.z += (drop_alt - self.alt) * 0.25;
+            }
+            if self.alt < 8.0 || (self.alt < 20.0 && dist < 75.0) {
+                self.set_maneuver(PULL_UP);
+            }
+        } else if self.alt > drop_alt + 5.0 && self.submaneuver == 1 && fm.s.vel.z > 0.0 {
+            fm.s.vel.z -= 1.0;
+        }
+        match self.submaneuver {
+            0 => {
+                self.sub_man_count += 1;
+                if self.sub_man_count > 60 {
+                    self.submaneuver += 1;
+                    self.sub_man_count = 0;
+                }
+            }
+            1 => {
+                self.set_speed_mode(4);
+                self.sub_man_count += 1;
+                if dist < 1200.0 || (dist < 2000.0 && gt.fixed) {
+                    self.submaneuver += 1;
+                    self.sub_man_count = 0;
+                }
+            }
+            2 => {
+                self.set_speed_mode(4);
+                let reach = t.velocity * t.travel_time - 150.0;
+                if dist < 800.0 + size + high || (gt.fixed && dist < reach && world.over_water) {
+                    self.bombs_out = true;
+                    self.set_speed_mode(6);
+                    self.next_waypoint = true;
+                    self.submaneuver += 1;
+                    self.sub_man_count = 0;
+                }
+            }
+            _ => {
+                self.set_speed_mode(9);
+                self.sub_man_count += 1;
+                if self.sub_man_count > 150 {
+                    self.task = TASK_FLY_WAYPOINT;
+                    self.push(NONE);
+                    self.push(8);
+                    self.pop();
+                    self.submaneuver = 0;
+                    self.sub_man_count = 0;
+                }
+            }
+        }
+        let mut body = fm.to_body(ve);
+        if self.submaneuver == 3 {
+            body = DVec3::new(1.0, 0.09, if self.sub_man_count < 20 { 0.03 } else { 0.01 });
+            if !self.direc {
+                body.y = -body.y;
+            }
+        }
+        self.ve = body.normalize_or_zero();
+        self.turn_to_direction(fm, dt);
     }
 
     /// `groundAttackShallowDive`: a fighter-bomber's glide onto the target from 250 m above,

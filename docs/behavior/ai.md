@@ -445,6 +445,20 @@ waypoint moves on. The maneuver depends on what the pilot carries:
   - They break off (100, 10, 55) after 200 steps once close, or below 40 m (80 m for attack
     aircraft). Terrain in the way sends them round again (38).
   - After seven passes they go on to the next waypoint.
+- **Torpedo carriers** against a ship: `TORPEDO_ATTACK` (51).
+  - For a second they fly on.
+  - Then they head for a point 3 km off the target's beam, on their own side of its course,
+    80 s ahead of it, at 80 m. They hold the drop height (`dropAltitude + 10`) and fly at
+    `dropSpeed / 3.7` m/s.
+  - Within 1200 m of that point (2 km for a stationary target) they turn in. They aim at the
+    ship led by `(950 + size − throw) / velocity` seconds, where `throw = speed·√(0.204·z)`,
+    `size` is +50 m for a radius over 80 m, +100 m over 130 m and −50 m under 25 m, and the drop
+    height adds `0.4·drop` above 110 m. The aim scatters by ±16 m × (3.5 − skill).
+  - They drop inside `800 + size` m of the aim (a stationary target: within the torpedo's run
+    less 150 m, over water) and break away level and sideways at full power. After 150 steps
+    they go back to the route.
+  - Below the drop height their sink is checked by a quarter of the shortfall per step. Below
+    8 m, or below 20 m within 75 m of the aim, they pull up.
 - **Other aircraft without bombs** keep to the route.
 
 A bombing waypoint without a target makes a level bomber release on the route when the

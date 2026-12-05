@@ -466,6 +466,21 @@ pub struct OrdnanceSpec {
     pub time_life: f64,
     /// Seconds between releases from one slot.
     pub shot_step: f64,
+    /// Torpedoes run in the water once they enter it.
+    pub torpedo: Option<TorpedoSpec>,
+}
+
+/// A torpedo's run (`Torpedo`): speed, how long it runs, the push it gets on release, the time
+/// in water before it is armed, and the drop the AI flies for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TorpedoSpec {
+    pub velocity: f64,
+    pub travel_time: f64,
+    pub starting_speed: f64,
+    pub arming_time: f64,
+    /// km/h and m.
+    pub drop_speed: f64,
+    pub drop_altitude: f64,
 }
 
 /// A bomb rack or rocket rail with its remaining rounds.
@@ -490,6 +505,8 @@ pub struct Projectile {
     mass: f64,
     dm: f64,
     t: f64,
+    /// Running in the water (torpedoes), and since when.
+    running: Option<f64>,
 }
 
 fn num(p: &HashMap<String, Value>, k: &str, d: f64) -> f64 {
@@ -511,6 +528,19 @@ pub fn ordnance(classes: &il2_data::Classes, gun: &str) -> Option<OrdnanceSpec> 
     };
     let p = classes.class_properties(round);
     let mass = num(&p, "massa", 6.8);
+    let torpedo = classes
+        .lineage(round)
+        .iter()
+        .any(|c| c == "Torpedo")
+        .then(|| TorpedoSpec {
+            velocity: num(&p, "velocity", 1.0),
+            // Whole seconds, as the runtime truncates them to milliseconds.
+            travel_time: num(&p, "traveltime", 1.0).trunc(),
+            starting_speed: num(&p, "startingspeed", 0.0),
+            arming_time: num(&p, "armingTime", 1.0).trunc(),
+            drop_speed: num(&p, "dropSpeed", 370.0),
+            drop_altitude: num(&p, "dropAltitude", 50.0),
+        });
     Some(OrdnanceSpec {
         name: gun.to_owned(),
         rocket,
@@ -528,6 +558,7 @@ pub fn ordnance(classes: &il2_data::Classes, gun: &str) -> Option<OrdnanceSpec> 
         time_fire: num(&p, "timeFire", 4.0),
         time_life: num(&p, "timeLife", if rocket { 45.0 } else { 120.0 }),
         shot_step: 1.0 / num(&gp, "shotFreq", 1.0).max(0.001),
+        torpedo,
     })
 }
 
@@ -623,6 +654,7 @@ pub fn release(
                 mass: sp.mass,
                 dm,
                 t: 0.0,
+                running: None,
             });
         } else {
             let k = 0.04;
@@ -645,6 +677,7 @@ pub fn release(
                 angle *= f;
             }
             let mass = sp.mass * (1.0 + 0.06 * rng.uniform());
+            let vel = vel + fwd * sp.torpedo.as_ref().map_or(0.0, |t| t.starting_speed);
             out.push(Projectile {
                 spec: sp.clone(),
                 pos: at,
@@ -655,6 +688,7 @@ pub fn release(
                 mass,
                 dm: 0.0,
                 t: 0.0,
+                running: None,
             });
         }
     }
@@ -682,6 +716,10 @@ pub fn fly(
     let mut i = 0;
     while i < projectiles.len() {
         let p = &mut projectiles[i];
+        if p.running.is_some() {
+            i += 1;
+            continue;
+        }
         p.prev = p.pos;
         p.t += dt;
         let sp = p.spec.clone();
@@ -749,6 +787,18 @@ pub fn fly(
         } else {
             None
         };
+        if let (Some(at), Some(_)) = (at, &sp.torpedo) {
+            // A torpedo that meets the water runs on; on land or against an object it breaks up.
+            if hit_obj.is_none() && field.is_water(at.x, at.y) {
+                p.pos = at;
+                p.vel.z = 0.0;
+                p.running = Some(p.t);
+                i += 1;
+            } else {
+                projectiles.swap_remove(i);
+            }
+            continue;
+        }
         if let Some(at) = at {
             if sp.power > 0.0 {
                 let killed = objects.explode(at, sp.power, sp.radius.max(1.0), rng);
@@ -764,6 +814,62 @@ pub fn fly(
                     });
                 }
             }
+            projectiles.swap_remove(i);
+            continue;
+        }
+        i += 1;
+    }
+    booms
+}
+
+/// Runs the torpedoes in the water one step (`Torpedo.interpolateTick`).
+///
+/// A torpedo eases to its running speed by 1 % a tick and runs straight on. It explodes on a ship
+/// (`ship_at` gives the ship's centre) or a map object once armed, and harmlessly at the end of
+/// its run or when it leaves the water. Before it is armed it breaks up on what it meets. Returns
+/// the explosions as `fly` does.
+pub fn run_torpedoes(
+    projectiles: &mut Vec<Projectile>,
+    dt: f64,
+    field: &HeightField,
+    objects: &mut crate::objects::MapObjects,
+    rng: &mut Rng,
+    ship_at: &dyn Fn(DVec3) -> Option<DVec3>,
+) -> Vec<(DVec3, f64, usize)> {
+    let mut booms = Vec::new();
+    let mut i = 0;
+    while i < projectiles.len() {
+        let p = &mut projectiles[i];
+        let (Some(since), Some(t)) = (p.running, p.spec.torpedo.clone()) else {
+            i += 1;
+            continue;
+        };
+        p.prev = p.pos;
+        p.t += dt;
+        let k = dt / 0.03;
+        let speed = p.vel.length();
+        if speed > t.velocity {
+            p.vel *= 0.99f64.powf(k);
+        } else if speed < t.velocity {
+            p.vel *= 1.01f64.powf(k);
+        }
+        p.pos += p.vel * dt;
+        let armed = p.t - since >= t.arming_time;
+        let hit = ship_at(p.pos).or_else(|| objects.hit(p.prev, p.pos).map(|(_, at)| at));
+        let end = p.t > t.travel_time || !field.is_water(p.pos.x, p.pos.y);
+        let at = match hit {
+            Some(c) if armed => Some(c),
+            Some(_) => {
+                projectiles.swap_remove(i);
+                continue;
+            }
+            None if end => Some(p.pos),
+            None => None,
+        };
+        if let Some(at) = at {
+            let sp = p.spec.clone();
+            let killed = objects.explode(at, sp.power, sp.radius.max(1.0), rng);
+            booms.push((at, sp.power, killed));
             projectiles.swap_remove(i);
             continue;
         }

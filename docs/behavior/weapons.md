@@ -65,3 +65,19 @@ gunnery"; without it there is neither drag nor gravity). A round lives `timeLife
   multiplied by 0.96 per step, and turns the nose.
 - **Impact.** Rounds explode on the ground, on an object, or (rockets) at the end of their life; fuze delays:
   TODO.
+
+## Torpedoes
+
+A bomb whose round class descends from `Torpedo` is a torpedo. Its class properties are:
+`velocity` (running speed, m/s), `traveltime` and `armingTime` (s, truncated to whole
+seconds), `startingspeed` (added along the nose on release), and `dropSpeed` (km/h) and
+`dropAltitude` (m), which the AI uses.
+- It falls like a bomb. On meeting the water it enters it: the vertical speed is dropped and it
+  runs on at the surface. On land, or against an object before it reaches the water, it breaks
+  up without exploding.
+- In the water its speed eases to `velocity` by 1 % a tick either way, and it runs straight.
+- It explodes on a ship's hull (the ship's mesh boxes seen from above, 2 m wider) or a map
+  object, if it has been in the water for its arming time. Before that it breaks up. It also
+  explodes, harmlessly, when its travel time ends or it leaves the water.
+- Not modelled: the `FragileTorps` difficulty checks on entry speed and angle, gyro angles and
+  salvo spread (`TypeHasToKG`), and parachute torpedoes circling.

@@ -433,17 +433,37 @@ fn aircraft_blasts(
 fn target_names(
     m: Option<&il2_formats::mission::Mission>,
     g: Option<&ground::Ground>,
-) -> std::collections::HashMap<String, (DVec3, DVec3)> {
+) -> std::collections::HashMap<String, maneuver::GroundTarget> {
     let mut out = std::collections::HashMap::new();
     if let Some(m) = m {
         for s in &m.stationary {
-            out.insert(s.name.clone(), (DVec3::new(s.x, s.y, 0.0), DVec3::ZERO));
+            let ship = s.class.starts_with("ships.");
+            out.insert(
+                s.name.clone(),
+                maneuver::GroundTarget {
+                    pos: DVec3::new(s.x, s.y, 0.0),
+                    vel: DVec3::ZERO,
+                    radius: if ship { 60.0 } else { 5.0 },
+                    ship,
+                    fixed: true,
+                },
+            );
         }
     }
     if let Some(g) = g {
         for c in &g.columns {
             if let Some(u) = c.units.iter().find(|u| u.alive) {
-                out.insert(c.name.clone(), (u.pos, u.vel));
+                let (radius, ship) = g.unit_size(u);
+                out.insert(
+                    c.name.clone(),
+                    maneuver::GroundTarget {
+                        pos: u.pos,
+                        vel: u.vel,
+                        radius,
+                        ship,
+                        fixed: false,
+                    },
+                );
             }
         }
     }
@@ -1483,6 +1503,21 @@ impl Game {
             );
             self.combat
                 .step(&mut self.sim, &triggers, field, &mut self.view, &targets);
+            // Torpedoes run in the water against the ships.
+            let ships = self.ground.as_ref();
+            let booms = weapons::run_torpedoes(
+                &mut self.combat.projectiles,
+                TICK,
+                field,
+                &mut self.view.objects,
+                &mut self.combat.rng,
+                &|p| ships.and_then(|g| g.ship_at(p)),
+            );
+            for &(at, power, killed) in &booms {
+                eprintln!("torpedo explosion of {power:.1} kg TNT at {at:.0?}: {killed} objects destroyed");
+                self.combat.tick_booms.push((at, power));
+                self.combat.boom_log.push((at, power));
+            }
             let jams = apply_aircraft_hits(
                 &self.combat,
                 &mut self.sim,
@@ -1576,7 +1611,7 @@ impl Game {
                     &mut self.combat.rng,
                     &mut self.combat.bullets,
                     &mut self.combat.projectiles,
-                    &|n| names.get(n).copied(),
+                    &|n| names.get(n).cloned(),
                 );
                 t.update_trails(&mut self.view.effects);
             }
@@ -2965,7 +3000,7 @@ fn main() {
                     &mut combat.rng,
                     &mut combat.bullets,
                     &mut combat.projectiles,
-                    &|n| names.get(n).copied(),
+                    &|n| names.get(n).cloned(),
                 );
                 t.update_trails(&mut view.effects);
             }

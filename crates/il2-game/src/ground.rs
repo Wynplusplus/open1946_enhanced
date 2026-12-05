@@ -304,6 +304,49 @@ impl Ground {
 
     /// Where aircraft landing on unit `unit` of column `chief` aim: the deck's landing spot
     /// (`_RWY_LDG`) in world coordinates on the deck, and the ship's heading.
+    /// A class's hull seen from above: the extents of its mesh boxes in its own frame.
+    fn footprint(c: &UnitClass) -> Option<(glam::DVec2, glam::DVec2)> {
+        let (mut lo, mut hi) = (glam::DVec2::splat(f64::MAX), glam::DVec2::splat(f64::MIN));
+        for (b, m) in c.boxes.iter().zip(&c.nodes) {
+            let Some((a, z)) = b else { continue };
+            for k in 0..8 {
+                let v = Vec3::new(
+                    if k & 1 == 0 { a.x } else { z.x },
+                    if k & 2 == 0 { a.y } else { z.y },
+                    if k & 4 == 0 { a.z } else { z.z },
+                );
+                let w = m.transform_point3(v).as_dvec3().truncate();
+                lo = lo.min(w);
+                hi = hi.max(w);
+            }
+        }
+        (lo.x <= hi.x).then_some((lo, hi))
+    }
+
+    /// The centre of the live ship whose hull footprint (2 m wider) holds `p`.
+    pub fn ship_at(&self, p: DVec3) -> Option<DVec3> {
+        for u in self.columns.iter().flat_map(|c| c.units.iter()) {
+            let c = &self.classes[u.class];
+            if !u.alive || !c.ship {
+                continue;
+            }
+            let q = (DQuat::from_rotation_z(-u.yaw) * (p - u.pos)).truncate();
+            if let Some((lo, hi)) = Self::footprint(c) {
+                if q.cmpge(lo - 2.0).all() && q.cmple(hi + 2.0).all() {
+                    return Some(u.pos);
+                }
+            }
+        }
+        None
+    }
+
+    /// A unit's collision radius (half its footprint's diagonal) and whether it is a ship.
+    pub fn unit_size(&self, u: &Unit) -> (f64, bool) {
+        let c = &self.classes[u.class];
+        let r = Self::footprint(c).map_or(5.0, |(lo, hi)| (hi - lo).length() * 0.5);
+        (r, c.ship)
+    }
+
     pub fn carrier_landing(&self, chief: &str, unit: usize) -> Option<(DVec3, f64)> {
         let col = self.columns.iter().find(|c| c.name == chief)?;
         let u = col.units.get(unit).or(col.units.first())?;

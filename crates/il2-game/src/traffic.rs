@@ -608,7 +608,7 @@ impl Traffic {
         rng: &mut Rng,
         bullets: &mut Vec<Bullet>,
         projectiles: &mut Vec<Projectile>,
-        target_of: &dyn Fn(&str) -> Option<(DVec3, DVec3)>,
+        target_of: &dyn Fn(&str) -> Option<crate::maneuver::GroundTarget>,
     ) {
         let ground = |x: f64, y: f64| field.height_at(x, y);
         // Everyone the pilots can see: id, position, velocity, army.
@@ -742,8 +742,15 @@ impl Traffic {
                 .as_ref()
                 .or(way_name.as_ref())
                 .and_then(|n| target_of(n));
-            let ground_target =
-                named.map(|(t, v)| (DVec3::new(t.x, t.y, field.height_at(t.x, t.y).max(t.z)), v));
+            let ground_target = named.map(|mut t| {
+                t.pos.z = t.pos.z.max(field.height_at(t.pos.x, t.pos.y));
+                t
+            });
+            let torpedo = p
+                .stores
+                .iter()
+                .find(|s| s.trigger == 3 && s.count > 0)
+                .and_then(|s| s.spec.torpedo.clone());
             let bomb_point = gattack
                 .filter(|_| named.is_none())
                 .map(|w| (DVec3::new(w.x, w.y, 0.0) - p.sim.pos).truncate().length());
@@ -788,7 +795,8 @@ impl Traffic {
                 }
                 // `AirGroup` ground task: within 5 km of a `GATTACK` waypoint with a target, the
                 // flight attacks it (`Pilot.setManeuverByTask`, task 7).
-                if let Some((tp, _)) = ground_target {
+                if let Some(gt) = ground_target {
+                    let tp = gt.pos;
                     let free = p.man.delegate() || p.man.get_maneuver() == crate::maneuver::FOLLOW;
                     let near = (tp - p.sim.pos).truncate().length() < 5000.0;
                     // Without bombs only fighters and attack aircraft go in (with guns and rockets);
@@ -798,7 +806,15 @@ impl Traffic {
                         p.ground_name = way_name.clone();
                         p.man.clear_stack();
                         let dive = has_bombs && p.man.dive_bomber && p.sim.pos.z - g > 1200.0;
-                        p.man.set_maneuver(if dive { 50 } else { 43 });
+                        // Torpedoes go for ships (`TORPEDO_ATTACK`, 51).
+                        let torp = torpedo.is_some() && gt.ship;
+                        p.man.set_maneuver(if torp {
+                            51
+                        } else if dive {
+                            50
+                        } else {
+                            43
+                        });
                     }
                 }
                 let known = self.known.get(&p.wing).cloned().unwrap_or_default();
@@ -818,6 +834,8 @@ impl Traffic {
                     my_id: 1 + n,
                     time_ms,
                     ground_target,
+                    torpedo: torpedo.clone(),
+                    over_water: field.is_water(p.sim.pos.x, p.sim.pos.y),
                     has_bombs,
                     bomb_point,
                 };
