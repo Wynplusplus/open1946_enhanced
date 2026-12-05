@@ -444,6 +444,151 @@ pub fn fighter_defence(s: &Situation, draw: &mut dyn FnMut(u32) -> u32) -> Respo
     }
 }
 
+/// `doStormovikDefense`: an attack aircraft's response (one maneuver). `danger_x` is the
+/// attacker's x in our heading frame; `visible` whether we can see it.
+pub fn stormovik_defence(
+    danger_x: f64,
+    dist: f64,
+    skill: i32,
+    visible: bool,
+    draw: &mut dyn FnMut(u32) -> u32,
+) -> i32 {
+    if f(dist) > 400.0 {
+        return 21;
+    }
+    match skill {
+        0 => {
+            if draw(2) == 1 {
+                14
+            } else {
+                56
+            }
+        }
+        1 => {
+            if visible {
+                return 14;
+            }
+            match draw(8) {
+                0 => 29,
+                1 => 35,
+                6 | 7 => 39,
+                _ => 14,
+            }
+        }
+        2 | 3 => {
+            if !visible {
+                return match draw(18) {
+                    0..=4 => 29,
+                    5 | 6 => 35,
+                    7 | 8 => 28,
+                    9 | 10 => 39,
+                    11 => 38,
+                    12 | 13 => 32,
+                    14 => 7,
+                    _ => 8,
+                };
+            }
+            if f(danger_x) > f(0.94) {
+                return match draw(14) {
+                    0..=2 => 38,
+                    5 | 6 => 39,
+                    7..=9 => 35,
+                    10 | 11 => 6,
+                    12 => 56,
+                    13 => 14,
+                    _ => 27,
+                };
+            }
+            // The runtime rounds x to the nearest integer (ties to even): behind or ahead.
+            if (f(danger_x) as f32).round_ties_even() != 0.0 {
+                match draw(4) {
+                    0 | 1 => 14,
+                    2 => 29,
+                    _ => 39,
+                }
+            } else {
+                match draw(8) {
+                    0 => 16,
+                    1 => 17,
+                    2..=4 => 28,
+                    5 | 6 => 6,
+                    _ => 13,
+                }
+            }
+        }
+        _ => 27,
+    }
+}
+
+/// `doTransportDefense`: a bomber's or transport's response. Far enough off (a weighted
+/// distance ratio above 0.5) it keeps to its route (21); with working gunners it also stays on
+/// it (the runtime first asks a Java method OpenIL2 cannot identify, taken as false).
+pub fn transport_defence(
+    dist: f64,
+    skill: i32,
+    turrets: usize,
+    draw: &mut dyn FnMut(u32) -> u32,
+) -> i32 {
+    let d = f(dist);
+    let near = if d <= 100.0 {
+        1.0
+    } else if d < 500.0 {
+        1.25 - d / 400.0
+    } else {
+        0.0
+    };
+    let mid = if d <= 200.0 || d >= 800.0 {
+        0.0
+    } else if d == 500.0 {
+        1.0
+    } else if d < 500.0 {
+        d / 300.0 - 0.666667
+    } else {
+        -d / 300.0 + 2.66667
+    };
+    let far = if d == 500.0 {
+        0.0
+    } else if d <= 500.0 {
+        0.0
+    } else if d < 1000.0 {
+        d / 500.0 - 1.0
+    } else {
+        1.0
+    };
+    if (0.5 * mid + far) / (near + mid + far) > 0.5 {
+        return 21;
+    }
+    let pick = |r: u32| match r {
+        0 | 1 => 38,
+        2 => 8,
+        3 => 14,
+        _ => 21,
+    };
+    match skill {
+        0 => pick(draw(8)),
+        1 => {
+            if turrets > 0 {
+                21
+            } else {
+                pick(draw(4))
+            }
+        }
+        2 | 3 => {
+            if turrets > 0 {
+                return 21;
+            }
+            match draw(10) {
+                0 | 1 => 38,
+                2 => 8,
+                3 => 14,
+                4..=6 => 32,
+                _ => 56,
+            }
+        }
+        _ => 21,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,5 +630,12 @@ mod tests {
         assert_eq!(fighter_defence(&s, &mut d(5)), (1, [95, 35, 35]));
         // On-me exactly at the single-precision 0.8 counts as "not looking at me".
         assert_eq!(region(&sit(74.0, 0.5, 0.8, 200.0, 50.0, 5554.0, 2)), 10);
+        // Attack aircraft keep to the route beyond 400 m; transports when far off or with gunners.
+        assert_eq!(stormovik_defence(0.0, 500.0, 2, true, &mut d(0)), 21);
+        assert_eq!(transport_defence(1500.0, 2, 0, &mut d(0)), 21);
+        assert_eq!(transport_defence(150.0, 2, 2, &mut d(0)), 21);
+        assert_eq!(transport_defence(150.0, 2, 0, &mut d(3)), 14);
+        // A rookie attack pilot: half the time a level turn, else a shallow sinus.
+        assert_eq!(stormovik_defence(0.0, 300.0, 0, true, &mut d(1)), 14);
     }
 }

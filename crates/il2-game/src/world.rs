@@ -116,6 +116,8 @@ pub struct AircraftAssets {
     pub toughness: [f64; 44],
     /// The class implements `TypeFighter`.
     pub fighter: bool,
+    /// The class implements `TypeStormovik` (attack aircraft).
+    pub stormovik: bool,
     /// Turret arcs (`gunners::Arc`) per turret, when the class defines them.
     pub turret_arcs: Option<Vec<Vec<Vec<bool>>>>,
 }
@@ -362,6 +364,7 @@ pub fn load_aircraft_painted(
         hit_chain: None,
         toughness: [0.01; 44],
         fighter: false,
+        stormovik: false,
         turret_arcs: None,
     };
     // The arrestor hook's contact point is taken lowered as well.
@@ -555,6 +558,10 @@ pub fn load_aircraft_painted(
         },
         toughness,
         fighter: classes.interfaces(class).iter().any(|i| i == "TypeFighter"),
+        stormovik: classes
+            .interfaces(class)
+            .iter()
+            .any(|i| i == "TypeStormovik"),
         turret_arcs: {
             let turrets = classes
                 .aircraft_weapons(class)

@@ -43,6 +43,9 @@ pub struct AiPlane {
     decide: u32,
     /// Tick counter for looking around (every 32 ticks).
     look: u32,
+    /// An attack aircraft (`TypeStormovik`), and how many gunner positions it has.
+    stormovik: bool,
+    gunners: usize,
     /// Smoke and fire of its damaged systems.
     trails: crate::smoke::Trails,
 }
@@ -206,6 +209,8 @@ impl Traffic {
                     ),
                     decide: 0,
                     look: 0,
+                    stormovik: a.stormovik,
+                    gunners: a.turret_arcs.as_ref().map_or(0, |t| t.len()),
                     trails: Default::default(),
                 });
             }
@@ -288,6 +293,8 @@ impl Traffic {
                 man: crate::maneuver::Maneuver::new(1, 1),
                 decide: 0,
                 look: 0,
+                stormovik: false,
+                gunners: 0,
                 trails: Default::default(),
             }],
         })
@@ -976,9 +983,26 @@ fn defence(p: &mut AiPlane, d: &crate::maneuver::Other, fighter: bool) {
     let de = (energy - d.energy) * 0.1019;
     let alt = p.man.alt();
     if !fighter {
-        let on_back = vec_danger.x < 0.0 && dist < 2000.0;
-        p.man
-            .set_maneuver(if on_back && dist < 300.0 { 7 } else { 14 });
+        let stormovik = p.stormovik;
+        let turrets = p.gunners;
+        let rnd = &mut p.man.rnd;
+        let mut draw = |k: u32| rnd.int(0, k as i32 - 1) as u32;
+        // `visible`: the attacker in front of our main look direction.
+        let m = if stormovik {
+            crate::defence_table::stormovik_defence(
+                vec_danger.x,
+                dist,
+                p.man.skill,
+                vec_danger.x > 0.0,
+                &mut draw,
+            )
+        } else {
+            crate::defence_table::transport_defence(dist, p.man.skill, turrets, &mut draw)
+        };
+        if m == ATTACK {
+            p.man.target = Some(d.id);
+        }
+        p.man.set_maneuver(m);
         return;
     }
     let speed_kmh = p.sim.vel.length() * 3.6;

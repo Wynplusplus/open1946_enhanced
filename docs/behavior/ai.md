@@ -233,6 +233,27 @@ boundaries included, with no difference. Better pilots chain more maneuvers (the
 the skill in most rows). `TypeBNZFighter` is not yet known to OpenIL2, so "dives better" is
 false.
 
+### Attack aircraft and transport defence (native)
+
+`doStormovikDefense` (attack aircraft) gives one maneuver:
+- beyond 400 m: keep to the route (21);
+- skill 0: 14 or 56 (half each);
+- skill 1: 14 when the attacker is in front, else 29, 35, 39 or 14 from an 8-way draw;
+- skills 2–3: an 18-way draw among 29, 35, 28, 39, 38, 32, 7 and 8 when the attacker isn't
+  visible. When it is visible: dead ahead (`x > 0.94`) a 14-way draw among 38, 39, 35, 6, 56,
+  14 and 27; otherwise by whether x rounds to ±1 (4-way: 14, 29, 39) or to 0 (8-way: 16, 17,
+  28, 6, 13).
+
+`doTransportDefense` (bombers and transports): with distance weights near (1 → 0 at 500 m),
+mid (peak at 500 m) and far (0 → 1 from 500 to 1000 m), it keeps the route when
+`(mid/2 + far)/(near + mid + far) > 0.5`. Otherwise:
+- skill 0: an 8-way draw (38, 38, 8, 14, else route);
+- skill 1: the route with working gunners, else a 4-way draw (38, 38, 8, 14);
+- skills 2–3: the route with gunners, else a 10-way draw (38, 38, 8, 14, 32 ×3, 56 ×3).
+
+The runtime also calls a Java method first, by a name the decompile does not show; OpenIL2
+takes its answer as false (so gunners decide).
+
 ### Seeing other flights (`War.checkGroupsContact`, `VisCheck`)
 
 Flights whose leaders are within 20 km may notice each other. Every 32 ticks each pilot looks
