@@ -897,10 +897,13 @@ name = "il2-tools"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "glam",
  "il2-data",
  "il2-formats",
+ "il2-render",
  "il2-sfs",
  "il2-vfs",
+ "image",
 ]
 
 [[package]]
