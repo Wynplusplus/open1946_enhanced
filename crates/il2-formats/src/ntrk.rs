@@ -118,7 +118,9 @@ impl<'a> Container<'a> {
             return Err(NtrkError::BadBlockSize(block_size));
         }
 
-        let tail = data.get(data.len().saturating_sub(8)..).ok_or(NtrkError::Truncated)?;
+        let tail = data
+            .get(data.len().saturating_sub(8)..)
+            .ok_or(NtrkError::Truncated)?;
         let t = |i: usize| u32::from_be_bytes([tail[i], tail[i + 1], tail[i + 2], tail[i + 3]]);
         let index_sz = t(0) as usize;
         let entry_sz = t(4) as usize;
@@ -141,7 +143,10 @@ impl<'a> Container<'a> {
         }
 
         let mut entries = Vec::new();
-        let mut rd = Reader { data, pos: entries_off };
+        let mut rd = Reader {
+            data,
+            pos: entries_off,
+        };
         let end = data.len() - 8;
         while rd.pos < end {
             let name = rd.utf()?;
@@ -154,7 +159,14 @@ impl<'a> Container<'a> {
             entries.push((name, len, blocks));
         }
 
-        Ok(Self { data, compress, block_size, block_offsets, block_lens, entries })
+        Ok(Self {
+            data,
+            compress,
+            block_size,
+            block_offsets,
+            block_lens,
+            entries,
+        })
     }
 
     pub fn compress(&self) -> Compress {
@@ -212,10 +224,10 @@ fn decode_block(compress: Compress, raw: &[u8], expected: usize) -> Result<Vec<u
                 .ok_or(NtrkError::Truncated)?;
             let payload = raw.get(2..).ok_or(NtrkError::Truncated)?;
             match (compress, method) {
-                (Compress::Zip, 8) => miniz_oxide::inflate::decompress_to_vec_with_limit(
-                    payload, expected,
-                )
-                .map_err(|e| NtrkError::Inflate(0, format!("{e:?}"))),
+                (Compress::Zip, 8) => {
+                    miniz_oxide::inflate::decompress_to_vec_with_limit(payload, expected)
+                        .map_err(|e| NtrkError::Inflate(0, format!("{e:?}")))
+                }
                 (Compress::Zip, 0) => Ok(payload.to_vec()),
                 (Compress::Lzss, _) => Ok(payload.to_vec()),
                 _ => Err(NtrkError::Inflate(0, format!("unknown method {method}"))),
@@ -232,19 +244,30 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn u32(&mut self) -> Result<u32, NtrkError> {
-        let b = self.data.get(self.pos..self.pos + 4).ok_or(NtrkError::Truncated)?;
+        let b = self
+            .data
+            .get(self.pos..self.pos + 4)
+            .ok_or(NtrkError::Truncated)?;
         self.pos += 4;
         Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
     }
 
     /// `java.io.DataOutput.writeUTF`: a `u16` byte length, then modified-UTF-8 bytes.
     fn utf(&mut self) -> Result<String, NtrkError> {
-        let lb = self.data.get(self.pos..self.pos + 2).ok_or(NtrkError::Truncated)?;
+        let lb = self
+            .data
+            .get(self.pos..self.pos + 2)
+            .ok_or(NtrkError::Truncated)?;
         let ulen = u16::from_be_bytes([lb[0], lb[1]]) as usize;
         self.pos += 2;
-        let b = self.data.get(self.pos..self.pos + ulen).ok_or(NtrkError::Truncated)?;
+        let b = self
+            .data
+            .get(self.pos..self.pos + ulen)
+            .ok_or(NtrkError::Truncated)?;
         self.pos += ulen;
-        std::str::from_utf8(b).map_err(|_| NtrkError::Truncated).map(str::to_owned)
+        std::str::from_utf8(b)
+            .map_err(|_| NtrkError::Truncated)
+            .map(str::to_owned)
     }
 }
 

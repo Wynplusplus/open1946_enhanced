@@ -47,7 +47,11 @@ fn crc16_byte(state: u16, b: u8) -> u16 {
     // Build the table entry for `idx` (8 steps, poly 0xA001 reflected).
     let mut t: u16 = idx;
     for _ in 0..8 {
-        t = if t & 1 != 0 { (t >> 1) ^ 0xA001 } else { t >> 1 };
+        t = if t & 1 != 0 {
+            (t >> 1) ^ 0xA001
+        } else {
+            t >> 1
+        };
     }
     (state >> 8) ^ t
 }
@@ -147,13 +151,19 @@ impl ObjectWorld {
                 Ok(p) => p,
                 Err(_) => break,
             };
-            for msg in crate::ntrk_traffic::guaranted_messages(pkt.body()).take(pkt.guaranted_count as usize) {
+            for msg in crate::ntrk_traffic::guaranted_messages(pkt.body())
+                .take(pkt.guaranted_count as usize)
+            {
                 let msg = match msg {
                     Ok(m) => m,
                     Err(_) => break,
                 };
                 match decode_message(&msg) {
-                    Ok(Message::Spawn { finger: f, id_local, body: _ }) => match resolve(f) {
+                    Ok(Message::Spawn {
+                        finger: f,
+                        id_local,
+                        body: _,
+                    }) => match resolve(f) {
                         Some(name) => {
                             world.objects.insert(id_local, name.to_string());
                         }
@@ -221,12 +231,19 @@ mod tests {
         assert_eq!(msgs.len(), 1);
         let m = decode_message(&msgs[0].as_ref().unwrap()).unwrap();
         match m {
-            Message::Spawn { finger, id_local, body } => {
+            Message::Spawn {
+                finger,
+                id_local,
+                body,
+            } => {
                 assert_eq!(finger, 0xbbf10be6);
                 assert_eq!(id_local, 15737);
                 // The body after the 6-byte spawn header is the class's own
                 // netSpawn data — here the read255 name.
-                assert_eq!(body, body_vec(&[0x07, b'N', b'o', b' ', b'N', b'a', b'm', b'e']));
+                assert_eq!(
+                    body,
+                    body_vec(&[0x07, b'N', b'o', b' ', b'N', b'a', b'm', b'e'])
+                );
             }
             other => panic!("expected spawn, got {other:?}"),
         }
@@ -241,7 +258,11 @@ mod tests {
         // NetMsgDestroy body = writeNetObj = a single 2-byte ref appended after the
         // (empty) body; on the wire the destroy message is objIndex=4, size=2.
         let body = [0x80, 0x42];
-        let m = decode_message(&GuarantedMsg { obj_index: 4, data: &body }).unwrap();
+        let m = decode_message(&GuarantedMsg {
+            obj_index: 4,
+            data: &body,
+        })
+        .unwrap();
         assert_eq!(m, Message::Destroy { id: 0x42 });
     }
 
@@ -288,7 +309,9 @@ mod tests {
     fn replays_intro3b_packet0_spawns() {
         use crate::ntrk::Container;
         use std::io::Read;
-        let Ok(root) = std::env::var("IL2_ROOT") else { return };
+        let Ok(root) = std::env::var("IL2_ROOT") else {
+            return;
+        };
         let Ok(mut f) = std::fs::File::open(format!("{root}/records/Intro3b.ntrk")) else {
             return;
         };
@@ -297,7 +320,9 @@ mod tests {
             return;
         }
         let Ok(c) = Container::open(&v) else { return };
-        let Some(Ok(traffic)) = c.read("traffic") else { return };
+        let Some(Ok(traffic)) = c.read("traffic") else {
+            return;
+        };
         let names = [
             "com.maddox.il2.net.NetUser",
             "com.maddox.il2.net.NetServerParams",
@@ -309,10 +334,22 @@ mod tests {
         let r = resolver(&names);
         let world = ObjectWorld::replay(Packet::iter(&traffic), r);
         // The four protocol spawns land as objects.
-        assert_eq!(world.objects.get(&15737).map(String::as_str), Some("com.maddox.il2.net.NetUser"));
-        assert_eq!(world.objects.get(&989).map(String::as_str), Some("com.maddox.il2.net.NetServerParams"));
-        assert_eq!(world.objects.get(&1017).map(String::as_str), Some("com.maddox.il2.game.GameTrack"));
-        assert_eq!(world.objects.get(&991).map(String::as_str), Some("com.maddox.il2.game.Mission"));
+        assert_eq!(
+            world.objects.get(&15737).map(String::as_str),
+            Some("com.maddox.il2.net.NetUser")
+        );
+        assert_eq!(
+            world.objects.get(&989).map(String::as_str),
+            Some("com.maddox.il2.net.NetServerParams")
+        );
+        assert_eq!(
+            world.objects.get(&1017).map(String::as_str),
+            Some("com.maddox.il2.game.GameTrack")
+        );
+        assert_eq!(
+            world.objects.get(&991).map(String::as_str),
+            Some("com.maddox.il2.game.Mission")
+        );
         eprintln!(
             "intro3b replay: {} objects resolved, {} unknown class fingers",
             world.objects.len(),

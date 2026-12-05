@@ -66,7 +66,12 @@ fn archives(root: &Path) -> std::io::Result<Vec<PathBuf>> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    if let Cmd::ExportAircraft { out, classes, include_ai } = &cli.cmd {
+    if let Cmd::ExportAircraft {
+        out,
+        classes,
+        include_ai,
+    } = &cli.cmd
+    {
         let vfs = match il2_vfs::Vfs::open_install(&cli.root) {
             Ok(v) => v,
             Err(e) => {
@@ -77,7 +82,11 @@ fn main() -> ExitCode {
         return match gltf::export(&vfs, out, classes, *include_ai) {
             Ok((n, failed)) => {
                 println!("done: {n} aircraft exported, {failed} skipped");
-                if n > 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+                if n > 0 {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                }
             }
             Err(e) => {
                 eprintln!("export failed: {e}");

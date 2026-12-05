@@ -110,7 +110,10 @@ impl FmTrackMsg {
             return None;
         }
         let flags = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
-        let mut m = FmTrackMsg { flags, ..Default::default() };
+        let mut m = FmTrackMsg {
+            flags,
+            ..Default::default()
+        };
         let mut q = 4usize;
         let byte = |q: &mut usize| -> Option<f32> {
             let b = *data.get(*q)? as i8;
@@ -157,13 +160,16 @@ impl FmTrackMsg {
             let mut vals = Vec::new();
             for bit in [1u16, 2, 4, 16, 64, 128, 256] {
                 if mask & bit != 0 {
-                    vals.push(signed(byte(&mut q)?, match bit {
-                        1 | 2 | 4 => 0.25,
-                        16 => 40.0,
-                        64 => 100.0,
-                        128 | 256 => 64.0,
-                        _ => 1.0,
-                    }));
+                    vals.push(signed(
+                        byte(&mut q)?,
+                        match bit {
+                            1 | 2 | 4 => 0.25,
+                            16 => 40.0,
+                            64 => 100.0,
+                            128 | 256 => 64.0,
+                            _ => 1.0,
+                        },
+                    ));
                 }
             }
             if mask & 8 != 0 {
@@ -356,7 +362,10 @@ where
             let name = String::from_utf8_lossy(data.get(q..q + nlen)?).into_owned();
             q += nlen;
             if sect < 0 {
-                sections.push(StreamedSection { name, entries: Vec::new() });
+                sections.push(StreamedSection {
+                    name,
+                    entries: Vec::new(),
+                });
             } else {
                 let vlen = *data.get(q)? as usize;
                 q += 1;
@@ -409,7 +418,8 @@ where
             Ok(p) => p,
             Err(_) => break,
         };
-        for msg in crate::ntrk_traffic::guaranted_messages(pkt.body()).take(pkt.guaranted_count as usize)
+        for msg in
+            crate::ntrk_traffic::guaranted_messages(pkt.body()).take(pkt.guaranted_count as usize)
         {
             let msg = match msg {
                 Ok(m) => m,
@@ -425,10 +435,19 @@ where
                         }
                     } else if msg.data.len() >= 37 {
                         // Full first state: 36 bytes of pos/orient/speed after the id.
-                        if let Some(AircraftGuaranted::FirstUpdate { pos, orient, speed, rest: _ }) =
-                            AircraftGuaranted::parse(msg.data)
+                        if let Some(AircraftGuaranted::FirstUpdate {
+                            pos,
+                            orient,
+                            speed,
+                            rest: _,
+                        }) = AircraftGuaranted::parse(msg.data)
                         {
-                            out.aircraft_first_updates.push(FirstUpdate { sender, pos, orient, speed });
+                            out.aircraft_first_updates.push(FirstUpdate {
+                                sender,
+                                pos,
+                                orient,
+                                speed,
+                            });
                         }
                     } else if msg.data.len() <= 16 {
                         // Key-record events are 1..4 ints; aircraft guaranteed
@@ -517,12 +536,27 @@ mod tests {
     fn aircraft_first_update_decodes() {
         // id 11 + 9 floats (pos/orient/speed).
         let mut d = vec![11u8];
-        for v in [-402183.2f32, -263262.3, 2010.4, 389.8, 1.4, 0.0, 79.9, -45.8, -0.0] {
+        for v in [
+            -402183.2f32,
+            -263262.3,
+            2010.4,
+            389.8,
+            1.4,
+            0.0,
+            79.9,
+            -45.8,
+            -0.0,
+        ] {
             d.extend_from_slice(&v.to_be_bytes());
         }
         let a = AircraftGuaranted::parse(&d).unwrap();
         match a {
-            AircraftGuaranted::FirstUpdate { pos, orient, speed, rest } => {
+            AircraftGuaranted::FirstUpdate {
+                pos,
+                orient,
+                speed,
+                rest,
+            } => {
                 assert_eq!(pos, [-402183.2, -263262.3, 2010.4]);
                 assert_eq!(orient[0], 389.8);
                 assert_eq!(speed, [79.9, -45.8, -0.0]);
@@ -553,11 +587,17 @@ mod tests {
         // Wrap into one case-1 message from sender 991.
         let mut d = vec![1u8];
         d.extend_from_slice(&p);
-        let msgs = vec![GuarantedMsg { obj_index: 991, data: &d }];
+        let msgs = vec![GuarantedMsg {
+            obj_index: 991,
+            data: &d,
+        }];
         let s = sectfile_from_messages(&msgs, 991).unwrap();
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].name, "MAIN");
-        assert_eq!(s[0].entries[0], (0, "MAP".to_string(), "CoralSea/load.ini".to_string()));
+        assert_eq!(
+            s[0].entries[0],
+            (0, "MAP".to_string(), "CoralSea/load.ini".to_string())
+        );
         assert_eq!(s[0].entries[1].1, "TIME");
         assert_eq!(s[0].entries[1].2, "6.0");
     }
@@ -585,9 +625,18 @@ mod tests {
         // A non-mission sender's message must be ignored.
         let noise = vec![1u8, 0, 0, 0, 9, 5];
         let msgs = vec![
-            GuarantedMsg { obj_index: 991, data: &head },
-            GuarantedMsg { obj_index: 1002, data: &noise },
-            GuarantedMsg { obj_index: 991, data: &tail },
+            GuarantedMsg {
+                obj_index: 991,
+                data: &head,
+            },
+            GuarantedMsg {
+                obj_index: 1002,
+                data: &noise,
+            },
+            GuarantedMsg {
+                obj_index: 991,
+                data: &tail,
+            },
         ];
         let s = sectfile_from_messages(&msgs, 991).unwrap();
         assert_eq!(s.len(), 1);
@@ -606,7 +655,9 @@ mod tests {
         use crate::ntrk_msg::ObjectWorld;
         use crate::ntrk_traffic::Packet;
         use std::io::Read;
-        let Ok(root) = std::env::var("IL2_ROOT") else { return };
+        let Ok(root) = std::env::var("IL2_ROOT") else {
+            return;
+        };
         let Ok(mut f) = std::fs::File::open(format!("{root}/records/Intro3b.ntrk")) else {
             return;
         };
@@ -615,7 +666,9 @@ mod tests {
             return;
         }
         let Ok(c) = Container::open(&v) else { return };
-        let Some(Ok(traffic)) = c.read("traffic") else { return };
+        let Some(Ok(traffic)) = c.read("traffic") else {
+            return;
+        };
         let names = [
             "com.maddox.il2.net.NetUser",
             "com.maddox.il2.net.NetServerParams",
@@ -672,7 +725,8 @@ mod tests {
             .find(|(_, n)| n.as_str() == "com.maddox.il2.game.Mission")
             .map(|(id, _)| *id)
             .expect("Mission spawned");
-        let mission = sectfile_from_messages(&mission_msgs, mission_sender).expect("mission streams");
+        let mission =
+            sectfile_from_messages(&mission_msgs, mission_sender).expect("mission streams");
         let class: Vec<_> = mission
             .iter()
             .flat_map(|s| &s.entries)

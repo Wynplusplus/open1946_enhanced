@@ -47,7 +47,11 @@ fn js(s: &str) -> String {
 fn num(v: f32) -> String {
     if v.is_finite() {
         let s = format!("{v}");
-        if s.contains(['.', 'e']) { s } else { format!("{s}.0") }
+        if s.contains(['.', 'e']) {
+            s
+        } else {
+            format!("{s}.0")
+        }
     } else {
         "0.0".into()
     }
@@ -55,7 +59,10 @@ fn num(v: f32) -> String {
 
 fn mat(m: &Mat4) -> String {
     let c = m.to_cols_array();
-    format!("[{}]", c.iter().map(|v| num(*v)).collect::<Vec<_>>().join(","))
+    format!(
+        "[{}]",
+        c.iter().map(|v| num(*v)).collect::<Vec<_>>().join(",")
+    )
 }
 
 #[derive(Default)]
@@ -72,7 +79,9 @@ impl Bin {
         }
         let off = self.data.len();
         self.data.extend_from_slice(bytes);
-        let t = target.map(|t| format!(",\"target\":{t}")).unwrap_or_default();
+        let t = target
+            .map(|t| format!(",\"target\":{t}"))
+            .unwrap_or_default();
         self.views.push(format!(
             "{{\"buffer\":0,\"byteOffset\":{off},\"byteLength\":{}{t}}}",
             bytes.len()
@@ -115,7 +124,13 @@ pub fn build_glb(
                 continue;
             }
         }
-        let key = MatKey { texture: b.texture, cutoff: b.alpha_cutoff, blend: b.blend, unlit: b.unlit, decal: b.depth_offset };
+        let key = MatKey {
+            texture: b.texture,
+            cutoff: b.alpha_cutoff,
+            blend: b.blend,
+            unlit: b.unlit,
+            decal: b.depth_offset,
+        };
         let m = match mats.iter().position(|k| *k == key) {
             Some(i) => i,
             None => {
@@ -126,7 +141,10 @@ pub fn build_glb(
         let idx = &mesh.indices[b.first as usize..(b.first + b.count) as usize];
         for tri in idx.chunks_exact(3) {
             let node = mesh.vertices[tri[0] as usize].node as usize;
-            prims.entry((node.min(n_nodes - 1), m)).or_default().extend_from_slice(tri);
+            prims
+                .entry((node.min(n_nodes - 1), m))
+                .or_default()
+                .extend_from_slice(tri);
         }
     }
     let mut bin = Bin::default();
@@ -165,10 +183,14 @@ pub fn build_glb(
         ));
         let a_pos = accessors.len() - 1;
         let vn = bin.view(&nrm, Some(34962));
-        accessors.push(format!("{{\"bufferView\":{vn},\"componentType\":5126,\"count\":{count},\"type\":\"VEC3\"}}"));
+        accessors.push(format!(
+            "{{\"bufferView\":{vn},\"componentType\":5126,\"count\":{count},\"type\":\"VEC3\"}}"
+        ));
         let a_nrm = accessors.len() - 1;
         let vu = bin.view(&uv, Some(34962));
-        accessors.push(format!("{{\"bufferView\":{vu},\"componentType\":5126,\"count\":{count},\"type\":\"VEC2\"}}"));
+        accessors.push(format!(
+            "{{\"bufferView\":{vu},\"componentType\":5126,\"count\":{count},\"type\":\"VEC2\"}}"
+        ));
         let a_uv = accessors.len() - 1;
         let vi = bin.view(&index_bytes, Some(34963));
         accessors.push(format!(
@@ -187,7 +209,9 @@ pub fn build_glb(
         if tex_index.contains_key(&k.texture) {
             continue;
         }
-        let Some(img) = images.get(k.texture) else { continue };
+        let Some(img) = images.get(k.texture) else {
+            continue;
+        };
         let mut png = Vec::new();
         let buf = image::RgbaImage::from_raw(img.width, img.height, img.rgba.clone())
             .ok_or("bad texture size")?;
@@ -231,19 +255,45 @@ pub fn build_glb(
             format!(",\"mesh\":{}", mesh_json.len() - 1)
         });
         let name = names.get(i).cloned().unwrap_or_else(|| format!("node{i}"));
-        nodes[i + 1] = format!("{{\"name\":{},\"matrix\":{}{}", js(&name), mat(&local), mesh_ref.unwrap_or_default());
+        nodes[i + 1] = format!(
+            "{{\"name\":{},\"matrix\":{}{}",
+            js(&name),
+            mat(&local),
+            mesh_ref.unwrap_or_default()
+        );
     }
-    nodes[0] = format!("{{\"name\":\"il2_axes\",\"matrix\":{}", mat(&axis_conversion()));
+    nodes[0] = format!(
+        "{{\"name\":\"il2_axes\",\"matrix\":{}",
+        mat(&axis_conversion())
+    );
     for (i, n) in nodes.iter_mut().enumerate() {
         if !children[i].is_empty() {
-            let _ = write!(n, ",\"children\":[{}]", children[i].iter().map(|c| c.to_string()).collect::<Vec<_>>().join(","));
+            let _ = write!(
+                n,
+                ",\"children\":[{}]",
+                children[i]
+                    .iter()
+                    .map(|c| c.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            );
         }
         n.push('}');
     }
-    let samplers = if images_json.is_empty() { "" } else { ",\"samplers\":[{\"magFilter\":9729,\"minFilter\":9987}]" };
-    let textures: Vec<String> = (0..images_json.len()).map(|i| format!("{{\"sampler\":0,\"source\":{i}}}")).collect();
+    let samplers = if images_json.is_empty() {
+        ""
+    } else {
+        ",\"samplers\":[{\"magFilter\":9729,\"minFilter\":9987}]"
+    };
+    let textures: Vec<String> = (0..images_json.len())
+        .map(|i| format!("{{\"sampler\":0,\"source\":{i}}}"))
+        .collect();
     let uses_unlit = mats.iter().any(|k| k.unlit);
-    let ext = if uses_unlit { ",\"extensionsUsed\":[\"KHR_materials_unlit\"]" } else { "" };
+    let ext = if uses_unlit {
+        ",\"extensionsUsed\":[\"KHR_materials_unlit\"]"
+    } else {
+        ""
+    };
     while bin.data.len() % 4 != 0 {
         bin.data.push(0);
     }
@@ -316,10 +366,18 @@ pub fn index_json(entries: &[Entry], game_version: &str) -> String {
 }
 
 /// Exports every aircraft of `air.ini` (or only `only`); flyable ones unless `include_ai`.
-pub fn export(vfs: &Vfs, out: &Path, only: &[String], include_ai: bool) -> Result<(usize, usize), String> {
+pub fn export(
+    vfs: &Vfs,
+    out: &Path,
+    only: &[String],
+    include_ai: bool,
+) -> Result<(usize, usize), String> {
     let fms = il2_data::FlightModels::open(vfs).map_err(|e| e.to_string())?;
     let classes = il2_data::Classes::new(vfs, &fms.keys);
-    let air = il2_formats::SectFile::parse(&vfs.read("com/maddox/il2/objects/air.ini").map_err(|e| e.to_string())?);
+    let air = il2_formats::SectFile::parse(
+        &vfs.read("com/maddox/il2/objects/air.ini")
+            .map_err(|e| e.to_string())?,
+    );
     let names = vfs
         .read("i18n/plane.properties")
         .map(|d| il2_formats::properties::parse(&d))
@@ -328,10 +386,16 @@ pub fn export(vfs: &Vfs, out: &Path, only: &[String], include_ai: bool) -> Resul
     let mut entries = Vec::new();
     let mut failed = 0;
     let mut seen = std::collections::HashSet::new();
-    for (key, v) in air.section_ci("AIR").map(|s| s.entries.as_slice()).unwrap_or_default() {
+    for (key, v) in air
+        .section_ci("AIR")
+        .map(|s| s.entries.as_slice())
+        .unwrap_or_default()
+    {
         let t: Vec<&str> = v.split_whitespace().collect();
         let Some(&class) = t.first() else { continue };
-        if !seen.insert(class.to_owned()) || (!only.is_empty() && !only.iter().any(|o| o.eq_ignore_ascii_case(class))) {
+        if !seen.insert(class.to_owned())
+            || (!only.is_empty() && !only.iter().any(|o| o.eq_ignore_ascii_case(class)))
+        {
             continue;
         }
         let flyable = classes.cockpit(class).is_some();
@@ -340,7 +404,12 @@ pub fn export(vfs: &Vfs, out: &Path, only: &[String], include_ai: bool) -> Resul
         }
         // Columns after the class: optional army digit, optional NOINFO, nation, season.
         let army = t.get(1).and_then(|a| a.parse().ok()).unwrap_or(1);
-        let rest: Vec<&str> = t.iter().skip(1).filter(|s| s.parse::<u8>().is_err() && **s != "NOINFO").copied().collect();
+        let rest: Vec<&str> = t
+            .iter()
+            .skip(1)
+            .filter(|s| s.parse::<u8>().is_err() && **s != "NOINFO")
+            .copied()
+            .collect();
         let nation = rest.first().copied().unwrap_or("").to_owned();
         let season = rest.get(1).map(|s| s.to_ascii_lowercase());
         let result = (|| -> Result<Entry, String> {
@@ -351,7 +420,10 @@ pub fn export(vfs: &Vfs, out: &Path, only: &[String], include_ai: bool) -> Resul
             }
             let mut loader = Loader::new(vfs);
             loader.season = season.clone();
-            loader.fallback_seasons = ["summer", "winter", "desert"].iter().map(|s| s.to_string()).collect();
+            loader.fallback_seasons = ["summer", "winter", "desert"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
             // Spinning-propeller discs start hidden; viewers swap them in at speed.
             loader.also_hidden = vec!["proprot".into()];
             let mesh = loader.load_hier(&him, false)?;
@@ -387,8 +459,19 @@ pub fn export(vfs: &Vfs, out: &Path, only: &[String], include_ai: bool) -> Resul
             }
         }
     }
-    let version = vfs.read("bldconf.ini").map(|d| String::from_utf8_lossy(&d).lines().next().unwrap_or("").trim().to_owned()).unwrap_or_default();
-    std::fs::write(out.join("index.json"), index_json(&entries, &version)).map_err(|e| e.to_string())?;
+    let version = vfs
+        .read("bldconf.ini")
+        .map(|d| {
+            String::from_utf8_lossy(&d)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_owned()
+        })
+        .unwrap_or_default();
+    std::fs::write(out.join("index.json"), index_json(&entries, &version))
+        .map_err(|e| e.to_string())?;
     Ok((entries.len(), failed))
 }
 
@@ -398,27 +481,73 @@ mod tests {
     use il2_render::render::{Batch, Vertex};
 
     fn tri_mesh() -> MeshData {
-        let v = |x: f32, node: u32| Vertex { pos: [x, 0.0, 0.0], normal: [0.0, 0.0, 1.0], uv: [0.0, 0.0], node };
+        let v = |x: f32, node: u32| Vertex {
+            pos: [x, 0.0, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            uv: [0.0, 0.0],
+            node,
+        };
         MeshData {
-            vertices: vec![v(0.0, 0), v(1.0, 0), v(0.0, 0), v(0.0, 1), v(1.0, 1), v(1.0, 1)],
+            vertices: vec![
+                v(0.0, 0),
+                v(1.0, 0),
+                v(0.0, 0),
+                v(0.0, 1),
+                v(1.0, 1),
+                v(1.0, 1),
+            ],
             indices: vec![0, 1, 2, 3, 4, 5],
             batches: vec![
-                Batch { first: 0, count: 3, texture: 0, alpha_cutoff: 0.0, blend: BlendMode::Opaque, depth_offset: false, unlit: false, lod: None },
-                Batch { first: 3, count: 3, texture: 0, alpha_cutoff: 0.5, blend: BlendMode::Opaque, depth_offset: false, unlit: true, lod: Some((0, 0)) },
+                Batch {
+                    first: 0,
+                    count: 3,
+                    texture: 0,
+                    alpha_cutoff: 0.0,
+                    blend: BlendMode::Opaque,
+                    depth_offset: false,
+                    unlit: false,
+                    lod: None,
+                },
+                Batch {
+                    first: 3,
+                    count: 3,
+                    texture: 0,
+                    alpha_cutoff: 0.5,
+                    blend: BlendMode::Opaque,
+                    depth_offset: false,
+                    unlit: true,
+                    lod: Some((0, 0)),
+                },
             ],
             textures: vec![],
             lod_distances: vec![],
             node_count: 2,
-            node_init: vec![Mat4::IDENTITY, Mat4::from_translation(Vec3::new(0.0, 2.0, 0.0))],
+            node_init: vec![
+                Mat4::IDENTITY,
+                Mat4::from_translation(Vec3::new(0.0, 2.0, 0.0)),
+            ],
         }
     }
 
     #[test]
     fn writes_a_valid_glb() {
-        let img = Image { width: 2, height: 2, rgba: vec![255; 16] };
-        let glb = build_glb(&tri_mesh(), &[img], &["body".into(), "Prop1_D0".into()], &[None, Some(0)]).unwrap();
+        let img = Image {
+            width: 2,
+            height: 2,
+            rgba: vec![255; 16],
+        };
+        let glb = build_glb(
+            &tri_mesh(),
+            &[img],
+            &["body".into(), "Prop1_D0".into()],
+            &[None, Some(0)],
+        )
+        .unwrap();
         assert_eq!(&glb[0..4], b"glTF");
-        assert_eq!(u32::from_le_bytes(glb[8..12].try_into().unwrap()) as usize, glb.len());
+        assert_eq!(
+            u32::from_le_bytes(glb[8..12].try_into().unwrap()) as usize,
+            glb.len()
+        );
         let jlen = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
         let json = std::str::from_utf8(&glb[20..20 + jlen]).unwrap();
         assert!(json.contains("\"name\":\"Prop1_D0\""));
@@ -444,6 +573,11 @@ mod tests {
         assert_eq!((n, failed), (1, 0));
         let index = std::fs::read_to_string(out.join("index.json")).unwrap();
         assert!(index.contains("\"flyable\":true"));
-        assert!(std::fs::metadata(out.join("air.BF_109F4.glb")).unwrap().len() > 100_000);
+        assert!(
+            std::fs::metadata(out.join("air.BF_109F4.glb"))
+                .unwrap()
+                .len()
+                > 100_000
+        );
     }
 }
