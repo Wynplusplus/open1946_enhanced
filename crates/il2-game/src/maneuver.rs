@@ -165,6 +165,8 @@ pub struct Other {
     pub conspicuous: bool,
     pub bright: bool,
     pub firing: bool,
+    /// Load factor (g).
+    pub overload: f64,
 }
 
 /// What the world offers a pilot this tick.
@@ -205,6 +207,12 @@ pub struct World<'a> {
     pub flight_size: usize,
     pub last_in_flight: bool,
     pub way_dist: f64,
+    /// Sun, moon and the light's range (`vis`).
+    pub light: &'a crate::vis::Light,
+    /// The flight's `outNum` (enemy fighters over our number, from `setEnemyFighters`) and
+    /// where flight-mates last saw each enemy (`convPoint`: target → place, who, ms).
+    pub out_num: i32,
+    pub conv_points: Option<&'a std::collections::HashMap<usize, (DVec3, usize, u64)>>,
 }
 
 impl World<'_> {
@@ -226,6 +234,15 @@ pub enum Message {
     },
     /// `setAsDanger(me)` on `target` (being shot at).
     ShotAt { target: usize, from: usize },
+    /// `Group.setEnemyConvPoint(target, me)`: where `target` was seen.
+    ConvPoint {
+        me: usize,
+        target: usize,
+        pos: DVec3,
+    },
+    /// The leader gave up the search: `target`'s flight is forgotten (`delAirGroup`) and the
+    /// flight's `outNum` worked out again (`setEnemyFighters`).
+    LostFlight { me: usize, target: usize },
 }
 
 pub struct Maneuver {
@@ -366,6 +383,12 @@ pub struct Maneuver {
     ra_elev: f64,
     bank_angle: f64,
     desired_alt: f64,
+    /// `SEEK` (99): the target given up on, where we think it is and how it moves, and the
+    /// time we give the search (s of the maneuver clock).
+    old_target: Option<usize>,
+    last_known: DVec3,
+    seek_v: DVec3,
+    time_to_search: f64,
     old_error: f64,
     tmpi: i32,
     pub rnd: Rnd,
@@ -489,6 +512,10 @@ impl Maneuver {
             ra_elev: 0.0,
             bank_angle: 0.0,
             desired_alt: 0.0,
+            old_target: None,
+            last_known: DVec3::ZERO,
+            seek_v: DVec3::ZERO,
+            time_to_search: 0.0,
             old_error: 0.0,
             tmpi: 0,
             rnd,
@@ -776,6 +803,10 @@ pub struct GroundTarget {
     pub radius: f64,
     pub ship: bool,
     pub fixed: bool,
+}
+
+fn kren_deg(fm: &Fm) -> f64 {
+    fm.kren()
 }
 
 /// Wraps degrees into −180..180.
@@ -1535,6 +1566,19 @@ impl Maneuver {
         let tang = fm.tangage();
         let vmin = fm.s.ac.vmin;
         let vmax = fm.s.ac.vmax;
+        // Fighting someone the night has hidden (`isVisibilityBlockedByDarkness`): search.
+        if matches!(self.maneuver, 27 | 6 | 63 | 62) && self.is_tick(32, 0) {
+            if let Some(t) = self.target.and_then(|id| world.get(id)) {
+                let l = world.light;
+                if !l.day()
+                    && l.range(fm.s.pos, t.pos, t.bright, self.skill as f64)
+                        <= (t.pos - fm.s.pos).length()
+                {
+                    self.push_current();
+                    self.set_maneuver(99);
+                }
+            }
+        }
         match self.maneuver {
             NONE | WAYPOINT | TAKEOFF => {
                 self.set_speed_mode(3);
@@ -2266,6 +2310,7 @@ impl Maneuver {
                     self.pop();
                 }
             }
+            99 => self.seek(fm, world, dt, out),
             98 => {
                 // A diving pass on the flight's target, then climb away and jink.
                 if self.submaneuver == 0 {
@@ -3014,6 +3059,226 @@ impl Maneuver {
 
     /// `groundAttackCassette` (52): small bombs strewn in a low level pass along the target's
     /// line, from 3 km behind and 250 m up, down to 45 m over it.
+    /// `VisCheck.seekCheck` without the own-airframe test: looking mostly ahead for `t`.
+    fn seek_check(&mut self, fm: &Fm, world: &World, t: &Other) -> bool {
+        let roll = self.rnd.range(0.0, 100.0);
+        let seen = crate::vis::Seen {
+            pos: t.pos,
+            half_span: t.half_span,
+            conspicuous: t.conspicuous,
+            bright: t.bright,
+        };
+        let me = fm.s.pos;
+        crate::vis::notices(
+            me,
+            fm.s.ori,
+            self.maneuver,
+            self.sk.sight,
+            crate::vis::Look::SEEK,
+            &seen,
+            roll,
+            world.light,
+        ) && !(1..16).any(|i| {
+            let p = me.lerp(t.pos, i as f64 / 16.0);
+            p.z < (world.height)(p.x, p.y)
+        })
+    }
+
+    /// `SEEK` (99): the target lost in the dark (or cloud). Fly to where it should be by now;
+    /// close to it (or after a while) look; failing that guess again, or circle and wait for a
+    /// flight-mate's sighting. After `time_to_search` try another target; with none, the
+    /// leader forgets that flight.
+    fn seek(&mut self, fm: &mut Fm, world: &World, dt: f64, out: &mut Vec<Message>) {
+        let me_id = world.my_id;
+        let Some(t) = self
+            .target
+            .and_then(|id| world.get(id))
+            .filter(|t| t.army != world.army && t.ok && world.bullet_speed.is_some())
+            .cloned()
+        else {
+            self.target = None;
+            self.clear_stack();
+            self.set_maneuver(NONE);
+            return;
+        };
+        let step = dt;
+        let cloud = world.cloud_height;
+        match self.submaneuver {
+            0 => {
+                self.old_target = self.target;
+                out.push(Message::ConvPoint {
+                    me: me_id,
+                    target: t.id,
+                    pos: t.pos,
+                });
+                self.submaneuver += 1;
+            }
+            1 => {
+                self.last_known = t.pos;
+                self.seek_v = t.vel;
+                let r = |m: &mut Self, a: i32, b: i32| m.rnd.int(a.min(b), a.max(b)) as f64;
+                let idx = self.index;
+                match world.out_num {
+                    n if n < 0 => {
+                        let (v, high): (DVec3, bool) = match (n, idx) {
+                            (-3, 0) | (-2, 2) => {
+                                let base = if n == -3 {
+                                    (20, 50, 20, 50, 10, 50)
+                                } else {
+                                    (20, 50, 20, 50, -20, 50)
+                                };
+                                (
+                                    DVec3::new(
+                                        r(self, base.0, base.1),
+                                        r(self, base.2, base.3),
+                                        r(self, base.4, base.5),
+                                    ),
+                                    true,
+                                )
+                            }
+                            (-3, 1) | (-2, 1) => (
+                                DVec3::new(r(self, -50, -120), r(self, -50, -120), r(self, 0, 50)),
+                                n == -3,
+                            ),
+                            (-3, 2) => (
+                                DVec3::new(r(self, 20, 50), r(self, 20, 50), r(self, -20, 50)),
+                                false,
+                            ),
+                            (-3, 3) | (-2, 3) => (
+                                DVec3::new(r(self, 50, 120), r(self, 50, 120), r(self, -50, 30)),
+                                false,
+                            ),
+                            (-2, 0) => (
+                                DVec3::new(r(self, -50, 50), r(self, -50, 50), r(self, 10, 50)),
+                                true,
+                            ),
+                            (-1, _) => (
+                                DVec3::new(r(self, -50, 50), r(self, -50, 50), r(self, -25, 25)),
+                                true,
+                            ),
+                            _ => (DVec3::ZERO, true),
+                        };
+                        self.seek_v += v;
+                        self.desired_alt = match (n, high) {
+                            (-1, _) => cloud + 1000.0 + r(self, -200, 500),
+                            (_, true) => cloud + 1500.0 + r(self, -200, 500),
+                            _ => cloud - r(self, 200, 500),
+                        };
+                        self.time_to_search = match n {
+                            -3 => 100.0 + r(self, 0, 200),
+                            -2 => 50.0 + r(self, 0, -100 * n),
+                            -1 if world.flight_size >= 3 => 5.0 + r(self, 0, 20),
+                            -1 => 50.0 + r(self, 0, 100),
+                            _ => 100.0 + r(self, 0, 200),
+                        };
+                    }
+                    n if n > 0 => {
+                        self.different_target(world);
+                        self.pop();
+                        return;
+                    }
+                    _ => {
+                        let k = 200 / world.flight_size.max(1) as i32;
+                        self.time_to_search = 100.0 + r(self, 0, k);
+                        self.desired_alt = cloud + 1500.0 + r(self, -200, 500);
+                    }
+                }
+                self.last_known += self.seek_v * step;
+                self.submaneuver += 1;
+            }
+            2 => {
+                self.last_known += self.seek_v * step;
+                let ve = self.last_known - fm.s.pos;
+                let dist = ve.length();
+                if dist < 200.0 || self.sub_man_count > 100 {
+                    self.sub_man_count = 0;
+                    if self.seek_check(fm, world, &t) {
+                        out.push(Message::ConvPoint {
+                            me: me_id,
+                            target: t.id,
+                            pos: t.pos,
+                        });
+                        self.pop();
+                        return;
+                    }
+                    let g = t.overload.abs();
+                    let a = self.rnd.range(0.0, 70.0 + self.skill as f64 * 10.0);
+                    if a > 10.0 + g * 5.0 + dist * 0.05 {
+                        // Lost: guess again from where it really is.
+                        self.submaneuver -= 1;
+                    } else {
+                        self.submaneuver += 1;
+                    }
+                }
+                self.aim(fm, ve);
+                self.attack_turn(fm, dist, dt, 2.0 + self.skill as f64 * 2.0, false);
+            }
+            3 => {
+                if self.sub_man_count > 100 {
+                    self.sub_man_count = 0;
+                    if self.seek_check(fm, world, &t) {
+                        self.pop();
+                        return;
+                    }
+                    self.submaneuver -= 1;
+                    // A flight-mate's sighting of the last minute.
+                    let conv = world
+                        .conv_points
+                        .and_then(|m| m.get(&t.id))
+                        .filter(|c| c.1 != me_id && world.time_ms.saturating_sub(c.2) <= 60_000);
+                    if let Some(&(mut p, _, _)) = conv {
+                        let d = (fm.s.pos - p).length();
+                        if d > 700.0 {
+                            p.z += self.rnd.int(-200, 200) as f64;
+                            p.y += self.rnd.range(-d / 10.0, d / 10.0);
+                            p.x -= d / 10.0;
+                        }
+                        self.last_known = p;
+                        self.seek_v = t.vel;
+                    }
+                }
+                if self.time_to_search < self.mn_time {
+                    self.different_target(world);
+                    if self.target == self.old_target {
+                        if self.index == 0 {
+                            out.push(Message::LostFlight {
+                                me: me_id,
+                                target: t.id,
+                            });
+                        }
+                        self.clear_stack();
+                        self.set_maneuver(NONE);
+                        return;
+                    }
+                    self.pop();
+                    return;
+                }
+                self.sub_man_count += 1;
+                // Circle at ±35° of bank, holding the search height.
+                self.set_speed_mode(7);
+                self.sm_const_power = 0.9;
+                let mut da = kren_deg(fm);
+                da -= if da > 0.0 { 35.0 } else { 325.0 };
+                if da < -180.0 {
+                    da += 360.0;
+                }
+                fm.ct.aileron = -0.01 * da;
+                let climb = (0.002 * (self.desired_alt - fm.s.pos.z + 250.0)).min(0.66);
+                fm.ct.elevator = -0.04 * (fm.tangage() - 1.0) + climb;
+            }
+            _ => {}
+        }
+    }
+
+    /// `getDifferentTarget`: the flight's choice of enemy (`setAAttackObject`), up to five
+    /// tries for one other than the old; failing that the old one.
+    fn different_target(&mut self, world: &World) {
+        let pick = world
+            .attack_object
+            .filter(|&id| Some(id) != self.old_target);
+        self.target = pick.or(world.attack_object).or(self.old_target);
+    }
+
     /// `groundAttackTinyTim` (47): out to 3 km behind the target (along its course, or our
     /// line to it) and 500 m up, then in at 80 m over it at 120 m/s, the heavy rocket fired
     /// within 1.5 km once it sits within 40 m sideways and 30 m up or down.

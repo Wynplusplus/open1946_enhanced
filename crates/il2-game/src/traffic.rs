@@ -101,6 +101,10 @@ pub struct Traffic {
     light_t: f64,
     /// What the player's aircraft shows: smoke or fire, fire or gunfire, gunfire.
     pub player_look: (bool, bool, bool),
+    /// Per flight: `outNum` after a failed search, and where its pilots last saw each enemy
+    /// (`convPoint`).
+    out_num: HashMap<String, i32>,
+    conv: HashMap<String, HashMap<usize, (DVec3, usize, u64)>>,
     /// Flights in a ground attack (`AirGroup` task `ATTACK_GROUND`) and how they find targets.
     gtarg: HashMap<String, GTarg>,
     /// Airfields holding their runway for an aircraft cleared to land (`landingRequest`,
@@ -221,6 +225,8 @@ impl Traffic {
             sky: (12.0, (1943, 6, 15), 50.0),
             light: crate::vis::Light::new(12.0, (1943, 6, 15), 50.0, 0, 1000.0),
             light_t: 0.0,
+            out_num: HashMap::new(),
+            conv: HashMap::new(),
             player_look: (false, false, false),
             gtarg: HashMap::new(),
             landing_hold: HashMap::new(),
@@ -465,6 +471,8 @@ impl Traffic {
             sky: (12.0, (1943, 6, 15), 50.0),
             light: crate::vis::Light::new(12.0, (1943, 6, 15), 50.0, 0, 1000.0),
             light_t: 0.0,
+            out_num: HashMap::new(),
+            conv: HashMap::new(),
             player_look: (false, false, false),
             gtarg: HashMap::new(),
             landing_hold: HashMap::new(),
@@ -1002,6 +1010,7 @@ impl Traffic {
                 conspicuous: self.player_look.0,
                 bright: self.player_look.1,
                 firing: self.player_look.2,
+                overload: 1.0,
             });
         }
         for (n, p) in self.planes.iter().enumerate() {
@@ -1037,6 +1046,7 @@ impl Traffic {
                 .0,
                 bright: looks(&p.sim.systems, p.guns.iter().any(|g| g.firing)).1,
                 firing: p.guns.iter().any(|g| g.firing && g.trigger < 2),
+                overload: p.sim.overload,
             });
         }
         self.update_light();
@@ -1366,6 +1376,9 @@ impl Traffic {
                     way_dist: w
                         .as_ref()
                         .map_or(0.0, |w| (DVec3::new(w.x, w.y, w.z) - p.sim.pos).length()),
+                    light: &self.light,
+                    out_num: self.out_num.get(&p.wing).copied().unwrap_or(0),
+                    conv_points: self.conv.get(&p.wing),
                     others: &others,
                     height: &ground,
                     way_speed: w.as_ref().map_or(0.0, |w| w.speed / 3.6),
@@ -1759,6 +1772,49 @@ impl Traffic {
                         }
                     }
                     self.planes[k].man.inc_danger(a, dist, from, de);
+                }
+                crate::maneuver::Message::ConvPoint { me, target, pos } if me >= 1 => {
+                    if let Some(w) = self.planes.get(me - 1).map(|p| p.wing.clone()) {
+                        let now = (self.clock * 1000.0) as u64;
+                        let m = self.conv.entry(w).or_default();
+                        m.retain(|_, c| now.saturating_sub(c.2) <= 60_000);
+                        m.insert(target, (pos, me, now));
+                    }
+                }
+                crate::maneuver::Message::LostFlight { me, target } if me >= 1 => {
+                    let Some(mine) = self.planes.get(me - 1).map(|p| p.wing.clone()) else {
+                        continue;
+                    };
+                    if let Some(theirs) = others
+                        .iter()
+                        .find(|o| o.id == target)
+                        .map(|o| o.wing.clone())
+                    {
+                        if let Some(k) = self.known.get_mut(&mine) {
+                            k.remove(&theirs);
+                        }
+                    }
+                    // `setEnemyFighters`: the first known enemy flight of fighters, and how
+                    // many more they are than we.
+                    let size =
+                        |w: &str| others.iter().filter(|o| o.wing == w && o.ok).count() as i32;
+                    let out = self
+                        .known
+                        .get(&mine)
+                        .and_then(|k| {
+                            let mut ws: Vec<&String> = k.iter().collect();
+                            ws.sort();
+                            ws.into_iter()
+                                .find(|w| {
+                                    others
+                                        .iter()
+                                        .find(|o| &o.wing == *w && o.ok)
+                                        .is_some_and(|o| o.fighter)
+                                })
+                                .cloned()
+                        })
+                        .map_or(0, |w| size(&w) - size(&mine));
+                    self.out_num.insert(mine, out);
                 }
                 crate::maneuver::Message::ShotAt { target, from } if target >= 1 => {
                     let army_from = if from == 0 {

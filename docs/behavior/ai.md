@@ -467,6 +467,54 @@ The pilot's danger level is then left unchanged.
 render camera and looks it up in a 32×24 screen grid filled by the cloud renderer. It belongs
 to the renderer, and OpenIL2 draws no clouds yet, so sight is not blocked by clouds.
 
+### Searching for a lost target (`SEEK`, 99)
+
+Every 32 ticks a pilot in a fight (27, 6, 63, 62) checks its target. When the target is hidden
+(`isVisibilityBlockedByDarkness`), the pilot keeps the fight on the stack and starts 99. Hidden
+means night, with the target beyond the light's range (skill adding 150 m a step). Clouds
+would count too, but there are none yet.
+
+The search gives up at once (clears the stack, 0) when the target is gone, dead or friendly, or
+the guns are empty. Otherwise:
+- **0**: remember the target, and leave our sighting with the flight (`convPoint`: target →
+  place, who, time; kept a minute).
+- **1**: guess. The last known place is where the target is now, moving with its velocity. If
+  the flight's `outNum` is below 0, each aircraft adds an offset to that velocity and gets a
+  search height. Index 0..3 at −3, −2 and −1:
+
+  | `outNum` | Velocity offsets (m/s) | Search height (cloud base +) |
+  |---|---|---|
+  | −3 | (20–50, 20–50, 10–50), (−50…−120, −50…−120, 0–50), (20–50, 20–50, −20–50), (50–120, 50–120, −50–30) | 1500 ± (−200…500) for the first two, −(200–500) for the others |
+  | −2 | (±50, ±50, 10–50), (−50…−120, −50…−120, 0–50), (20–50, 20–50, −20–50), (50–120, 50–120, −50–30) | +1500… for 0 and 2, −(200–500) for 1 and 3 |
+  | −1 | (±50, ±50, ±25) for all | +1000 + (−200…500) |
+
+  Search time (s of the maneuver clock):
+  - −3: 100 + U(0, 200);
+  - −2: 50 + U(0, 200);
+  - −1: 5 + U(0, 20) in a flight of three or more, else 50 + U(0, 100);
+  - 0: 100 + U(0, 200/flight size), with height +1500 + (−200…500).
+
+  If `outNum` is above 0 the pilot simply takes another target (`getDifferentTarget`).
+- **2**: fly the gunnery turn (rate 2 + 2·skill) at the guessed place, which moves on with
+  the guessed velocity. Within 200 m of it the pilot looks (`seekCheck`). If the target is seen,
+  the sighting goes to the flight and the fight resumes. Otherwise `U(0, 70 + 10·skill)` against
+  `10 + 5·|target g| + d/20`:
+  - above: guess again from where the target really is (back to 1);
+  - else: go on to 3.
+- **3**: circle at ±35° of bank with 0.9 power. The elevator is `−0.04·(pitch − 1°)` plus
+  `min(0.002·(search height − z + 250), 0.66)`.
+
+  Every 100 control steps the pilot looks again. If the target is not seen, the pilot goes back
+  to 2, from a flight-mate's sighting of the last minute if there is one. Beyond 700 m that
+  sighting is blurred by ±200 m up, ±d/10 sideways and −d/10 along x.
+- After the search time a different target is taken from the flight (`setAAttackObject`, up to
+  five tries). If none is found, wingmen drop to 0. The leader forgets that enemy flight and
+  works out `outNum` again (`setEnemyFighters`): the first known enemy fighter flight's size
+  minus ours.
+
+`seekCheck` is `commonCheck` looking ahead (front 3, sides 2, rear and down 1). OpenIL2 leaves
+out its own-airframe test.
+
 ### Damage: home, or down (`Pilot.setPriorities`, `EMERGENCY_LANDING`)
 
 Each time the pilot weighs his priorities:
@@ -544,7 +592,7 @@ forward-acceleration term; engine overheat and radiator handling are not ported.
 Maneuvers: 0, 2, 3, 4, 6, 7, 8, 10, 12–20, 22, 23, 27 (`fighterVsFighter`), 44, 47, 49, 56 (three
 jinking pulls), 57, 58, 60, 61, 67 (random evasion, offsets growing within 700 m),
 62 (`goodFighterVsFighter` with `boomAttack`), 74–81 (cover, cloud hide, run away, bracket,
-free attack on the flight's object), 88–91 (looking round), 85 (fighters split-S, others push into a 45° dive), 84
+free attack on the flight's object), 88–91 (looking round), 99 (search), 85 (fighters split-S, others push into a 45° dive), 84
 (as `PULL_UP`: the native
 `nLandAvoidance` is not specified), 86, 101, 103–105. Others return to the maneuver below
 them. Waypoint and formation flight (21, 24) stay with the ported autopilot.
