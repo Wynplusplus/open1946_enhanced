@@ -297,7 +297,12 @@ impl Sim {
         }
         // Controls (docs/behavior/controls.md).
         let c = &self.ac.controls;
-        let vx = self.last_vx;
+        // The AI flight model limits authority by a softened speed, (v + 50) / 2.
+        let vx = if self.ai {
+            (self.vel.length() + 50.0) * 0.5
+        } else {
+            self.last_vx
+        };
         let lim = |thr: f64, p: i32, floor: f64| {
             if vx > thr {
                 (thr.powi(p) / vx.powi(p)).max(floor)

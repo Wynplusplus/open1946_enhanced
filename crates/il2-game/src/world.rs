@@ -120,6 +120,8 @@ pub struct AircraftAssets {
     pub stormovik: bool,
     /// The class implements `TypeBomber`.
     pub bomber: bool,
+    /// The class implements `TypeDiveBomber`.
+    pub dive_bomber: bool,
     /// Turret arcs (`gunners::Arc`) per turret, when the class defines them.
     pub turret_arcs: Option<Vec<Vec<Vec<bool>>>>,
 }
@@ -368,6 +370,7 @@ pub fn load_aircraft_painted(
         fighter: false,
         stormovik: false,
         bomber: false,
+        dive_bomber: false,
         turret_arcs: None,
     };
     // The arrestor hook's contact point is taken lowered as well.
@@ -566,6 +569,10 @@ pub fn load_aircraft_painted(
             .iter()
             .any(|i| i == "TypeStormovik"),
         bomber: classes.interfaces(class).iter().any(|i| i == "TypeBomber"),
+        dive_bomber: classes
+            .interfaces(class)
+            .iter()
+            .any(|i| i == "TypeDiveBomber"),
         turret_arcs: {
             let turrets = classes
                 .aircraft_weapons(class)

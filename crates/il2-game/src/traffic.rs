@@ -52,6 +52,9 @@ pub struct AiPlane {
     stormovik: bool,
     bomber: bool,
     gunners: usize,
+    /// The ground target this pilot attacks (`target_ground`), by object name: it stays
+    /// after the flight's waypoint moves on.
+    ground_name: Option<String>,
     /// Smoke and fire of its damaged systems.
     trails: crate::smoke::Trails,
 }
@@ -230,9 +233,17 @@ impl Traffic {
                     stormovik: a.stormovik,
                     bomber: a.bomber,
                     gunners: a.turret_arcs.as_ref().map_or(0, |t| t.len()),
+                    ground_name: None,
                     trails: Default::default(),
                 });
+                let (fighter, stormovik, dive) = {
+                    let a = &t.classes[class].assets;
+                    (a.fighter, a.stormovik, a.dive_bomber)
+                };
                 if let Some(q) = t.planes.last_mut() {
+                    q.man.fighter = fighter;
+                    q.man.stormovik = stormovik;
+                    q.man.dive_bomber = dive;
                     q.man.follow_offset =
                         formation_offset(&classes_db.lineage(&wing.class), 0, i, m.year);
                 }
@@ -322,6 +333,7 @@ impl Traffic {
                 stormovik: false,
                 bomber: false,
                 gunners: 0,
+                ground_name: None,
                 trails: Default::default(),
             }],
         })
@@ -596,7 +608,7 @@ impl Traffic {
         rng: &mut Rng,
         bullets: &mut Vec<Bullet>,
         projectiles: &mut Vec<Projectile>,
-        target_of: &dyn Fn(&str) -> Option<DVec3>,
+        target_of: &dyn Fn(&str) -> Option<(DVec3, DVec3)>,
     ) {
         let ground = |x: f64, y: f64| field.height_at(x, y);
         // Everyone the pilots can see: id, position, velocity, army.
@@ -655,6 +667,7 @@ impl Traffic {
                 crew: 1,
                 stormovik: false,
                 bomber: false,
+                bombs_out: false,
                 danger: None,
                 danger_aggr: 0.0,
                 half_span: 5.5,
@@ -683,6 +696,7 @@ impl Traffic {
                 crew: p.sim.systems.crew.len(),
                 stormovik: p.stormovik,
                 bomber: p.bomber,
+                bombs_out: p.man.bombs_out,
                 danger: p.man.danger,
                 danger_aggr: p.man.danger_aggressiveness,
                 half_span: p.sim.ac.wingspan * 0.5,
@@ -712,6 +726,27 @@ impl Traffic {
                 .find(|g| g.ammo > 0)
                 .and_then(|g| g.spec.bullets.first())
                 .map(|b| b.speed);
+            let has_bombs = p.stores.iter().any(|s| s.trigger == 3 && s.count > 0);
+            // The ground target of a `GATTACK` waypoint (a named object or column), and the
+            // bombing point of one without a target.
+            let w = p.pilot.way.get(p.pilot.cur).cloned();
+            let gattack = w.as_ref().filter(|w| w.kind.starts_with("GATTACK"));
+            if p.man.task != crate::maneuver::TASK_ATTACK_GROUND {
+                p.ground_name = None;
+            }
+            let way_name = gattack
+                .and_then(|w| w.target.as_ref())
+                .map(|(n, _)| n.clone());
+            let named = p
+                .ground_name
+                .as_ref()
+                .or(way_name.as_ref())
+                .and_then(|n| target_of(n));
+            let ground_target =
+                named.map(|(t, v)| (DVec3::new(t.x, t.y, field.height_at(t.x, t.y).max(t.z)), v));
+            let bomb_point = gattack
+                .filter(|_| named.is_none())
+                .map(|w| (DVec3::new(w.x, w.y, 0.0) - p.sim.pos).truncate().length());
             if alive
                 && p.pilot.phase == Phase::Cruise
                 && (p.decide >= 8 || p.man.get_maneuver() == 0)
@@ -751,31 +786,63 @@ impl Traffic {
                         }
                     }
                 }
+                // `AirGroup` ground task: within 5 km of a `GATTACK` waypoint with a target, the
+                // flight attacks it (`Pilot.setManeuverByTask`, task 7).
+                if let Some((tp, _)) = ground_target {
+                    let free = p.man.delegate() || p.man.get_maneuver() == crate::maneuver::FOLLOW;
+                    let near = (tp - p.sim.pos).truncate().length() < 5000.0;
+                    // Without bombs only fighters and attack aircraft go in (with guns and rockets);
+                    // the rest keep to the route (`AirGroup`, ground task).
+                    if near && free && (has_bombs || p.man.fighter || p.stormovik) {
+                        p.man.set_task(crate::maneuver::TASK_ATTACK_GROUND);
+                        p.ground_name = way_name.clone();
+                        p.man.clear_stack();
+                        let dive = has_bombs && p.man.dive_bomber && p.sim.pos.z - g > 1200.0;
+                        p.man.set_maneuver(if dive { 50 } else { 43 });
+                    }
+                }
                 let known = self.known.get(&p.wing).cloned().unwrap_or_default();
                 decide(p, fighter, bullet_speed.is_some(), &others, &known);
             }
-            let fly_maneuver = alive && p.pilot.phase == Phase::Cruise && !p.man.delegate();
+            let in_cruise = alive && p.pilot.phase == Phase::Cruise;
+            let fly_maneuver = in_cruise && !p.man.delegate();
             let mut man_fire = [false; 4];
-            if fly_maneuver {
-                let w = p.pilot.way.get(p.pilot.cur);
+            if in_cruise {
                 let world = crate::maneuver::World {
                     others: &others,
                     height: &ground,
-                    way_speed: w.map_or(0.0, |w| w.speed / 3.6),
-                    way_z: w.map_or(p.sim.pos.z, |w| w.z),
+                    way_speed: w.as_ref().map_or(0.0, |w| w.speed / 3.6),
+                    way_z: w.as_ref().map_or(p.sim.pos.z, |w| w.z),
                     bullet_speed,
                     army: p.army,
                     my_id: 1 + n,
                     time_ms,
+                    ground_target,
+                    has_bombs,
+                    bomb_point,
                 };
+                // The maneuvers run always (bomb release on the route, timers); their controls
+                // fly only when the autopilot doesn't.
                 let mut ct = p.pilot.ct;
                 messages.extend(p.man.update(&mut p.sim, &mut ct, &world, dt));
                 if std::mem::take(&mut p.man.bail_out) {
                     p.sim.bail_out();
                 }
-                ct.gear = 0.0;
-                p.pilot.ct = ct;
+                if fly_maneuver {
+                    ct.gear = 0.0;
+                    p.pilot.ct = ct;
+                }
                 man_fire = p.man.triggers;
+                // Done with a ground-attack or bombing waypoint: on to the next one.
+                if std::mem::take(&mut p.man.next_waypoint) || p.man.gattack_counter >= 7 {
+                    p.man.gattack_counter = 0;
+                    if p.pilot.cur + 1 < p.pilot.way.len() {
+                        p.pilot.cur += 1;
+                    }
+                    if p.man.task == crate::maneuver::TASK_ATTACK_GROUND {
+                        p.man.set_task(crate::maneuver::TASK_FLY_WAYPOINT);
+                    }
+                }
             }
             let contact = p.engaged.and_then(|(id, attack)| {
                 contacts
@@ -861,45 +928,8 @@ impl Traffic {
                 );
                 // Level bombing at a ground-attack waypoint: release when the bombs' fall carries them onto
                 // the target.
-                let mut bomb = false;
-                if p.engaged.is_none() && p.pilot.phase == Phase::Cruise {
-                    if let Some(w) = p
-                        .pilot
-                        .way
-                        .get(p.pilot.cur)
-                        .filter(|w| w.kind.starts_with("GATTACK"))
-                    {
-                        let t = w
-                            .target
-                            .as_ref()
-                            .and_then(|(name, _)| target_of(name))
-                            .unwrap_or_else(|| DVec3::new(w.x, w.y, 0.0));
-                        let t = DVec3::new(t.x, t.y, field.height_at(t.x, t.y));
-                        let h = (p.sim.pos.z - t.z).max(0.0);
-                        let fall = (2.0 * h / 9.81).sqrt() * 1.05;
-                        // Drag shortens the bombs' travel by about 3.5 %.
-                        let impact = p.sim.pos.truncate() + p.sim.vel.truncate() * fall * 0.965;
-                        let toward =
-                            (t.truncate() - p.sim.pos.truncate()).dot(p.sim.vel.truncate()) > 0.0;
-                        let has_bombs = p.stores.iter().any(|s| s.trigger == 3 && s.count > 0);
-                        // Release as the predicted impact passes the target, if not too far to the side.
-                        let vh = p.sim.vel.truncate().normalize_or_zero();
-                        let rel = t.truncate() - impact;
-                        let (along, cross) = (rel.dot(vh), rel.perp_dot(vh).abs());
-                        if has_bombs && toward && along < 15.0 && along > -80.0 && cross < 200.0 {
-                            bomb = true;
-                        }
-                        if std::env::var("IL2_TRACE_AI").is_ok_and(|n| n == p.name) && bomb {
-                            eprintln!("{}: bombs away, predicted miss {along:.0} m along, {cross:.0} m across", p.name);
-                        }
-                        if !has_bombs
-                            && p.pilot.cur + 1 < p.pilot.way.len()
-                            && (p.sim.pos.truncate() - t.truncate()).length() < 1500.0
-                        {
-                            p.pilot.cur += 1;
-                        }
-                    }
-                }
+                // Bombs go when the maneuvers release them (`bombsOut`).
+                let bomb = man_fire[3];
                 weapons::release(
                     &mut p.stores,
                     &[false, false, false, bomb],

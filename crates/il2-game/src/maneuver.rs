@@ -30,6 +30,7 @@ pub const TASK_FLY_WAYPOINT: i32 = 3;
 pub const TASK_DEFENCE: i32 = 4;
 pub const TASK_DEFENDING: i32 = 5;
 pub const TASK_ATTACK_AIR: i32 = 6;
+pub const TASK_ATTACK_GROUND: i32 = 7;
 
 /// A pilot's sub-skills (the runtime's native `nCreateSubSkills`, `ai.md`).
 #[derive(Clone, Copy, Debug, Default)]
@@ -151,6 +152,8 @@ pub struct Other {
     pub crew: usize,
     pub stormovik: bool,
     pub bomber: bool,
+    /// Releasing bombs (wingmen follow the leader's release).
+    pub bombs_out: bool,
     /// Who threatens it and how much (`danger`, `getDangerAggressiveness`).
     pub danger: Option<usize>,
     pub danger_aggr: f64,
@@ -216,6 +219,13 @@ pub struct World<'a> {
     pub army: u8,
     pub my_id: usize,
     pub time_ms: u64,
+    /// The ground target (`target_ground`): position and velocity.
+    pub ground_target: Option<(DVec3, DVec3)>,
+    /// Bombs left on the racks.
+    pub has_bombs: bool,
+    /// The current waypoint is a bombing point without a particular target, and the
+    /// horizontal distance to it.
+    pub bomb_point: Option<f64>,
 }
 
 impl World<'_> {
@@ -314,6 +324,26 @@ pub struct Maneuver {
     /// The aircraft an escort stays near (`airClient` of `BE_NEAR`) and the circling phase.
     pub air_client: Option<usize>,
     be_near_phase: i32,
+    /// The class's kind (`TypeFighter`, `TypeStormovik`, `TypeDiveBomber`).
+    pub fighter: bool,
+    pub stormovik: bool,
+    pub dive_bomber: bool,
+    /// Bombs are going (`bombsOut`): trigger 3 is held for up to 128 control steps.
+    pub bombs_out: bool,
+    bombs_out_counter: i32,
+    /// Ground attack state: passes flown, the run-in points, the strafing wander.
+    pub gattack_counter: i32,
+    random_val: f64,
+    vxy: DVec3,
+    const_vtarg: DVec3,
+    const_vtarg1: DVec3,
+    koeff: f64,
+    man1_dist: f64,
+    shooting_deviation: f64,
+    wander: DVec3,
+    wander_new: DVec3,
+    /// The pilot is done with the waypoint (the caller moves on).
+    pub next_waypoint: bool,
     follow_targ_shift: DVec3,
     follow_cur_shift: DVec3,
     sin_kren: f64,
@@ -395,6 +425,22 @@ impl Maneuver {
             spread: DVec3::ZERO,
             air_client: None,
             be_near_phase: 0,
+            fighter: false,
+            stormovik: false,
+            dive_bomber: false,
+            bombs_out: false,
+            bombs_out_counter: 0,
+            gattack_counter: 0,
+            random_val: 0.0,
+            vxy: DVec3::ZERO,
+            const_vtarg: DVec3::ZERO,
+            const_vtarg1: DVec3::ZERO,
+            koeff: 800.0,
+            man1_dist: 50.0,
+            shooting_deviation: 6.0,
+            wander: DVec3::ZERO,
+            wander_new: DVec3::ZERO,
+            next_waypoint: false,
             follow_targ_shift: DVec3::ZERO,
             follow_cur_shift: DVec3::ZERO,
             sin_kren: 0.0,
@@ -652,6 +698,15 @@ impl Fm<'_> {
     }
 }
 
+/// `rotCoord`: a vector turned by `a` radians about the vertical.
+fn rot_z(v: DVec3, a: f64) -> DVec3 {
+    DVec3::new(
+        v.x * a.cos() - v.y * a.sin(),
+        v.x * a.sin() + v.y * a.cos(),
+        v.z,
+    )
+}
+
 /// Wraps degrees into −180..180.
 fn wrap180(a: f64) -> f64 {
     let a = a.rem_euclid(360.0);
@@ -696,6 +751,15 @@ impl Maneuver {
         // controls only run every fourth tick (`mn_time += dt`).
         let dt4 = dt;
         self.triggers = [false; 4];
+        // `turnOffTheWeapon`: a release holds the bomb trigger until the stick is gone.
+        if self.bombs_out {
+            self.bombs_out_counter += 1;
+            if self.bombs_out_counter > 128 || !world.has_bombs {
+                self.bombs_out_counter = 0;
+                self.bombs_out = false;
+            }
+            self.triggers[3] = world.has_bombs;
+        }
         if self.reset_controls {
             self.reset_controls = false;
             fm.ct.aileron = 0.0;
@@ -1183,6 +1247,80 @@ impl Maneuver {
         match self.maneuver {
             NONE | WAYPOINT | TAKEOFF => {
                 self.set_speed_mode(3);
+                // Bombers over a bombing waypoint without a particular target release when the
+                // bombs' fall carries them there (`WAYPOINT`).
+                if self.maneuver == WAYPOINT && !self.fighter && !self.stormovik && !self.bombs_out
+                {
+                    if let Some(d) = world.bomb_point {
+                        let h = self.alt.max(0.0);
+                        if d < fm.speed() * (h * 0.20387).sqrt() && world.has_bombs {
+                            self.bombs_out = true;
+                            self.next_waypoint = true;
+                        }
+                    }
+                }
+            }
+            43 | 50 => {
+                let Some((tp, tv)) = world.ground_target else {
+                    self.next_waypoint = true;
+                    self.task = TASK_FLY_WAYPOINT;
+                    self.push(PULL_UP);
+                    self.pop();
+                    return;
+                };
+                if self.maneuver == 50 {
+                    self.ground_attack_dive_bomber(fm, world, tp, tv, dt);
+                    if self.mn_time > 120.0 {
+                        self.set_speed_mode(6);
+                        fm.ct.airbrake = 0.0;
+                        fm.ct.flaps = 0.0;
+                        self.pop();
+                        self.sub_man_count = 0;
+                    }
+                } else {
+                    self.ground_attack(fm, world, tp, tv, dt);
+                    if self.mn_time > 120.0 {
+                        self.set_maneuver(NONE);
+                    }
+                }
+            }
+            55 => {
+                // Climb away after an attack, turning the way the leader (or we) bank.
+                self.set_speed_mode(6);
+                let bank = self
+                    .leader
+                    .and_then(|l| world.get(l))
+                    .filter(|_| self.mn_time < 2.5)
+                    .map_or(kren, |l| {
+                        let r = l.ori * DVec3::Y;
+                        -r.z.asin().to_degrees()
+                    });
+                let y = if bank > 0.0 { -8.0 } else { 8.0 };
+                let d = fm.level_frame() * DVec3::new(100.0, y, 10.0);
+                self.aim(fm, d);
+                self.far_turn_to_direction(fm, 4.0);
+                if (self.alt > 250.0 && self.mn_time > 8.0) || self.mn_time > 120.0 {
+                    self.pop();
+                }
+            }
+            100 => {
+                // Break away: roll 30° off and pull.
+                if fm.speed() < vmax * 0.7 || fm.get_pitch() > 360.0 {
+                    self.set_speed_mode(11);
+                } else {
+                    self.set_speed_mode(8);
+                }
+                let mut d = kren.abs();
+                d = wrap180(if d > 0.0 { d - 30.0 } else { d - 330.0 });
+                if d.abs() > 60.0 {
+                    self.set_maneuver(PULL_UP);
+                    return;
+                }
+                fm.ct.aileron = 0.03 * d;
+                fm.ct.elevator = 1.0;
+                if self.mn_time > 1.5 + self.rnd.range(0.0, 2.0) {
+                    self.pop();
+                }
             }
             FOLLOW => self.follow(fm, world, dt),
             65 | 74 | 76 => self.cover(fm, world, dt),
@@ -2049,6 +2187,463 @@ impl Maneuver {
         }
     }
 
+    /// `groundAttack` (43): level bombers line up and release when the fall time carries the
+    /// bombs onto the target; fighters and attack aircraft dive-bomb shallowly or strafe.
+    fn ground_attack(&mut self, fm: &mut Fm, world: &World, tp: DVec3, tv: DVec3, dt: f64) {
+        self.set_speed_mode(4);
+        self.sm_const_speed = 120.0;
+        let aoa_lim = if fm.s.vel.z > 0.0 { 3.0 } else { 4.0 };
+        let bombs = world.has_bombs;
+        if !bombs && !self.stormovik && !self.fighter && !self.dive_bomber {
+            self.set_maneuver(NONE);
+            self.next_waypoint = true;
+            return;
+        }
+        if !bombs {
+            self.ground_attack_guns(fm, world, tp, tv, dt);
+            return;
+        }
+        if self.fighter || self.stormovik {
+            self.ground_attack_shallow_dive(fm, world, tp, tv, dt);
+            return;
+        }
+        let h = (fm.s.pos.z - tp.z).max(0.0);
+        let fall = (2.0 * h * 0.1019).sqrt() + 0.0017 * h;
+        let lead = (fall + 5.0) * 0.33333;
+        let mut ve = tp + tv * (lead * self.skill as f64) - fm.s.pos;
+        ve.z += -0.5 + self.rnd.range(-2.0, 0.8);
+        let flat = ve.truncate().length();
+        if flat > fm.speed() * fall + 500.0 {
+            ve.z += 200.0;
+        } else {
+            ve.z = 0.0;
+        }
+        let vt = ve.normalize_or_zero();
+        let body = fm.to_body(ve).normalize_or_zero();
+        let vel_dir = fm.s.vel.normalize_or_zero();
+        if flat + 4.0 * fall < fm.speed() * fall && body.x > 0.0 && vel_dir.dot(vt) > 0.98 {
+            self.bombs_out = true;
+            self.push(NONE);
+            self.push(55);
+            self.push(48);
+            self.pop();
+        }
+        if body.x < 0.0 {
+            self.push(NONE);
+            self.push(55);
+            self.push(10);
+            self.pop();
+        }
+        let kren = fm.kren();
+        fm.ct.aileron = if body.y.abs() > 0.1 {
+            -body.y.atan2(body.z)
+        } else {
+            -body.y.atan2(body.x)
+        } - 0.016 * kren;
+        fm.ct.rudder = if body.y.abs() > 0.001 {
+            -98.0 * body.y.atan2(body.x)
+        } else {
+            0.0
+        };
+        if fm.ct.rudder * fm.s.w.z > 0.0 {
+            fm.s.w.z = 0.0;
+        } else {
+            fm.s.w.z *= 1.04;
+        }
+        let mut want = body.z.atan2(body.x);
+        if body.y.abs() < 0.002 && body.z.abs() < 0.002 {
+            want = 0.0;
+        }
+        if body.x < 0.0 {
+            want = 1.0;
+        } else {
+            if want * fm.s.w.y > 0.0 {
+                fm.s.w.y = 0.0;
+            }
+            if want < 0.0 {
+                if fm.overload() < 0.1 {
+                    want = 0.0;
+                }
+                fm.ct.elevator = fm.ct.elevator.min(0.0);
+            } else {
+                fm.ct.elevator = fm.ct.elevator.max(0.0);
+            }
+        }
+        if !(fm.overload() > self.max_g) && !(fm.aoa() > aoa_lim) && !(fm.ct.elevator > want) {
+            fm.ct.elevator += 0.2 * dt;
+        } else {
+            fm.ct.elevator -= 0.2 * dt;
+        }
+    }
+
+    /// `groundAttackShallowDive`: a fighter-bomber's glide onto the target from 250 m above,
+    /// releasing when the throw reaches it.
+    fn ground_attack_shallow_dive(
+        &mut self,
+        fm: &mut Fm,
+        world: &World,
+        tp: DVec3,
+        tv: DVec3,
+        dt: f64,
+    ) {
+        self.max_aoa = 10.0;
+        if !world.has_bombs {
+            self.set_maneuver(NONE);
+            return;
+        }
+        if self.first {
+            self.random_val = 50.0 - self.rnd.range(0.0, 100.0);
+        }
+        self.set_speed_mode(4);
+        self.sm_const_speed = 120.0;
+        let mut ve = tp - fm.s.pos;
+        let drop_h = (-ve.z).max(0.0);
+        ve.z += 250.0;
+        let reach = ve.truncate().length() + self.random_val * (3 - self.skill) as f64;
+        if ve.z < -0.1 * reach {
+            ve.z = -0.1 * reach;
+        }
+        if self.alt + ve.z < 250.0 {
+            ve.z = 250.0 - self.alt;
+        }
+        if self.alt < 50.0 {
+            self.push(10);
+            self.pop();
+        }
+        let mut fall = fm.s.vel.z * 0.1019;
+        fall += (fall * fall + 2.0 * drop_h * 0.1019).sqrt();
+        let throw = fm.s.vel.truncate().length() * fall + 10.0;
+        ve += tv * (fall * 0.35 * self.skill as f64);
+        if throw >= reach {
+            self.bombs_out = true;
+            self.set_speed_mode(6);
+            self.push(NONE);
+            self.push(55);
+            self.push(48);
+            self.pop();
+            self.sub_man_count = 0;
+        }
+        self.aim(fm, ve);
+        self.turn_to_direction(fm, dt);
+    }
+
+    /// `groundAttackDiveBomber` (50): from overhead, roll inverted and pull into a steep dive
+    /// with dive brakes out, release below 1000 m when on target (or at 600 m), pull out.
+    fn ground_attack_dive_bomber(
+        &mut self,
+        fm: &mut Fm,
+        world: &World,
+        tp: DVec3,
+        tv: DVec3,
+        dt: f64,
+    ) {
+        self.max_g = 5.0;
+        self.set_speed_mode(6);
+        self.max_aoa = 4.0;
+        if !world.has_bombs {
+            self.next_waypoint = true;
+            self.set_maneuver(NONE);
+            return;
+        }
+        if self.alt < 350.0 {
+            self.bombs_out = true;
+            fm.ct.airbrake = 0.0;
+            self.next_waypoint = true;
+            self.push(NONE);
+            self.push(8);
+            self.push(PULL_UP);
+            self.pop();
+            self.sub_man_count = 0;
+        }
+        let rel = tp - fm.s.pos;
+        let mut h = -rel.z;
+        let flat = rel.truncate().length();
+        if flat > 1000.0 || (self.submaneuver == 3 && self.sub_man_count > 100) {
+            let k = self.alt / 120.0 * 0.33333;
+            self.vtarg = tp + tv * (k * self.skill as f64);
+        }
+        let mut ve = self.vtarg - fm.s.pos;
+        let drop_h = (-ve.z).max(0.0);
+        ve += self.vxy;
+        h = h.max(-ve.z);
+        let flat = ve.truncate().length();
+        if self.submaneuver < 2 {
+            ve.z = 0.0;
+        }
+        let dir = ve.normalize_or_zero();
+        let vel_dir = fm.s.vel.normalize_or_zero();
+        match self.submaneuver {
+            0 => {
+                let alt = -ve.z.min(0.0) + h * 0.0 + self.alt;
+                let _ = alt;
+                let hh = self.alt;
+                self.man1_dist = if hh < 1200.0 {
+                    400.0
+                } else if hh > 4500.0 {
+                    50.0
+                } else {
+                    50.0 + 350.0 * (4500.0 - hh) / 3300.0
+                };
+                let k = (0.01 * hh).max(10.0);
+                self.vxy = DVec3::new(
+                    self.rnd.range(-10.0, 10.0),
+                    self.rnd.range(-10.0, 10.0),
+                    self.rnd.range(5.0, k),
+                ) * (4 - self.skill) as f64;
+                self.vxy.z += (2.0e-5 * hh * hh).clamp(60.0, 350.0);
+                self.vtarg = tp;
+                self.submaneuver += 1;
+            }
+            1 => {
+                self.set_speed_mode(4);
+                self.sm_const_speed = 110.0;
+                if flat < self.man1_dist {
+                    fm.ct.airbrake = 1.0;
+                    if self.fighter {
+                        fm.ct.flaps = 1.0;
+                    }
+                    self.push_current();
+                    self.push(6);
+                    self.safe_pop();
+                    self.submaneuver += 1;
+                }
+            }
+            2 => {
+                self.set_speed_mode(4);
+                self.sm_const_speed = 110.0;
+                self.sub_man_count += 1;
+                fm.ct.airbrake = 1.0;
+                if self.fighter {
+                    fm.ct.flaps = 1.0;
+                }
+                let mut k = fm.kren();
+                if fm.tangage() > -90.0 {
+                    k = wrap180(k - 180.0);
+                }
+                fm.ct.aileron = -0.04 * k - 0.5 * fm.get_w().x;
+                if fm.overload() < 4.0 {
+                    fm.ct.elevator += 0.3 * dt;
+                } else {
+                    fm.ct.elevator -= 0.3 * dt;
+                }
+                if (self.sub_man_count > 30 && fm.tangage() < -90.0) || self.sub_man_count > 150 {
+                    self.sub_man_count = 0;
+                    self.submaneuver += 1;
+                }
+            }
+            _ => {
+                fm.ct.airbrake = 1.0;
+                if self.fighter {
+                    fm.ct.flaps = 1.0;
+                }
+                self.set_speed_mode(4);
+                self.sm_const_speed = 110.0;
+                self.sub_man_count += 1;
+                if self.sub_man_count > 80 {
+                    let mut fall = fm.s.vel.z * 0.1019;
+                    fall += (fall * fall + 2.0 * drop_h * 0.1019).sqrt() + 3.5e-4 * drop_h;
+                    let throw = fm.s.vel.truncate().length() * fall;
+                    self.vxy.z = (self.vxy.z + 0.2 * (flat - throw)).min(0.7 * drop_h);
+                }
+                if (self.sub_man_count > 100 && self.alt < 1000.0 && vel_dir.dot(dir) > 0.99)
+                    || self.alt < 600.0
+                {
+                    self.bombs_out = true;
+                    fm.ct.airbrake = 0.0;
+                    self.next_waypoint = true;
+                    self.push(NONE);
+                    self.push(8);
+                    self.push(PULL_UP);
+                    self.pop();
+                }
+            }
+        }
+        self.aim(fm, ve);
+        if self.submaneuver == 3 {
+            self.attack_turn(fm, 1000.0, dt, 30.0, false);
+        } else if self.submaneuver != 2 {
+            self.turn_to_direction(fm, dt);
+        }
+    }
+
+    /// `groundAttackGuns`: strafing passes. Set up an approach point off the target's line
+    /// (`koeff`, from the wing loading), turn in from there, fire inside 650 m (cannon 550 m)
+    /// with a wandering aim, and break away.
+    fn ground_attack_guns(&mut self, fm: &mut Fm, world: &World, tp: DVec3, tv: DVec3, dt: f64) {
+        if self.submaneuver == 0 && self.sub_man_count == 0 {
+            self.set_bull_time(world, fm.speed());
+        }
+        self.max_aoa = 15.0;
+        let sk = self.skill as f64;
+        match self.submaneuver {
+            0 => {
+                self.check_ground = true;
+                if self.sub_man_count == 0 {
+                    let wing = fm.s.ac.wing_area.max(1.0);
+                    let cy = fm.s.ac.wing.cfg[0].cy_crit_h.max(0.1);
+                    self.koeff =
+                        ((12 - self.sk.flying) as f64 * fm.s.mass() / (wing * cy)).max(800.0);
+                    let k = 0.26666668;
+                    let rel = tp - fm.s.pos;
+                    let d = rel.length();
+                    let mut extra = d - self.koeff * 1.75;
+                    let mut dir = DVec3::new(tv.x, tv.y, 0.0);
+                    let speed = dir.length();
+                    let mut ang = 0.0;
+                    if speed < 1.0e-4 {
+                        let mut t = rel;
+                        t.z = 0.0;
+                        let t = t.normalize_or_zero();
+                        let bearing = t.y.atan2(t.x).to_degrees();
+                        let a = wrap180(fm.yaw() - bearing);
+                        ang = -0.33 * a.to_radians();
+                        extra = if extra < 0.0 { self.koeff * 0.7 } else { 0.0 };
+                        dir = rot_z(t, ang);
+                    }
+                    let dir = dir.normalize_or_zero();
+                    let mut vt = tp - dir * self.koeff;
+                    vt.z = tp.z + self.koeff * k;
+                    self.const_vtarg = vt;
+                    if speed < 1.0e-4 {
+                        let d2 = rot_z(dir, -0.7 * ang).normalize_or_zero();
+                        vt.x -= d2.x * self.koeff * ang.abs() + extra;
+                        vt.y -= d2.y * self.koeff * ang.abs() + extra;
+                    } else {
+                        let to = (self.const_vtarg - fm.s.pos).normalize_or_zero();
+                        let c = to.cross(dir);
+                        let e = to - dir;
+                        if c.z > 0.0 {
+                            vt.x += e.y * 0.75 * self.koeff;
+                            vt.y -= e.x * 0.75 * self.koeff;
+                        } else {
+                            vt.x -= e.y * 0.75 * self.koeff;
+                            vt.y += e.x * 0.75 * self.koeff;
+                        }
+                    }
+                    vt.z += self.koeff * k * 0.2;
+                    self.const_vtarg1 = vt;
+                    if (self.const_vtarg1 - self.const_vtarg).length() < 500.0 {
+                        self.const_vtarg = (self.const_vtarg1 + self.const_vtarg) * 0.5;
+                    }
+                }
+                let rel = self.const_vtarg1 - fm.s.pos;
+                let d = rel.length();
+                if fm.to_body(rel).x < 0.0 && d < self.koeff {
+                    self.push(NONE);
+                    self.push(8);
+                    self.pop();
+                    self.dont_switch = true;
+                    return;
+                }
+                self.aim(fm, rel);
+                self.run_in_speed(fm, self.const_vtarg1.z);
+                if d > 1000.0 {
+                    self.far_turn_to_direction(fm, 8.0);
+                } else {
+                    self.attack_turn(fm, d, dt, 4.0 + sk * 2.0, false);
+                }
+                self.sub_man_count += 1;
+                if d < 300.0 {
+                    self.submaneuver += 1;
+                    self.gattack_counter += 1;
+                    self.sub_man_count = 0;
+                }
+            }
+            1 => {
+                let rel = self.const_vtarg - fm.s.pos;
+                let d = rel.length();
+                self.aim(fm, rel);
+                self.run_in_speed(fm, self.const_vtarg.z);
+                if d > 1000.0 {
+                    self.far_turn_to_direction(fm, 8.0);
+                } else {
+                    self.attack_turn(fm, d, dt, 4.0 + sk * 2.0, false);
+                }
+                self.sub_man_count += 1;
+                if d < 300.0 {
+                    self.submaneuver += 1;
+                    self.gattack_counter += 1;
+                    self.sub_man_count = 0;
+                }
+            }
+            _ => {
+                if self.sub_man_count > 100 {
+                    self.check_ground = false;
+                }
+                // Terrain between us and the target: break off and come again.
+                let blocked = (1..16).any(|i| {
+                    let p =
+                        fm.s.pos
+                            .lerp(tp + DVec3::new(0.0, 0.0, 4.0), i as f64 / 16.0);
+                    p.z < (world.height)(p.x, p.y)
+                });
+                if blocked {
+                    self.push(NONE);
+                    self.push(38);
+                    self.pop();
+                    self.gattack_counter = (self.gattack_counter - 1).max(0);
+                }
+                let mut ve = tp - fm.s.pos;
+                let d = ve.length();
+                // `setRSDgrd`: the aim wanders by gunnery and flying.
+                if self.is_tick(16, 0) {
+                    let r = 0.65
+                        * self.shooting_deviation
+                        * (10.0 - (self.sk.gunnery + self.sk.flying) as f64 * 0.5);
+                    self.wander_new =
+                        DVec3::new(0.0, self.rnd.range(-1.0, 1.0), self.rnd.range(-1.0, 1.0))
+                            .normalize_or_zero()
+                            * (r * d * self.bull_time);
+                }
+                self.wander = self.wander.lerp(self.wander_new, self.sk.wander_rate * 1.2);
+                ve += self.wander;
+                ve += (tv - fm.s.vel) * (d * self.bull_time * 0.3333 * sk);
+                let mut up = (0.3 * (d - 1000.0)).clamp(0.0, 300.0);
+                up += d * fm.aoa() * 0.005;
+                ve.z += up;
+                let body = fm.to_body(ve);
+                if d < 800.0 {
+                    self.shooting_deviation =
+                        (self.shooting_deviation - dt).max((6 - self.sk.gunnery) as f64);
+                    if body.y.abs() < 15.0 && body.z.abs() < 10.0 {
+                        if d < 650.0 {
+                            self.triggers[0] = true;
+                        }
+                        if d < 550.0 {
+                            self.triggers[1] = true;
+                        }
+                    }
+                }
+                if (self.sub_man_count <= 200 || body.x >= fm.speed() * 2.4)
+                    && !(self.stormovik && self.alt < 80.0)
+                    && self.alt >= 40.0
+                {
+                    self.aim(fm, ve);
+                    self.attack_turn(fm, d, dt, 10.0 + sk * 2.0, false);
+                    self.set_speed_mode(4);
+                    self.sm_const_speed = 100.0;
+                    self.sub_man_count += 1;
+                } else {
+                    self.push(NONE);
+                    self.push(55);
+                    self.push(10);
+                    self.push(100);
+                    self.pop();
+                    self.dont_switch = true;
+                }
+            }
+        }
+    }
+
+    fn run_in_speed(&mut self, fm: &Fm, z: f64) {
+        if fm.s.pos.z < z {
+            self.set_speed_mode(6);
+        } else {
+            self.set_speed_mode(4);
+            self.sm_const_speed = 100.0;
+        }
+    }
+
     /// `BE_NEAR` (59): an escort weaving around its client, 1 km out and 400 m above, moving
     /// round a quarter turn each time it gets there.
     fn be_near(&mut self, fm: &mut Fm, world: &World) {
@@ -2680,6 +3275,9 @@ impl Maneuver {
             self.push(82);
             self.pop();
             return;
+        }
+        if l.bombs_out && !self.bombs_out && world.has_bombs {
+            self.bombs_out = true;
         }
         let frame = Self::flight_frame(l.vel, l.aoa);
         let drift = self.follow_targ_shift - self.follow_cur_shift;

@@ -433,17 +433,17 @@ fn aircraft_blasts(
 fn target_names(
     m: Option<&il2_formats::mission::Mission>,
     g: Option<&ground::Ground>,
-) -> std::collections::HashMap<String, DVec3> {
+) -> std::collections::HashMap<String, (DVec3, DVec3)> {
     let mut out = std::collections::HashMap::new();
     if let Some(m) = m {
         for s in &m.stationary {
-            out.insert(s.name.clone(), DVec3::new(s.x, s.y, 0.0));
+            out.insert(s.name.clone(), (DVec3::new(s.x, s.y, 0.0), DVec3::ZERO));
         }
     }
     if let Some(g) = g {
         for c in &g.columns {
             if let Some(u) = c.units.iter().find(|u| u.alive) {
-                out.insert(c.name.clone(), u.pos);
+                out.insert(c.name.clone(), (u.pos, u.vel));
             }
         }
     }

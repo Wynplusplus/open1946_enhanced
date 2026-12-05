@@ -25,6 +25,7 @@ Each key is 0 or 1; other values make the flight model invalid.
   - aileron travel `max(0.2, A³/V³)` above `A`;
   - rudder `max(0.2, R²/V²)` above `R`;
   - elevator `kE = max(0.4, E²/V²)` above `E`.
+  - AI aircraft use `V = (speed + 50) / 2` here instead, so their authority fades much later.
 - **Trim.** The applied trim follows its lever with `filter(…, τ = 999.9, r = 0.25)`. A stick input `s`,
   clamped to the travel limit, gives `(1 ∓ |trim|)·s + trim`, using `−` when trim and `s` have the same sign.
 - **Surfaces.**

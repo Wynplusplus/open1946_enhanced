@@ -414,3 +414,40 @@ within 12 km of that flight's lead:
   `DEFENDING`, `BE_NEAR` (59). The escort circles its client 1 km out and 400 m above, in the
   client's flight frame raised 4°. It steps a quarter turn round each time it gets within
   300 m, matches speed with mode 2, and re-checks after 15–30 s.
+
+### Ground attack
+
+A flight within 5 km of a `GATTACK` waypoint that names a target starts the ground task. Each
+pilot keeps its own target (`target_ground`) until the attack ends, even after the flight's
+waypoint moves on. The maneuver depends on what the pilot carries:
+- **Dive bomber** (`TypeDiveBomber`) with bombs, above 1200 m: `DIVE_BOMB` (50).
+  - It runs in level to `man1Dist` from the target (400 m below 1200 m, 50 m above 4500 m,
+    linear between), with an aim point raised by a random 60–350 m.
+  - Then it rolls over (6) with dive brakes out and pulls until it is past the vertical (or
+    150 steps), and dives on the target with a 30-rate gunnery turn.
+  - The aim point walks along the bombs' throw after 80 steps. The bomb goes on target below
+    1000 m, or at 600 m regardless, and the pilot pulls out (2, 8), ending the waypoint.
+- **Fighter or attack aircraft** with bombs: a shallow dive (`groundAttackShallowDive`).
+  - It glides from 250 m above the target, at no less than −0.1 of the range.
+  - It releases once the throw (fall time × ground speed + 10 m) reaches the range, which is
+    skewed by ±50 m × (3 − skill).
+- **Other bombers** with bombs (`groundAttack`). They aim 200 m above the target until the
+  bombs' throw plus 500 m, then fly level. They release when `range + 4·fall < speed·fall`
+  and the flight path is within 0.98 of the aim, then climb away (48, 55).
+  - The fall time is `√(2h·0.1019) + 0.0017h`.
+  - Moving targets are led by `(fall + 5)/3 × skill` seconds.
+- **Fighters and attack aircraft without bombs** strafe (`groundAttackGuns`).
+  - They set up a run-in point `koeff` off the target's line of motion (beside it for
+    stationary targets, turned a third of the bearing). `koeff` is
+    `(12 − flying) · mass / (wing area · CyCrit)`, at least 800 m.
+  - They come in from there and fire inside 650 m (cannon 550 m), with an aim that wanders by
+    gunnery.
+  - They break off (100, 10, 55) after 200 steps once close, or below 40 m (80 m for attack
+    aircraft). Terrain in the way sends them round again (38).
+  - After seven passes they go on to the next waypoint.
+- **Other aircraft without bombs** keep to the route.
+
+A bombing waypoint without a target makes a level bomber release on the route when the
+waypoint is within `speed · √(0.20387h)`. Wingmen release with their leader (`bombsOut` is
+copied in `FOLLOW`). A release holds the bomb trigger for up to 128 control steps or until the
+racks are empty (`turnOffTheWeapon`).
