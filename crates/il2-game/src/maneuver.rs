@@ -150,6 +150,10 @@ pub struct Other {
     pub radius: f64,
     pub crew: usize,
     pub stormovik: bool,
+    pub bomber: bool,
+    /// Who threatens it and how much (`danger`, `getDangerAggressiveness`).
+    pub danger: Option<usize>,
+    pub danger_aggr: f64,
     pub aoa: f64,
     pub half_span: f64,
     /// Smoking, burning or firing: easier to see.
@@ -305,6 +309,8 @@ pub struct Maneuver {
     targ_zs: f64,
     targ_dev: DVec3,
     targ_dev_new: DVec3,
+    /// Where a covering wingman keeps relative to its leader (`spreadV3d`).
+    pub spread: DVec3,
     follow_targ_shift: DVec3,
     follow_cur_shift: DVec3,
     sin_kren: f64,
@@ -383,6 +389,7 @@ impl Maneuver {
             targ_zs: 2.0,
             targ_dev: DVec3::ZERO,
             targ_dev_new: DVec3::ZERO,
+            spread: DVec3::ZERO,
             follow_targ_shift: DVec3::ZERO,
             follow_cur_shift: DVec3::ZERO,
             sin_kren: 0.0,
@@ -1173,6 +1180,7 @@ impl Maneuver {
                 self.set_speed_mode(3);
             }
             FOLLOW => self.follow(fm, world, dt),
+            65 | 74 | 76 => self.cover(fm, world, dt),
             63 => {
                 let Some(t) = self.target_valid(world).cloned() else {
                     self.target = None;
@@ -2035,6 +2043,162 @@ impl Maneuver {
         }
     }
 
+    /// `COVER` (65), `COVER_DRAG_AND_BAG` (74), `COVER_AGRESSIVE` (76): stay with the leader
+    /// (74 and 76 offset by `spread`) and go for whoever threatens it.
+    fn cover(&mut self, fm: &mut Fm, world: &World, dt: f64) {
+        let kind = self.maneuver;
+        let Some(c) = self
+            .leader
+            .and_then(|l| world.get(l))
+            .filter(|l| l.ok)
+            .cloned()
+        else {
+            self.set_maneuver(NONE);
+            return;
+        };
+        let has_guns = world.bullet_speed.is_some();
+        let sk = self.skill as f64;
+        if let Some(d) = c
+            .danger
+            .and_then(|d| world.get(d))
+            .filter(|d| d.ok)
+            .cloned()
+        {
+            let near =
+                (d.pos - c.pos).length() < if kind == 65 { 600.0 } else { 700.0 } || c.bomber;
+            let go = match kind {
+                65 => near && c.danger_aggr >= 0.8 - sk * 0.2 && has_guns,
+                76 => near && c.danger_aggr >= 0.8 - sk * 0.25 && has_guns,
+                _ => {
+                    let rel = d.pos - fm.s.pos;
+                    let dist = rel.length();
+                    let ahead = fm.to_body(rel).normalize_or_zero().x;
+                    has_guns
+                        && ((near && (c.danger_aggr >= 0.5 || (dist < 800.0 && ahead > -0.33)))
+                            || dist < 300.0)
+                }
+            };
+            if go {
+                self.task = TASK_ATTACK_AIR;
+                self.target = Some(d.id);
+                if kind == 74 {
+                    self.push_current();
+                }
+                self.set_maneuver(ATTACK);
+                return;
+            }
+        }
+        let spread = if kind == 65 { DVec3::ZERO } else { self.spread };
+        let rel = c.pos - fm.s.pos + spread;
+        let dist = rel.length();
+        self.aim(fm, rel);
+        self.attack_turn(fm, dist, dt, 10.0 + sk * 8.0, false);
+        let low = if kind == 76 { 20.0 } else { 50.0 };
+        self.set_speed_mode(if self.alt > low { 1 } else { 6 });
+        self.tail_for_staying = Some(c.id);
+        self.tail_offset = -self.follow_offset;
+        let far = match kind {
+            65 => 1200.0 + self.ve.x * 400.0,
+            76 => 2000.0 + self.ve.x * 500.0,
+            _ => 2500.0,
+        };
+        if kind == 74 && dist > 2500.0 {
+            self.push_current();
+            self.push(65);
+            self.pop();
+        } else if dist > far {
+            self.push_current();
+            self.push(53);
+            self.pop();
+        } else if self.mn_time > if kind == 74 { 120.0 } else { 100.0 } {
+            self.pop();
+        }
+    }
+
+    /// `Pilot.wingmanAttacks(1)`: how a wingman covers its leader in a fight, by skill and
+    /// flying sub-skill.
+    pub fn wingman_attacks(&mut self) {
+        let r = &mut self.rnd;
+        let side = |r: &mut Rnd, base: f64| base - r.int(0, 1) as f64 * 2.0 * base;
+        let f = self.sk.flying;
+        match self.skill {
+            0 => {
+                let o = match f {
+                    0 => Some(DVec3::new(
+                        r.range(150.0, 200.0),
+                        side(r, 100.0) + r.range(-50.0, 50.0),
+                        r.range(-10.0, 50.0),
+                    )),
+                    1 => Some(DVec3::new(
+                        r.range(100.0, 150.0),
+                        side(r, 200.0) + r.range(-50.0, 50.0),
+                        r.range(-10.0, 20.0),
+                    )),
+                    2 => Some(DVec3::new(
+                        r.range(50.0, 100.0),
+                        side(r, 300.0) + r.range(-50.0, 50.0),
+                        r.range(-20.0, 10.0),
+                    )),
+                    _ => None,
+                };
+                if let Some(o) = o {
+                    self.follow_offset = o;
+                    self.set_maneuver(65);
+                }
+            }
+            1 => {
+                let sp = match f {
+                    1 => Some(DVec3::new(
+                        r.range(50.0, 100.0),
+                        side(r, 300.0) + r.range(-50.0, 50.0),
+                        r.range(-20.0, 10.0),
+                    )),
+                    2 => Some(DVec3::new(
+                        r.range(-50.0, 50.0),
+                        side(r, 300.0) + r.range(-50.0, 50.0),
+                        r.range(-10.0, 10.0),
+                    )),
+                    3 => Some(DVec3::new(
+                        r.range(-20.0, 20.0),
+                        side(r, 350.0) + r.range(-50.0, 50.0),
+                        r.range(-10.0, 10.0),
+                    )),
+                    _ => None,
+                };
+                if let Some(sp) = sp {
+                    self.spread = sp;
+                    self.set_maneuver(76);
+                }
+            }
+            2 | 3 => {
+                let base = self.skill;
+                let sp = match f - base {
+                    0 => Some(DVec3::new(
+                        r.range(-20.0, 20.0),
+                        side(r, 350.0) + r.range(-50.0, 100.0),
+                        0.0,
+                    )),
+                    1 => Some(DVec3::new(
+                        r.range(-300.0, -100.0),
+                        side(r, 350.0) + r.range(-50.0, 100.0),
+                        0.0,
+                    )),
+                    2 => Some(DVec3::new(
+                        r.range(-100.0, -10.0),
+                        side(r, 350.0) + r.range(-50.0, 100.0),
+                        -20.0,
+                    )),
+                    _ => None,
+                };
+                if let Some(sp) = sp {
+                    self.spread = sp;
+                    self.set_maneuver(74);
+                }
+            }
+            _ => self.set_maneuver(65),
+        }
+    }
+
     /// `setBomberAttackType(kind)` against `t`.
     pub fn set_bomber_attack_type(&mut self, kind: i32, t: &Other, bullet_speed: Option<f64>) {
         let r = t.radius;
@@ -2457,7 +2621,9 @@ impl Maneuver {
             .filter(|l| l.ok && !l.busy)
             .cloned()
         else {
-            self.set_maneuver(NONE);
+            // The leader is gone or busy: fly the route meanwhile.
+            self.task = TASK_FLY_WAYPOINT;
+            self.set_maneuver(WAYPOINT);
             return;
         };
         let l_alt = l.pos.z - (world.height)(l.pos.x, l.pos.y);

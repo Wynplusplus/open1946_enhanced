@@ -47,8 +47,10 @@ pub struct AiPlane {
     slot: usize,
     /// Engine positions (body axes, from the `_Engine<n>Smoke` hooks): where attackers aim.
     engines_pos: Vec<DVec3>,
-    /// An attack aircraft (`TypeStormovik`), and how many gunner positions it has.
+    /// An attack aircraft (`TypeStormovik`), a bomber (`TypeBomber`), and how many gunner
+    /// positions it has.
     stormovik: bool,
+    bomber: bool,
     gunners: usize,
     /// Smoke and fire of its damaged systems.
     trails: crate::smoke::Trails,
@@ -226,6 +228,7 @@ impl Traffic {
                         .map(|(_, m)| m.w_axis.truncate().as_dvec3())
                         .collect(),
                     stormovik: a.stormovik,
+                    bomber: a.bomber,
                     gunners: a.turret_arcs.as_ref().map_or(0, |t| t.len()),
                     trails: Default::default(),
                 });
@@ -317,6 +320,7 @@ impl Traffic {
                 slot: 0,
                 engines_pos: Vec::new(),
                 stormovik: false,
+                bomber: false,
                 gunners: 0,
                 trails: Default::default(),
             }],
@@ -650,6 +654,9 @@ impl Traffic {
                 radius: 6.0,
                 crew: 1,
                 stormovik: false,
+                bomber: false,
+                danger: None,
+                danger_aggr: 0.0,
                 half_span: 5.5,
                 conspicuous: false,
             });
@@ -669,12 +676,15 @@ impl Traffic {
                 t_turn: p.sim.ac.t_turn,
                 vmax_allowed: p.sim.ac.vmax_allowed,
                 wing: p.wing.clone(),
-                busy: !p.man.delegate() && p.man.get_maneuver() != crate::maneuver::FOLLOW,
+                busy: p.man.is_busy(),
                 aoa: p.sim.aoa,
                 engines: p.engines_pos.clone(),
                 radius: 0.5 * p.sim.ac.wingspan.max(p.sim.ac.length),
                 crew: p.sim.systems.crew.len(),
                 stormovik: p.stormovik,
+                bomber: p.bomber,
+                danger: p.man.danger,
+                danger_aggr: p.man.danger_aggressiveness,
                 half_span: p.sim.ac.wingspan * 0.5,
                 conspicuous: p.guns.iter().any(|g| g.firing)
                     || p.sim.systems.tanks.iter().any(|&t| t > 4)
@@ -995,8 +1005,13 @@ fn decide(
         61,
     ];
     if busy_maneuvers.contains(&p.man.get_maneuver()) {
+        p.man.set_busy(true);
         return;
     }
+    // `setPriorities` clears the flag; fighting and defending set it again.
+    p.man.set_busy(
+        matches!(p.man.task, TASK_DEFENCE | TASK_DEFENDING | TASK_ATTACK_AIR) && !p.man.delegate(),
+    );
     let skill = p.man.skill as f64;
     let thr = (1.0 - 0.12 * skill) * p.man.rnd.range(0.95, 1.01);
     let danger = ok(p.man.danger).filter(|d| d.fighter).cloned();
@@ -1034,6 +1049,25 @@ fn decide(
             .map(|o| (o.id, true))
     });
     match pick {
+        // `AirGroup.isWingman`: an odd-numbered aircraft whose leader just ahead still flies
+        // covers it while enemy fighters are about (`wingmanAttacks(1)`).
+        Some((_, _))
+            if fighter
+                && has_guns
+                && p.slot % 2 == 1
+                && p.man
+                    .leader
+                    .is_some_and(|l| others.iter().any(|o| o.id == l && o.ok))
+                && others
+                    .iter()
+                    .any(|o| o.ok && o.fighter && o.army != p.army && known.contains(&o.wing)) =>
+        {
+            if !matches!(p.man.get_maneuver(), 65 | 74 | 76 | 53) {
+                p.man.set_task(TASK_DEFENDING);
+                p.man.clear_stack();
+                p.man.wingman_attacks();
+            }
+        }
         Some((id, _)) if fighter && has_guns => {
             p.man.target = Some(id);
             p.man.set_task(TASK_ATTACK_AIR);
@@ -1066,7 +1100,12 @@ fn decide(
         }
         _ => {
             // `setManeuverByTask`: wingmen keep formation, leaders fly the route.
-            if p.man.leader.is_some() {
+            // A busy leader leaves the route to the next aircraft (`AirGroup`, task 1).
+            let leader_free = p
+                .man
+                .leader
+                .is_some_and(|l| others.iter().any(|o| o.id == l && o.ok && !o.busy));
+            if leader_free {
                 if p.man.get_maneuver() != FOLLOW && p.man.get_maneuver() != 53 {
                     p.man.set_task(TASK_STAY_FORMATION);
                     p.man.clear_stack();

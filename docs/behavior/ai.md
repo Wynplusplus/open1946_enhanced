@@ -377,3 +377,30 @@ target's collision radius `r`.
 
 OpenIL2 takes engine positions from the `_Engine<n>Smoke` hooks and the collision radius as
 half the larger of span and length. `fighterUnderBomber` (upward-firing guns) is not ported.
+
+### Wingmen in a fight (`isWingman`, `wingmanAttacks`, `COVER`)
+
+While enemy fighters are about, an odd-numbered aircraft whose leader just ahead still flies is
+a wingman. Instead of picking a target it covers the leader (`wingmanAttacks(1)`, the
+argument `AirGroup` always passes):
+- skill 0: `COVER` (65) from a random offset: flying 0 → 150–200 m back, ±100 m; 1 →
+  100–150 back, ±200; 2 → 50–100 back, ±300;
+- skill 1: `COVER_AGRESSIVE` (76) with a spread of ±300 m (±350 at flying 3);
+- skills 2–3: `COVER_DRAG_AND_BAG` (74) with a spread of ±350 m, level with the leader, 100–300
+  m behind it, or 10–100 m behind and 20 m below (by flying − skill = 0, 1, 2).
+
+A covering wingman attacks whoever threatens the leader:
+- 65: within 600 m of the leader (or always for a bomber client) and the leader's danger
+  ≥ 0.8 − 0.2·skill;
+- 76: within 700 m and danger ≥ 0.8 − 0.25·skill;
+- 74: within 700 m and danger ≥ 0.5, or the attacker within 800 m and not behind us, or within
+  300 m whatever the leader's danger.
+
+Otherwise it keeps station with speed mode 1. It falls back to `FAR_FOLLOW` beyond 1200 m
+(65), 2000 m (76) or 4500 m (74; beyond 2500 m it switches to `COVER`), and gives up after
+100 s (120 s for 74).
+
+**Busy**: a pilot is busy (not to be followed, not re-tasked) in the runtime's busy maneuvers
+(dead, takeoff, pull-ups, gain, evasions 60/61 …) and while fighting or defending. The flag
+is cleared at each decision. A wingman whose leader is busy flies the route itself
+meanwhile.
