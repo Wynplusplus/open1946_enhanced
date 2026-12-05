@@ -762,6 +762,28 @@ impl Loader<'_> {
                 fields.push(img);
             }
         }
+        // All four water-group slots are water (the map borders are open sea in them: slot 31 on
+        // Net8Islands, 30 on Kurland and Net3Summer). A slot whose texture is not a water texture
+        // (a seabed: sand, rock) draws the map's `[WATER] Water` texture, else `Water0`'s.
+        let sea_tex = value("WATER", "Water")
+            .and_then(|file| {
+                let path = format!("maps/_Tex/{}", file.trim());
+                self.vfs
+                    .read(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|d| decode_image(&d, &path))
+                    .map_err(|e| self.warnings.push(format!("water: {e}")))
+                    .ok()
+            })
+            .map(|img| resize(img, FIELD_SIZE))
+            .or_else(|| fields[28].clone().filter(|_| water_tex[28]));
+        for slot in 28..32 {
+            if !water_tex[slot] {
+                if let Some(t) = &sea_tex {
+                    fields[slot] = Some(t.clone());
+                }
+            }
+        }
         // Empty slots fall back to the first texture of their group, then to LowLand0.
         let fallback = fields[0]
             .clone()
@@ -775,11 +797,9 @@ impl Loader<'_> {
                     .unwrap_or_else(|| fallback.clone())
             })
             .collect();
-        // Water-group slots are water when their texture (or the group's first, for empty slots) is.
         let mut water = [false; 32];
-        for (i, w) in water.iter_mut().enumerate().skip(28) {
-            let has = value("FIELDS", &format!("Water{}", i - 28)).is_some();
-            *w = if has { water_tex[i] } else { water_tex[28] };
+        for w in water.iter_mut().skip(28) {
+            *w = true;
         }
         Ok(TerrainData {
             mesh,

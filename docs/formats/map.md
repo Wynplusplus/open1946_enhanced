@@ -37,8 +37,15 @@ One byte per height-map pixel. **Verified** from the runtime's road lookup: land
 `x ∈ [200c, 200c + 200)` and `(rows − 1) − y/200 ∈ [r, r + 1)`, i.e. the height-map cell between height
 pixels `(c, r)` and `(c + 1, r + 1)`; its centre is at `(200(c + ½), 200(rows − 1.5 − r))`. The low 5 bits select one of 32 field slots in the order of `[FIELDS]`:
 `LowLand0..3`, `MidLand0..3`, `Mount0..3`, `Country0..3`, `City0..3`, `AirField0..3`, `Wood0..3`, `Water0..3`.
-Slots 28–31 are the water group. Some maps put land textures there (Kurland: `Water2 = land/summer/mount.tga`);
-OpenIL2 draws a water-group slot as water only if its texture is under `water/` (empty slots follow `Water0`).
+Slots 28–31 are the water group, and all four are water. Some maps put land textures there
+(Kurland: `Water2 = land/summer/mount.tga`, Net8Islands: `Water3 = …/fields_proc013.tga`), but these
+are seabeds: the open sea along the map borders uses exactly those slots (slot 30 on Kurland's Baltic
+coast and Net3Summer, slot 31 all around Net8Islands, slot 28 on CoralSea, Okinawa, Midway and Palau).
+OpenIL2 draws a water slot whose texture is not under `water/` with the `[WATER] Water` texture
+(else `Water0`'s).
+
+Beyond the map's edges lies open sea: the renderer draws a sea-level quad around the camera with the
+water slot most common along the border, and `is_water` is true outside the map.
 The upper 3 bits are roads (see below).
 
 `[FIELDS]` values are texture paths relative to `maps/_Tex/`, optionally followed by `,N`. The native loader

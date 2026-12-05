@@ -126,7 +126,15 @@ pub struct TerrainData {
 pub struct GpuTerrain {
     pub mesh: GpuMesh,
     bind: wgpu::BindGroup,
+    /// Open sea around the camera beyond the map's edges (vertices with node 1), and the
+    /// point it is centred on.
+    sea: Option<(GpuMesh, f64, f64)>,
 }
+
+/// Half-size of the sea quad; past the fog anyway.
+const SEA_HALF: f64 = 80_000.0;
+/// The sea quad is rebuilt when the camera moves this far from its centre.
+const SEA_RECENTRE: f64 = 20_000.0;
 
 /// RGBA8 image, top row first.
 pub struct Image {
@@ -1033,6 +1041,25 @@ impl Renderer {
         info[0] = t.cell;
         info[1] = *w as f32;
         info[2] = *h as f32;
+        // The open sea beyond the edges continues the water the map ends in: the most common
+        // water slot along the border, else the first water slot.
+        info[3] = {
+            let (w, h) = (*w as usize, *h as usize);
+            let mut count = [0usize; 32];
+            let border = (0..w)
+                .flat_map(|c| [(c, 0), (c, h - 1)])
+                .chain((0..h).flat_map(|r| [(0, r), (w - 1, r)]));
+            for (c, r) in border {
+                let slot = (types[r * w + c] & 31) as usize;
+                if t.water[slot] {
+                    count[slot] += 1;
+                }
+            }
+            match (0..32).max_by_key(|&i| count[i]).filter(|&i| count[i] > 0) {
+                Some(i) => i as f32,
+                None => t.water.iter().position(|&w| w).map_or(-1.0, |i| i as f32),
+            }
+        };
         info[4..].copy_from_slice(&t.tile);
         // Water slots are flagged by a negative repeat length.
         for (i, w) in t.water.iter().enumerate() {
@@ -1074,7 +1101,54 @@ impl Renderer {
                 },
             ],
         });
-        GpuTerrain { mesh, bind }
+        GpuTerrain {
+            mesh,
+            bind,
+            sea: None,
+        }
+    }
+
+    /// Keeps the open sea around the camera: a flat quad at sea level that the terrain shader
+    /// draws as water outside the map and discards inside it.
+    pub fn place_sea(&self, t: &mut GpuTerrain, eye: glam::DVec3) {
+        let stale = t.sea.as_ref().is_none_or(|(_, x, y)| {
+            (eye.x - x).abs() > SEA_RECENTRE || (eye.y - y).abs() > SEA_RECENTRE
+        });
+        if stale {
+            let (cx, cy) = (
+                (eye.x / 10_000.0).round() * 10_000.0,
+                (eye.y / 10_000.0).round() * 10_000.0,
+            );
+            let v = |dx: f64, dy: f64| Vertex {
+                pos: [(cx + dx) as f32, (cy + dy) as f32, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [0.0, 0.0],
+                node: 1,
+            };
+            let h = SEA_HALF;
+            let data = MeshData {
+                vertices: vec![v(-h, -h), v(h, -h), v(h, h), v(-h, h)],
+                indices: vec![0, 1, 2, 0, 2, 3],
+                batches: vec![Batch {
+                    first: 0,
+                    count: 6,
+                    texture: 0,
+                    alpha_cutoff: 0.0,
+                    blend: BlendMode::Opaque,
+                    depth_offset: false,
+                    unlit: false,
+                    lod: None,
+                }],
+                textures: vec![Image::solid([0, 0, 0, 255])],
+                lod_distances: Vec::new(),
+                node_count: 2,
+                node_init: Vec::new(),
+            };
+            t.sea = Some((self.upload(&data), cx, cy));
+        }
+        if let Some((m, _, _)) = &t.sea {
+            self.set_transform(m, Mat4::from_translation((-eye).as_vec3()));
+        }
     }
 
     /// Sets a mesh's node transforms (extra entries are ignored).
@@ -1211,6 +1285,12 @@ impl Renderer {
                 pass.set_index_buffer(t.mesh.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                 for (b, _) in &t.mesh.batches {
                     pass.draw_indexed(b.first..b.first + b.count, 0, 0..1);
+                }
+                if let Some((sea, _, _)) = &t.sea {
+                    pass.set_bind_group(1, &sea.instance_bg, &[]);
+                    pass.set_vertex_buffer(0, sea.vbuf.slice(..));
+                    pass.set_index_buffer(sea.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..6, 0, 0..1);
                 }
             }
             // Opaque geometry first, then blended surfaces on top without depth writes.

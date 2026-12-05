@@ -1519,7 +1519,7 @@ impl Game {
         self.record_frame();
         let field = &self.field;
         let (Some(r), Some(terrain), Some(plane)) =
-            (self.renderer.as_mut(), &self.terrain, &self.plane)
+            (self.renderer.as_mut(), self.terrain.as_mut(), &self.plane)
         else {
             return;
         };
@@ -1551,6 +1551,8 @@ impl Game {
                 (vp, eye, None)
             }
         };
+        r.place_sea(terrain, eye);
+        let terrain = &*terrain;
         place(r, terrain, plane, s, eye);
         self.time_of_day = (self.time_of_day + dt / 3600.0).rem_euclid(24.0);
         if let (Some(c), Some(cs), Some(_)) = (&self.cockpit, self.cockpit_state.as_mut(), fg_vp) {
@@ -2909,7 +2911,7 @@ fn main() {
         let (w, h) = (1280, 720);
         let mut r = Renderer::headless(w, h);
         r.env = env;
-        let (terrain, plane) = (r.upload_terrain(&terrain), r.upload(&plane_mesh));
+        let (mut terrain, plane) = (r.upload_terrain(&terrain), r.upload(&plane_mesh));
         view.upload(&r);
         let (mut vp, mut eye) = chase_camera(&sim, &field, w as f32 / h as f32);
         if let Some(o) = &args.orbit {
@@ -2965,6 +2967,7 @@ fn main() {
             (Some(_), None) => fail("this aircraft has no cockpit"),
             _ => None,
         };
+        r.place_sea(&mut terrain, eye);
         place(&r, &terrain, &plane, &sim, eye);
         let mut posed = world::pose(&assets, &sim.ct);
         af.apply(&mut posed, &sim);
