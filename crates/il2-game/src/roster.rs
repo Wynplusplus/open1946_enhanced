@@ -238,6 +238,9 @@ pub struct Sortie {
     pub air: f64,
     pub ground: u32,
     pub player: bool,
+    /// The pilot was wounded; the flight ended over enemy ground.
+    pub wounded: bool,
+    pub enemy: bool,
 }
 
 /// Reads the `flight …` lines of a flight report.
@@ -254,7 +257,9 @@ pub fn sorties(report: &str) -> Vec<Sortie> {
                 bailed: num(3)? != 0.0,
                 air: num(4)?,
                 ground: num(5)? as u32,
-                player: f.get(6) == Some(&"player"),
+                player: f.contains(&"player"),
+                wounded: num(6).is_some_and(|v| v != 0.0),
+                enemy: num(7).is_some_and(|v| v != 0.0),
             })
         })
         .collect()
@@ -395,6 +400,22 @@ pub fn apply(
             p.events.push(format!("{date} bailed out"));
             news.push(format!("{name} bailed out"));
         }
+        // DGen: a survivor whose aircraft came down over enemy ground is missing; a wounded
+        // pilot goes to hospital. Both leave the squadron (the player stays in it).
+        let what = if s.lost && s.enemy {
+            Some("missing in action")
+        } else if s.wounded {
+            Some("hospitalized")
+        } else {
+            None
+        };
+        if let Some(what) = what {
+            p.events.push(format!("{date} {what}"));
+            news.push(format!("{name} {what}"));
+            if i != 0 {
+                lost_idx.push(i);
+            }
+        }
     }
     // The pilots who stayed behind fly DGen's own sorties.
     for i in next.max(1)..pilots.len() {
@@ -500,11 +521,13 @@ mod tests {
         };
         let mut rng = Rng(7);
         let mut pilots: Vec<Pilot> = (0..SIZE).map(|_| r.recruit(&mut rng, &[])).collect();
-        let report = "flight 0 0 0 0 1 0 player\nflight 1 1 1 0 0 0\nflight 2 1 0 1 0.5 2\n";
+        let report = "flight 0 0 0 0 1 0 player\nflight 1 1 1 0 0 0\nflight 2 1 0 1 0.5 2 0 0\nflight 3 1 0 1 0 0 0 1\n";
         let f = sorties(report);
-        assert_eq!(f.len(), 3);
+        assert_eq!(f.len(), 4);
+        assert!(f[3].enemy && !f[3].wounded && !f[3].player);
         let second = pilots[2].clone();
         let dead = pilots[1].clone();
+        let downed = pilots[3].clone();
         let (gone, _) = apply(
             &mut pilots,
             &f,
@@ -519,6 +542,15 @@ mod tests {
         assert!(gone
             .iter()
             .any(|g| g.first == dead.first && g.last == dead.last));
+        // The one who came down over enemy ground is missing.
+        let lost = gone
+            .iter()
+            .find(|g| g.first == downed.first && g.last == downed.last && g.born == downed.born)
+            .expect("missing pilot archived");
+        assert!(lost
+            .events
+            .last()
+            .is_some_and(|e| e.ends_with("missing in action")));
         assert_eq!(pilots.len(), SIZE);
         assert_eq!(pilots[0].kills, 1.0);
         // The pilot who bailed out moved up into the dead one's place.

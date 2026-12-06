@@ -761,7 +761,10 @@ impl Traffic {
     }
 
     /// The player's flight mates: AI index, place in the flight, lost, pilot dead, bailed out.
-    pub fn player_flight(&self) -> Vec<(usize, usize, bool, bool, bool)> {
+    /// The player's flight: index, place, lost, pilot dead, bailed out, pilot wounded, and where
+    /// it ended (x, y).
+    #[allow(clippy::type_complexity)]
+    pub fn player_flight(&self) -> Vec<(usize, usize, bool, bool, bool, bool, (f64, f64))> {
         let Some(wing) = self.player_wing.as_deref() else {
             return Vec::new();
         };
@@ -777,6 +780,8 @@ impl Traffic {
                     p.sim.structure.destroyed || p.removed && s.bailing_out,
                     s.crew.first().is_some_and(|&w| w >= 100),
                     s.bailing_out,
+                    s.crew.first().is_some_and(|&w| w > 0 && w < 100),
+                    (p.sim.pos.x, p.sim.pos.y),
                 )
             })
             .collect()

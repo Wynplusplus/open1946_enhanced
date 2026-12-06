@@ -181,15 +181,23 @@ of a line) whose country prefix belongs to that side (`Ru`, `GB`, `RA`, `RZ`, `R
 
 DGen itself decides losses from the flight's event log. Its debrief report lists killed,
 wounded and missing pilots (`repKIA`, `repWIA`, `repMIA`), promotions and awards, and sends the
-wounded to hospital. For the player's flight OpenIL2 uses its own rules:
+wounded to hospital. For the player's flight OpenIL2 follows it as far as its own report
+allows:
 - `openil2 --result` writes one line per member of the player's flight:
-  `flight <place> <lost> <dead> <bailed> <aircraft kills> <ground kills>`, the player's marked
-  `player`. AI aircraft are credited with their own kills, without shared kills.
+  `flight <place> <lost> <dead> <bailed> <aircraft kills> <ground kills> <wounded>
+  <enemy ground>`, the player's marked `player`. AI aircraft are credited with their own
+  kills, without shared kills.
+- Enemy ground: the nearest of the mission's `[FrontMarker]`s belongs to the other side, as
+  the runtime divides the map between the markers.
 - The player flies as roster pilot 0. The flight's other places go to the next pilots in roster
   order.
 - Each member gets a sortie and its kills. A pilot whose aircraft was lost without bailing out,
   or who was killed, is killed in action: they move to `archive.dat`, and a new rank-0 pilot from
-  the lists joins. One who bailed out returns.
+    the lists joins. One who bailed out returns, unless DGen's rules below say otherwise.
+- As in DGen, a survivor whose aircraft was lost over enemy ground is missing in action, and
+  a wounded pilot goes to hospital. Both leave the squadron for `archive.dat`; the player
+  keeps their place and only gets the event. DGen's extra rule, which sends every third
+  surviving wingman to hospital by place, is not taken over.
 - Each change adds an `EVENT:` line with the sortie's date.
 
 The rest is DGen's (`DGen.exe`):

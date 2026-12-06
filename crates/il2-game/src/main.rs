@@ -468,28 +468,79 @@ fn credit_deaths(
     }
 }
 
+/// The mission's front markers (`[FrontMarker]`: name, x, y, army).
+fn front_markers(mission: Option<&str>) -> Vec<(f64, f64, u8)> {
+    let Some(data) = mission
+        .filter(|p| std::path::Path::new(p).is_absolute())
+        .and_then(|p| std::fs::read(p).ok())
+    else {
+        return Vec::new();
+    };
+    let f = il2_formats::SectFile::parse(&data);
+    f.section_ci("FrontMarker")
+        .map(|s| {
+            s.entries
+                .iter()
+                .filter_map(|(_, v)| {
+                    let t: Vec<f64> = v
+                        .split_whitespace()
+                        .filter_map(|x| x.parse().ok())
+                        .collect();
+                    (t.len() >= 3).then(|| (t[0], t[1], t[2] as u8))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Whether (x, y) is enemy ground for `army`: the nearest front marker belongs to the other side
+/// (false without markers).
+fn enemy_ground(markers: &[(f64, f64, u8)], x: f64, y: f64, army: u8) -> bool {
+    markers
+        .iter()
+        .min_by(|a, b| {
+            let d = |m: &(f64, f64, u8)| (m.0 - x).powi(2) + (m.1 - y).powi(2);
+            d(a).total_cmp(&d(b))
+        })
+        .is_some_and(|m| m.2 != 0 && m.2 != army)
+}
+
 /// The flight report's lines on the player's flight (`docs/behavior/campaign.md`, "Roster"):
-/// `flight <place> <lost> <dead> <bailed> <aircraft kills> <ground kills>`, the player's own
-/// line marked `player`.
-fn flight_report(traffic: Option<&traffic::Traffic>, tally: &score::Tally, sim: &Sim) -> String {
+/// `flight <place> <lost> <dead> <bailed> <aircraft kills> <ground kills> <wounded>
+/// <enemy ground>`, the player's own line marked `player`.
+fn flight_report(
+    traffic: Option<&traffic::Traffic>,
+    tally: &score::Tally,
+    sim: &Sim,
+    mission: Option<&str>,
+) -> String {
     let Some(t) = traffic else {
         return String::new();
     };
+    let markers = front_markers(mission);
+    let army = t.player_army;
     let mut out = String::new();
     if let Some(slot) = t.player_slot() {
         let (air, ground) = tally.kills();
+        let wound = sim.systems.crew.first().copied().unwrap_or(0);
         out += &format!(
-            "flight {slot} {} {} {} {air} {ground} player\n",
+            "flight {slot} {} {} {} {air} {ground} {} {} player\n",
             sim.structure.destroyed as u8,
-            sim.systems.crew.first().is_some_and(|&w| w >= 100) as u8,
-            sim.systems.bailing_out as u8
+            (wound >= 100) as u8,
+            sim.systems.bailing_out as u8,
+            (wound > 0 && wound < 100) as u8,
+            enemy_ground(&markers, sim.pos.x, sim.pos.y, army) as u8,
         );
     }
-    for (n, slot, lost, dead, bailed) in t.player_flight() {
+    for (n, slot, lost, dead, bailed, wounded, (x, y)) in t.player_flight() {
         let (air, ground) = tally.by_ai.get(&n).copied().unwrap_or_default();
         out += &format!(
-            "flight {slot} {} {} {} {air} {ground}\n",
-            lost as u8, dead as u8, bailed as u8
+            "flight {slot} {} {} {} {air} {ground} {} {}\n",
+            lost as u8,
+            dead as u8,
+            bailed as u8,
+            wounded as u8,
+            enemy_ground(&markers, x, y, army) as u8,
         );
     }
     out
@@ -3358,7 +3409,12 @@ fn main() {
                 path,
                 objectives::report(&tracker, &met, sim.structure.destroyed)
                     + &objectives::score_report(&tracker, &met, &combat.tally, &sim)
-                    + &flight_report(traffic.as_ref(), &combat.tally, &sim),
+                    + &flight_report(
+                        traffic.as_ref(),
+                        &combat.tally,
+                        &sim,
+                        args.mission.as_deref(),
+                    ),
             );
         }
         if let (Some(t), true) = (traffic.as_ref(), std::env::var_os("IL2_TRACE").is_some()) {
@@ -3654,7 +3710,12 @@ fn main() {
         );
         let report = objectives::report(&game.objectives, &met, game.sim.structure.destroyed)
             + &objectives::score_report(&game.objectives, &met, &game.combat.tally, &game.sim)
-            + &flight_report(game.traffic.as_ref(), &game.combat.tally, &game.sim);
+            + &flight_report(
+                game.traffic.as_ref(),
+                &game.combat.tally,
+                &game.sim,
+                args.mission.as_deref(),
+            );
         if let Err(e) = std::fs::write(path, report) {
             eprintln!("result {}: {e}", path.display());
         }
