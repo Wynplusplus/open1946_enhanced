@@ -44,6 +44,40 @@ const ROOTS: &[&str] = &[
     "gui/game/buttons.tga",
 ];
 
+/// Regiment files (`docs/formats/vfs.md`, "Recovering names"): every regiment listed in a
+/// side's section of `PaintSchemes/regiments.ini` (`None`, `Red`, `Blue`, with `[NoNe]` for
+/// `None`) lives at `PaintSchemes/<side>/<name>`, with its emblem `<name>.tga` beside it.
+pub fn regiment_seeds(vfs: &Vfs) -> Vec<String> {
+    let Ok(d) = vfs.read("PaintSchemes/regiments.ini") else {
+        return Vec::new();
+    };
+    let text: String = d.iter().map(|&b| b as char).collect();
+    let mut side: Option<&str> = None;
+    let mut out = Vec::new();
+    for l in text.lines() {
+        let l = l.trim();
+        if let Some(sect) = l.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+            side = match sect {
+                "NoNe" => Some("None"),
+                "Red" => Some("Red"),
+                "Blue" => Some("Blue"),
+                _ => None,
+            };
+            continue;
+        }
+        let (Some(sd), Some(name)) = (side, l.split_whitespace().next()) else {
+            continue;
+        };
+        if name.starts_with(';') || name.starts_with("//") {
+            continue;
+        }
+        out.push(format!("PaintSchemes/{sd}/{name}"));
+        out.push(format!("PaintSchemes/{sd}/{name}.tga"));
+        out.push(format!("PaintSchemes/{name}.tga"));
+    }
+    out
+}
+
 /// Starting points from the game's classes: each class reachable from the object lists and
 /// the game's main classes is named (`cod/<n>`), and its string constants are tried as paths.
 pub fn class_seeds(vfs: &Vfs) -> Vec<String> {

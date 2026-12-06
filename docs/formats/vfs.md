@@ -44,6 +44,10 @@ those whose hash an archive holds:
   the classes it refers to (class entries, descriptor types, `com.maddox…` strings, dotted
   names relative to `com.maddox.il2.objects`). Its path strings are tried as files. Each
   identifier among its strings is also tried as a class in every package found so far.
+- Regiments: each name in a side's section of `regiments.ini` (`[Red]`, `[Blue]`, and
+  `[NoNe]` for side `None`) is tried as `PaintSchemes/<side>/<name>`, the regiment's
+  definition, and as `PaintSchemes/<side>/<name>.tga`, its emblem. This is how the game
+  forms the path.
 
-On the shipped install this names about 78% of the entries. Most of what stays unnamed is
+On the shipped install this names about 81% of the entries. Most of what stays unnamed is
 classes whose names the game builds at run time, and model files that no other file names.
