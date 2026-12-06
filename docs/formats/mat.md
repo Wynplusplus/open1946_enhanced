@@ -19,6 +19,13 @@ A section file read by the engine's native reader (case-insensitive keys).
     `tfModulate`, `tfNoTexture`, `tfNoWriteZ`, `tfDepthOffset`, `tfTranspBorder`, `tfTestZEqual`, `tfNoCompress16Bit`,
     `tfCompressMajorAlpha`, `tfNoDegradation`, `tfAnimatePalette`, `tfAnimateSkippedFrames`, `tfUpDateClear`.
 - Sections with a leading underscore (`[_Layer1]`) are disabled.
+- A second layer is drawn over the first on the same faces. About 3,200 of the 43,000 materials
+  have one. Most are the damaged-skin materials of aircraft (`Gloss1D1o.mat`…): the skin, then
+  `damage<n>.tga` alpha-blended over it without writing depth, so the hole rims show around the
+  skin's own cut-outs. Cockpits add a grain texture (`Shum.tga`) additively, with its own
+  `TextureCoordScale`. OpenIL2 draws the second layer when it maps its texture 1:1
+  (`TextureCoordScale 0 0 1 1`). It draws an opaque second layer as a blend, since it would
+  otherwise hide the first. Scaled layers (the cockpit grain) and third layers are not drawn yet.
 
 ## Texture channels
 The engine chooses the GPU format from the image's bytes per pixel:

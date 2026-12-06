@@ -3226,7 +3226,11 @@ fn main() {
                 }
                 continue;
             }
-            af.collision(&mut sim, c);
+            // `Chunk_D0=n`: n damage levels; plain `Chunk_D0`: a collision (four).
+            match c.split_once('=') {
+                Some((chunk, n)) => af.next_dmg_levels(&mut sim, n.parse().unwrap_or(1), chunk),
+                None => af.collision(&mut sim, c),
+            }
         }
         if let Some(b) = args.blast.as_deref().filter(|b| b.len() >= 4) {
             let at = DVec3::new(b[0], b[1], b[2]);

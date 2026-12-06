@@ -34,6 +34,19 @@ struct MatInfo {
     blend: BlendMode,
     depth_offset: bool,
     unlit: bool,
+    /// A second textured layer drawn over the first on the same faces (`[Layer1]`, e.g. the
+    /// bullet holes of damaged aircraft skins): texture, alpha cutoff, blending.
+    overlay: Option<(usize, f32, BlendMode)>,
+}
+
+fn blend_of(l: &il2_formats::mat::Layer) -> BlendMode {
+    if l.blend_add {
+        BlendMode::Additive
+    } else if l.blend {
+        BlendMode::Alpha
+    } else {
+        BlendMode::Opaque
+    }
 }
 
 /// Decodes IMF (by magic) or a standard image format (by extension, TGA by default).
@@ -241,6 +254,21 @@ impl<'a> Loader<'a> {
         } else {
             let chain: Vec<&MatFile> = files.iter().map(|(_, m)| m).collect();
             let mat = Material::resolve(&chain);
+            // The second layer, when it maps the texture 1:1 (layers with their own texture
+            // scale, like the cockpits' additive grain, are left out).
+            let overlay = mat.layers.get(1).and_then(|l| {
+                let t = l.texture.as_ref()?;
+                if l.tex_coord_scale != [0.0, 0.0, 1.0, 1.0] {
+                    return None;
+                }
+                let tex = self.texture(&format!("{}{t}", dir_of(&files[l.texture_from].0)));
+                let blend = match blend_of(l) {
+                    // An opaque second layer would hide the first: it is drawn as a blend.
+                    BlendMode::Opaque => BlendMode::Alpha,
+                    b => b,
+                };
+                Some((tex, l.alpha_test.unwrap_or(0.0), blend))
+            });
             // Textures are relative to the material that names them.
             mat.layers.first().map(|l| {
                 // Untextured layers (`tfNoTexture`) draw their `ColorScale` colour.
@@ -266,6 +294,7 @@ impl<'a> Loader<'a> {
                     },
                     depth_offset: l.depth_offset,
                     unlit: mat.ambient == 0.0 && mat.diffuse == 0.0,
+                    overlay,
                 }
             })
         };
@@ -336,6 +365,7 @@ impl<'a> Loader<'a> {
             blend: BlendMode::Opaque,
             depth_offset: true,
             unlit: false,
+            overlay: None,
         }
     }
 
@@ -401,6 +431,7 @@ impl<'a> Loader<'a> {
                         blend: BlendMode::Opaque,
                         depth_offset: false,
                         unlit: false,
+                        overlay: None,
                     });
                 let first = out.indices.len() as u32;
                 for f in &lod.faces[g.start_face as usize..(g.start_face + g.face_count) as usize] {
@@ -417,6 +448,19 @@ impl<'a> Loader<'a> {
                     unlit: info.unlit,
                     lod: Some((group, level as u8)),
                 });
+                if let Some((texture, alpha_cutoff, blend)) = info.overlay {
+                    out.batches.push(Batch {
+                        clamp: info.clamp,
+                        first,
+                        count: out.indices.len() as u32 - first,
+                        texture,
+                        alpha_cutoff,
+                        blend,
+                        depth_offset: true,
+                        unlit: info.unlit,
+                        lod: Some((group, level as u8)),
+                    });
+                }
             }
         }
         Ok(())
