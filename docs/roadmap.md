@@ -3,8 +3,9 @@
 ## M1: archives and asset viewer (done, see README)
 Open items carried forward:
 
-- Name recovery for the remaining ~17% of entries: mostly classes (`cod/…`) whose names the
-  game builds at run time (inner classes), and model files no other file names.
+- Name recovery for the remaining ~17% of entries: mostly whole model folders under `3do/`
+  (about 1,300 aircraft and cockpit folders) that no named file or class refers to. Their
+  materials and textures are found once the folder is known.
 
 
 ## M2: world (done)
