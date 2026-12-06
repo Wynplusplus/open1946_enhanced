@@ -55,6 +55,17 @@ impl<'a> Classes<'a> {
         Classes { vfs, keys }
     }
 
+    /// The archive entry of a class (`com.maddox.il2.game.Main` → `cod/<n>`): the class name
+    /// in dotted form, salted and hashed (`docs/formats/krypto.md`).
+    pub fn class_path(name: &str) -> String {
+        format!("cod/{}", int_hash(&format!("sdw{name}cwc2w9e")))
+    }
+
+    /// A class by its dotted name, decrypted and parsed.
+    pub fn load_class(&self, name: &str) -> Option<classfile::ClassFile> {
+        self.load(name)
+    }
+
     fn load(&self, name: &str) -> Option<classfile::ClassFile> {
         let h = int_hash(&format!("sdw{name}cwc2w9e"));
         let data = self.vfs.read(&format!("cod/{h}")).ok()?;

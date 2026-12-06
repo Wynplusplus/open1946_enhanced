@@ -27,6 +27,122 @@ const EXTENSIONS: &[&str] = &[
     "properties",
 ];
 
+/// Files every install has, where the crawl starts besides `.rc`.
+const ROOTS: &[&str] = &[
+    "maps/all.ini",
+    "com/maddox/il2/objects/air.ini",
+    "com/maddox/il2/objects/static.ini",
+    "com/maddox/il2/objects/chief.ini",
+    "com/maddox/il2/objects/ships.ini",
+    "com/maddox/il2/objects/technics.ini",
+    "i18n/gui.properties",
+    "i18n/plane.properties",
+    "i18n/regInfo.properties",
+    "paintschemes/regiments.ini",
+    "conf.ini",
+    "users/all.ini",
+    "gui/game/buttons.tga",
+];
+
+/// Starting points from the game's classes: each class reachable from the object lists and
+/// the game's main classes is named (`cod/<n>`), and its string constants are tried as paths.
+pub fn class_seeds(vfs: &Vfs) -> Vec<String> {
+    let Ok(fm) = il2_data::FlightModels::open(vfs) else {
+        return Vec::new();
+    };
+    let classes = il2_data::Classes::new(vfs, &fm.keys);
+    let mut queue: Vec<String> = [
+        "com.maddox.il2.game.Main",
+        "com.maddox.il2.game.Main3D",
+        "com.maddox.il2.game.GameWin3D",
+        "com.maddox.il2.gui.GUI",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    // Class names in the object lists (`air.BF_109G6`, `vehicles.artillery.Artillery$Flak`).
+    for ini in &ROOTS[1..6] {
+        if let Ok(d) = vfs.read(ini) {
+            for t in tokens(&d) {
+                if class_like(&t) {
+                    queue.push(format!("com.maddox.il2.objects.{t}"));
+                }
+            }
+        }
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    // Identifiers seen in the classes, and the packages of the classes found: classes the game
+    // names at run time (`"Cockpit" + name`) are tried in every package found, by archive hash
+    // before decrypting.
+    let mut idents: HashSet<String> = HashSet::new();
+    let mut packages: HashSet<String> = HashSet::new();
+    let mut tried_cross = 0usize;
+    loop {
+        while let Some(name) = queue.pop() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let Some(c) = classes.load_class(&name) else {
+                continue;
+            };
+            if let Some((pkg, _)) = name.rsplit_once('.') {
+                packages.insert(pkg.to_owned());
+            }
+            out.push(il2_data::Classes::class_path(&name));
+            queue.extend(c.referenced_classes());
+            for st in c.strings() {
+                if st.starts_with("com.maddox.") {
+                    queue.push(st.to_owned());
+                } else if class_like(st) {
+                    queue.push(format!("com.maddox.il2.objects.{st}"));
+                }
+                if st.contains('/') || (has_extension(st) && !class_like(st)) {
+                    out.extend(tokens(st.as_bytes()));
+                }
+                if st.len() > 1
+                    && st.len() < 64
+                    && st.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+                    && st
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+                {
+                    idents.insert(st.to_owned());
+                }
+            }
+        }
+        // Package × identifier, for the identifiers not tried yet.
+        let list: Vec<String> = idents.iter().cloned().collect();
+        let pk: Vec<String> = packages.iter().cloned().collect();
+        if tried_cross == list.len() + pk.len() {
+            break;
+        }
+        tried_cross = list.len() + pk.len();
+        for p in &pk {
+            for id in &list {
+                let n = format!("{p}.{id}");
+                if !seen.contains(&n)
+                    && vfs
+                        .lookup_hash(il2_sfs::path_hash(&il2_data::Classes::class_path(&n)))
+                        .is_some()
+                {
+                    queue.push(n);
+                }
+            }
+        }
+        if queue.is_empty() {
+            break;
+        }
+    }
+    out
+}
+
+/// Suffixes of language, season and online variants (`_ru`, `_winter`, …).
+const VARIANTS: &[&str] = &[
+    "ru", "de", "fr", "cs", "pl", "hu", "ja", "jp", "it", "es", "en", "us", "uk", "fi", "ro", "sk",
+    "online", "winter", "summer", "autumn", "desert", "w", "s", "a", "d",
+];
+
 pub struct Names {
     pub found: HashMap<u64, String>,
 }
@@ -83,6 +199,24 @@ fn parent_dirs(path: &str) -> impl Iterator<Item = &str> {
         .map(move |(i, _)| &path[..=i])
 }
 
+/// A dotted class name relative to `com.maddox.il2.objects` (`air.BF_109G6`,
+/// `vehicles.artillery.Artillery$Flak`): identifiers only, not ending in a file extension.
+fn class_like(t: &str) -> bool {
+    let parts: Vec<&str> = t.split('.').collect();
+    parts.len() >= 2
+        && parts.iter().all(|p| {
+            p.chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && p.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+        })
+        && !EXTENSIONS
+            .iter()
+            .chain(&["class", "dat", "sfs", "exe", "dll", "him", "msh"])
+            .any(|e| parts.last().is_some_and(|l| l.eq_ignore_ascii_case(e)))
+}
+
 fn has_extension(t: &str) -> bool {
     t.rsplit('/').next().is_some_and(|n| n.contains('.'))
 }
@@ -118,6 +252,12 @@ impl Crawl<'_> {
         }
         self.found.insert(h, cand.to_owned());
         self.queue.push(cand.to_owned());
+        // Language and season variants of a file found (`gui.properties` → `gui_ru.properties`).
+        if let Some((stem, ext)) = cand.rsplit_once('.').filter(|(s, _)| !s.ends_with('/')) {
+            for v in VARIANTS {
+                self.try_add(&format!("{stem}_{v}.{ext}"));
+            }
+        }
         true
     }
 
@@ -143,7 +283,10 @@ impl Names {
             queue: Vec::new(),
             vfs,
         };
-        for s in std::iter::once(".rc".to_owned()).chain(seeds.iter().cloned()) {
+        for s in std::iter::once(".rc".to_owned())
+            .chain(ROOTS.iter().map(|s| s.to_string()))
+            .chain(seeds.iter().cloned())
+        {
             let s = s.replace('\\', "/");
             c.try_add(&s);
         }
@@ -162,7 +305,18 @@ impl Names {
                 let Ok(data) = vfs.read_location(&loc) else {
                     continue;
                 };
+                // Map files name their textures relative to the maps' shared `_Tex` folder, sound
+                // presets their samples relative to `samples/`.
+                let lower = path.to_ascii_lowercase();
+                let shared = if lower.starts_with("maps/") {
+                    Some("maps/_Tex/".to_owned())
+                } else if lower.starts_with("presets/") {
+                    Some("samples/".to_owned())
+                } else {
+                    None
+                };
                 let local: Vec<String> = std::iter::once(String::new())
+                    .chain(shared)
                     .chain(parent_dirs(&path).map(str::to_owned))
                     .collect();
                 let toks: HashSet<String> = tokens(&data).collect();
@@ -208,6 +362,20 @@ impl Names {
                 break;
             }
         }
+        // Per archive: entries named of all.
+        let mut per: Vec<(usize, usize)> = vec![(0, 0); vfs.archives().len()];
+        for (h, loc) in vfs.entries() {
+            if let Some(p) = per.get_mut(loc.archive) {
+                p.1 += 1;
+                p.0 += c.found.contains_key(&h) as usize;
+            }
+        }
+        for (i, (n, t)) in per.iter().enumerate() {
+            if n < t {
+                let a = &vfs.archives()[i];
+                eprintln!("  {}: {n} of {t} named", a.path().display());
+            }
+        }
         Names { found: c.found }
     }
 }
@@ -215,6 +383,15 @@ impl Names {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn class_names() {
+        assert!(class_like("air.BF_109G6"));
+        assert!(class_like("vehicles.artillery.Artillery$Flak"));
+        assert!(!class_like("hier.him"));
+        assert!(!class_like("3DO/Plane/x.msh"));
+        assert!(!class_like("1.5"));
+    }
 
     #[test]
     fn joins_relative_paths() {

@@ -26,3 +26,24 @@ So, unlike most games, loose files **cannot override** archived assets in the st
 OpenIL2 follows these rules by default and may offer an explicit override directory for modding.
 
 Paths containing a character `>= 0x80` bypass the archives entirely and go straight to the file system.
+
+## Recovering names (`il2 names`)
+Archives store only path hashes, so the tool finds names by guessing candidates and keeping
+those whose hash an archive holds:
+- It starts from `.rc` and a few files every install has: the object lists (`air.ini`,
+  `static.ini`, `chief.ini`, `ships.ini`, `technics.ini`), `maps/all.ini`, the main
+  `i18n` bundles, `regiments.ini` and `conf.ini`.
+- It reads every file it names and tries each path-like token next to it. Tokens in map
+  files are also tried under `maps/_Tex/` (the maps' shared textures), and tokens in
+  `presets/` under `samples/`. Bare words are tried with the usual extensions.
+- It tries file names seen anywhere in every directory found.
+- For each name found, it also tries language, season and online variants (`_ru`,
+  `_winter`, `_online`, …).
+- Classes: it crawls from the game's main classes and the classes in the object lists. Each
+  class it can decrypt names its entry (`cod/<n>`, see `krypto.md`). Its constant pool adds
+  the classes it refers to (class entries, descriptor types, `com.maddox…` strings, dotted
+  names relative to `com.maddox.il2.objects`). Its path strings are tried as files. Each
+  identifier among its strings is also tried as a class in every package found so far.
+
+On the shipped install this names about 78% of the entries. Most of what stays unnamed is
+classes whose names the game builds at run time, and model files that no other file names.

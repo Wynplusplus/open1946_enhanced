@@ -237,6 +237,8 @@ fn main() -> ExitCode {
                         .collect()
                 })
                 .unwrap_or_default();
+            let mut seeds = seeds;
+            seeds.extend(names::class_seeds(&vfs));
             let n = names::Names::recover(&vfs, &seeds);
             let mut list: Vec<&String> = n.found.values().collect();
             list.sort();

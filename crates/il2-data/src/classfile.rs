@@ -218,6 +218,39 @@ impl ClassFile {
             .find(|m| m.name == name && m.desc == desc)
     }
 
+    /// Every class the constant pool names: class entries, and the `L…;` types in field and
+    /// method descriptors (dotted, array markers removed).
+    pub fn referenced_classes(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for c in &self.consts {
+            match c {
+                Const::Class(n) => {
+                    if let Some(s) = self.utf8(*n) {
+                        let s = s.trim_start_matches('[');
+                        let s = s
+                            .strip_prefix('L')
+                            .and_then(|r| r.strip_suffix(';'))
+                            .unwrap_or(s);
+                        out.push(s.replace('/', "."));
+                    }
+                }
+                Const::Utf8(s) if s.contains('L') && s.contains(';') => {
+                    let mut rest = s.as_str();
+                    while let Some(i) = rest.find('L') {
+                        let Some(j) = rest[i..].find(';') else { break };
+                        let name = &rest[i + 1..i + j];
+                        if name.contains('/') && !name.contains(['(', ')', ' ', '[']) {
+                            out.push(name.replace('/', "."));
+                        }
+                        rest = &rest[i + j + 1..];
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
     /// All UTF-8 string constants.
     pub fn strings(&self) -> impl Iterator<Item = &str> {
         self.consts.iter().filter_map(|c| match c {
