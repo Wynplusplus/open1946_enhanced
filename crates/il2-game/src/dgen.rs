@@ -19,6 +19,9 @@ pub struct Op {
     pub name: String,
     /// The days it runs (`start:end`, `yMMDD`), if given.
     pub window: Option<(u32, u32)>,
+    /// The operation line it comes from: Pacific operations have one entry per line of their
+    /// macro, and one of them is flown.
+    pub group: usize,
     /// Red's flights, blue's flights.
     pub sides: [Vec<Flight>; 2],
 }
@@ -127,40 +130,90 @@ pub fn load(root: &Path, name: &str) -> Result<Theater, String> {
 }
 
 /// `oRuRecon 10622:50509 VVS 2Y LW 2F`: name, date range, then each side's label and flights.
-fn ops(text: &str) -> Vec<Op> {
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let l = line.split("//").next().unwrap_or("").trim();
-        if !l.starts_with('o') {
+/// Whether a flight is the player's: `Y`, or `N` (Pacific navy squadrons; `n…` flights are
+/// other naval aircraft).
+pub fn is_player(role: &str) -> bool {
+    role.contains('Y') || role.starts_with('N')
+}
+
+/// The window and both sides' flights of `LABEL flights… LABEL flights…` tokens.
+fn flights<'a>(tok: impl Iterator<Item = &'a str>) -> (Option<(u32, u32)>, [Vec<Flight>; 2]) {
+    let mut sides: [Vec<Flight>; 2] = [Vec::new(), Vec::new()];
+    let mut side: i32 = -1;
+    let mut window = None;
+    for t in tok {
+        if t.contains(':') {
+            // `start:end`, Pacific `start:end:modes`.
+            let mut it = t.split(':');
+            if let (Some(Ok(a)), Some(Ok(b))) = (
+                it.next().map(str::parse::<u32>),
+                it.next().map(str::parse::<u32>),
+            ) {
+                window = Some((a, b));
+            }
             continue;
         }
-        let mut sides: [Vec<Flight>; 2] = [Vec::new(), Vec::new()];
-        let mut side: i32 = -1;
+        let digits: String = t.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.is_empty() {
+            side += 1;
+            continue;
+        }
+        if (0..2).contains(&side) {
+            sides[side as usize].push(Flight {
+                n: digits.parse().unwrap_or(0),
+                role: t[digits.len()..].to_owned(),
+            });
+        }
+    }
+    (window, sides)
+}
+
+/// Operation lines. European files: `oName start:end LABEL flights… LABEL flights…`. Pacific
+/// files: `[Macros]` lines `Name start:end:modes LABEL flights…` and `[Operations]` lines
+/// `oName {Name}`, one entry per macro line.
+fn ops(text: &str) -> Vec<Op> {
+    let mut out = Vec::new();
+    let mut macros: HashMap<String, Vec<(Option<(u32, u32)>, [Vec<Flight>; 2])>> = HashMap::new();
+    let mut sect = String::new();
+    for (group, line) in text.lines().enumerate() {
+        let l = line.split("//").next().unwrap_or("").trim();
+        if let Some(n) = l.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+            sect = n.to_ascii_lowercase();
+            continue;
+        }
         let mut tok = l.split_whitespace();
-        let name = tok.next().unwrap_or("").to_owned();
-        let mut window = None;
-        for t in tok {
-            if let Some((a, b)) = t.split_once(':') {
-                if let (Ok(a), Ok(b)) = (a.parse(), b.parse()) {
-                    window = Some((a, b));
-                }
-                continue;
-            }
-            let digits: String = t.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if digits.is_empty() {
-                side += 1;
-                continue;
-            }
-            if (0..2).contains(&side) {
-                sides[side as usize].push(Flight {
-                    n: digits.parse().unwrap_or(0),
-                    role: t[digits.len()..].to_owned(),
+        let Some(name) = tok.next() else { continue };
+        if sect == "macros" {
+            macros
+                .entry(name.to_owned())
+                .or_default()
+                .push(flights(tok));
+            continue;
+        }
+        if !name.starts_with('o') {
+            continue;
+        }
+        let rest: Vec<&str> = tok.collect();
+        if let Some(m) = rest
+            .first()
+            .and_then(|t| t.strip_prefix('{'))
+            .and_then(|t| t.strip_suffix('}'))
+        {
+            for (window, sides) in macros.get(m).into_iter().flatten() {
+                out.push(Op {
+                    name: name.to_owned(),
+                    window: *window,
+                    group,
+                    sides: sides.clone(),
                 });
             }
+            continue;
         }
+        let (window, sides) = flights(rest.into_iter());
         out.push(Op {
-            name,
+            name: name.to_owned(),
             window,
+            group,
             sides,
         });
     }
@@ -373,8 +426,20 @@ pub fn generate(
     let ops: Vec<&Op> = t
         .ops
         .iter()
-        .filter(|o| o.sides[me].iter().any(|f| f.role.contains('Y')))
+        .filter(|o| o.sides[me].iter().any(|f| is_player(&f.role)))
         .filter(|o| o.window.is_none_or(|(a, b)| (a..=b).contains(&date)))
+        .collect();
+    // One line of each operation (Pacific macros have several; DGen takes one at random).
+    let mut by_group: Vec<(usize, Vec<&Op>)> = Vec::new();
+    for o in ops {
+        match by_group.iter_mut().find(|(g, _)| *g == o.group) {
+            Some((_, v)) => v.push(o),
+            None => by_group.push((o.group, vec![o])),
+        }
+    }
+    let ops: Vec<&Op> = by_group
+        .into_iter()
+        .map(|(_, v)| v[rng.below(v.len())])
         .collect();
     if ops.is_empty() {
         return Err("no operation for this side".into());
@@ -513,14 +578,54 @@ pub fn generate(
     let mut wings: Vec<(String, String)> = Vec::new();
     let mut player_wing = String::new();
     let (year, month, day) = (1940 + date / 10000, (date / 100) % 100, date % 100);
+    // Carriers: each side's ships whose `ships.ini` class is an airport, at their first route
+    // point (the mission's chief names: `r`/`b` + the forces file's).
+    let ships_ini = w
+        .vfs
+        .read("com/maddox/il2/objects/ships.ini")
+        .map(|d| SectFile::parse(&d))
+        .unwrap_or_default();
+    let carriers: [Option<(String, (f64, f64))>; 2] = [0, 1].map(|side| {
+        forces[side].chiefs.iter().find_map(|c| {
+            let short = c.1.split_whitespace().next()?.strip_prefix("Ships.")?;
+            let airport = ships_ini
+                .section(short)
+                .and_then(|s| s.get("IsAirport"))
+                .and_then(|v| v.trim().parse::<f64>().ok())
+                .is_some_and(|v| v != 0.0);
+            let p: Vec<f64> =
+                c.2.first()?
+                    .split_whitespace()
+                    .take(2)
+                    .filter_map(|t| t.parse().ok())
+                    .collect();
+            airport.then(|| {
+                (
+                    format!("{}{}", ["r", "b"][side], c.0),
+                    (*p.first().unwrap_or(&0.0), *p.get(1).unwrap_or(&0.0)),
+                )
+            })
+        })
+    });
     for side in 0..2 {
-        let (hx, hy, _) = home(side);
         for (k, f) in op.sides[side].iter().enumerate().take(16) {
             if f.n == 0 {
                 continue;
             }
+            // Naval flights (`n…`, the Pacific player's `N`) fly from their side's carrier.
+            let deck = carriers[side]
+                .as_ref()
+                .filter(|_| f.role.starts_with(['n', 'N']));
+            let (hx, hy) = match deck {
+                Some((_, p)) => *p,
+                None => {
+                    let h = home(side);
+                    (h.0, h.1)
+                }
+            };
+            let deck_ref = deck.map(|(c, _)| format!(" {c} 0")).unwrap_or_default();
             let name = format!("{}{}{}", ["r01", "g01"][side], k / 4, k % 4);
-            let player = f.role.contains('Y') && side == me && player_wing.is_empty();
+            let player = is_player(&f.role) && side == me && player_wing.is_empty();
             let wants_bombs = player && kind != "Area" && attack && !f.role.contains('F')
                 || ["B", "A", "T", "R", "P", "U"]
                     .iter()
@@ -550,7 +655,7 @@ pub fn generate(
             let n = f.n.min(4);
             let goes = side == initiator;
             let (tx, ty) = target;
-            let mut way: Vec<String> = vec![format!("TAKEOFF {hx:.2} {hy:.2} 0 0")];
+            let mut way: Vec<String> = vec![format!("TAKEOFF {hx:.2} {hy:.2} 0 0{deck_ref}")];
             let dx = tx - hx;
             let dy = ty - hy;
             let d = dx.hypot(dy).max(1.0);
@@ -598,7 +703,7 @@ pub fn generate(
                 hx + ux * 4000.0,
                 hy + uy * 4000.0
             ));
-            way.push(format!("LANDING {hx:.2} {hy:.2} 0 0"));
+            way.push(format!("LANDING {hx:.2} {hy:.2} 0 0{deck_ref}"));
             let skill = if player { 2 } else { 1 + rng.below(2) };
             let body = format!(
                 "  Planes {n}\n  Skill {skill}\n  Class {plane}\n  Fuel 100\n  weapons {}\n",
@@ -745,5 +850,18 @@ mod tests {
         let ops = ops("oRuRecon 10622:10630 VVS 2Y LW 2F\noRuPatrol VVS 2Y LW 2F\n");
         assert_eq!(ops[0].window, Some((10622, 10630)));
         assert_eq!(ops[1].window, None);
+        let pac = ops_text_pacific();
+        let p = super::ops(&pac);
+        assert_eq!(p.len(), 3);
+        assert_eq!((p[0].group, p[1].group), (p[1].group, p[0].group));
+        assert_ne!(p[2].group, p[0].group);
+        assert_eq!(p[0].window, Some((10622, 50814)));
+        assert!(is_player(&p[0].sides[0][0].role) && !is_player(&p[0].sides[1][0].role));
+    }
+
+    fn ops_text_pacific() -> String {
+        "[Macros]\nUsMin 10622:50814:N USN 2N IJN 0nF\nUsMin 10622:50814:N USN 4N IJN 3nF\n\
+         JpMin 10622:50814:A USN 2F IJN 3Y\n[Operations]\noUsPatrol {UsMin}\noJpPatrol {JpMin}\n"
+            .into()
     }
 }

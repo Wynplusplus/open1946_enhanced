@@ -4699,8 +4699,9 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
     });
     let mut menu = Menu::new(root, vfs);
     if let Some(spec) = screen.strip_prefix("write-dynamic:") {
-        // `write-dynamic:Theater,red|blue,air.CLASS`: generates a sortie and prints its path.
-        let mut it = spec.split(',');
+        // `write-dynamic:Theater/red|blue/air.CLASS`: generates a sortie and prints its path
+        // (`/`, as `--menu-shot` splits its argument at commas).
+        let mut it = spec.split('/');
         let (th, side, class) = (
             it.next().unwrap_or("Bagration"),
             it.next().unwrap_or("red"),

@@ -107,8 +107,16 @@ data in `DGen/`. OpenIL2 reads the same data and generates sorties itself.
   positions come from the map's `texts.txt`: `x y … name`), `[Schedule]` (days `yMMDD` with year
   `194y`, and the front's movement), `[OOB]` (squadrons), `[Planes]` (count and class in service),
   `[Aces]`, and `[Operations] <<normal.dat easy.dat hard.dat`.
-- Operation files (European theaters; the Pacific `ops<Theater>.dat` files with `[Macros]` and
-  names without the `o` are not read yet): one operation per line,
+- Pacific operation files (`ops<Theater>.dat`) have two sections:
+  - `[Macros]`: lines of `Name start:end:modes LABEL flights… LABEL flights…`. Several lines
+    may share a name. `modes` holds `A` (the player flies land-based, as `Y`) and/or `N` (the
+    player flies from a carrier, as `N`). The first label is the US side's, the second Japan's.
+  - `[Operations]`: lines of `oName {Name}`.
+
+  DGen chooses the operation, then one of its macro's lines at random among those whose
+  window contains the day and whose modes include the player's. OpenIL2 accepts both modes
+  and takes the player's flight from whichever of `Y` and `N` the line has.
+- European operation files: one operation per line,
   `name date:date LABEL flights… LABEL flights…`, e.g. `oRuRecon 10622:50509 VVS 2Y LW 2F`.
   The first label's flights are red's, the second's blue's. A flight is a count and role letters:
   `Y` the player's flight, `F` fighters, `B` bombers (`dB` dive, `fB` fighter-bombers, `hB`
@@ -137,7 +145,10 @@ A sortie (own design except where marked DGen):
       four towns that side holds (see "Front" below) nearest the other side's forces. If it holds
    none with a known position, any town on its side of the two forces' centres is used. The
    target is one of these candidates, as step 1 drew it.
-3. Flights take off from their side's airfield, at most four aircraft each. The player's flight
+3. Flights take off from their side's airfield, at most four aircraft each. Naval flights
+   (`n…`, and the Pacific player's `N`) instead take off from and land on their side's carrier
+   if it has one: the first of its ships whose `ships.ini` class has `IsAirport`
+   (`TAKEOFF … <chief> 0`). The player's flight
    flies the chosen aircraft; others take aircraft from the theater's `[Planes]` of their side,
    fighters for fighter roles and others otherwise. Bombing roles take the class's first loadout
    with bombs and attack the target (`GATTACK`). The starter's flights fly to it and back, the

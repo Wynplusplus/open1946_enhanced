@@ -62,7 +62,8 @@ What works today through OpenIL2's own designs, and would be replaced by ports o
   player's hospital stay. DGen's draw over (operation, target) pairs and its date windows
   are in. Still OpenIL2's own: which operations are possible at a place (DGen counts forces
   within 20 km and checks the aircraft's roles), the targets themselves, the mission building,
-  the campaign's dates, and the Pacific theaters' operation files;
+  and the campaign's dates. The Pacific theaters read their macro operation files, and naval
+  flights fly from carriers;
 - the original GUI screens: the main menu, Single Missions, the Quick Mission Builder (with
   the runtime's mission writing), Play Track, Pilot Career (saved careers and new careers) and
   the look, the briefing map, the debriefing and the dynamic campaign screens are in
