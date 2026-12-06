@@ -28,6 +28,8 @@ pub struct Theater {
     pub towns: Vec<(u32, String)>,
     /// Dates (`yMMDD`, year 194y) of the campaign's days.
     pub dates: Vec<u32>,
+    /// The front's movement: points per date (`[Schedule]`).
+    pub schedule: Vec<(u32, i32)>,
     /// Planes in service: (count, class without `air.`).
     pub planes: Vec<(u32, String)>,
     pub ops: Vec<Op>,
@@ -67,6 +69,7 @@ pub fn load(root: &Path, name: &str) -> Result<Theater, String> {
         map,
         towns: Vec::new(),
         dates: Vec::new(),
+        schedule: Vec::new(),
         planes: Vec::new(),
         ops: Vec::new(),
     };
@@ -102,6 +105,8 @@ pub fn load(root: &Path, name: &str) -> Result<Theater, String> {
             "Schedule" => {
                 if let Some(d) = tok.next().and_then(|d| d.parse().ok()) {
                     t.dates.push(d);
+                    let p = tok.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+                    t.schedule.push((d, p));
                 }
             }
             "Planes" => {
@@ -241,6 +246,32 @@ fn centroid(p: &[(f64, f64)]) -> (f64, f64) {
     )
 }
 
+/// Who holds each town on `date` (DGen's situation report): the schedule's points of all dates
+/// up to `date` are summed, and the towns, in their `[Towns]` order, go to blue (2) one by one
+/// while the points pay for their weight; the first town they cannot pay and all after it are
+/// red's (1).
+pub fn town_owners(t: &Theater, date: u32) -> Vec<u8> {
+    let mut points: i64 = t
+        .schedule
+        .iter()
+        .filter(|(d, _)| *d <= date)
+        .map(|(_, p)| *p as i64)
+        .sum();
+    let mut red = false;
+    t.towns
+        .iter()
+        .map(|(w, _)| {
+            if !red && points >= *w as i64 {
+                points -= *w as i64;
+                2
+            } else {
+                red = true;
+                1
+            }
+        })
+        .collect()
+}
+
 fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
@@ -321,6 +352,12 @@ pub fn generate(
             .or_else(|| fields.first().copied())
             .unwrap_or((own.0, own.1, 0.0))
     };
+    let date = t
+        .dates
+        .get((sortie as usize / 2).min(t.dates.len().saturating_sub(1)))
+        .copied()
+        .unwrap_or(10622);
+    let owners = town_owners(t, date);
     // The target.
     let target_forces = forces[ground_side];
     let near_front = |p: (f64, f64)| dist(p, centre[1 - ground_side]);
@@ -374,15 +411,27 @@ pub fn generate(
         }
         _ => {
             // A town of the theater on the right side of the front, near it.
-            let mut cands: Vec<((f64, f64), f64)> = t
+            // A town held by that side (`town_owners`), else one on its side of the forces.
+            let held: Vec<(f64, f64)> = t
                 .towns
                 .iter()
-                .filter_map(|(_, n)| towns.get(n).copied())
-                .filter(|&p| {
-                    dist(p, centre[ground_side]) < dist(p, centre[1 - ground_side]) + 5000.0
-                })
-                .map(|p| (p, near_front(p)))
+                .zip(&owners)
+                .filter(|(_, &a)| a as usize == ground_side + 1)
+                .filter_map(|((_, n), _)| towns.get(n).copied())
                 .collect();
+            let near: Vec<(f64, f64)> = if held.is_empty() {
+                t.towns
+                    .iter()
+                    .filter_map(|(_, n)| towns.get(n).copied())
+                    .filter(|&p| {
+                        dist(p, centre[ground_side]) < dist(p, centre[1 - ground_side]) + 5000.0
+                    })
+                    .collect()
+            } else {
+                held
+            };
+            let mut cands: Vec<((f64, f64), f64)> =
+                near.into_iter().map(|p| (p, near_front(p))).collect();
             cands.sort_by(|a, b| a.1.total_cmp(&b.1));
             cands.truncate(4);
             cands
@@ -402,11 +451,6 @@ pub fn generate(
     let alt = 1500.0 + 500.0 * rng.below(5) as f64;
     let mut wings: Vec<(String, String)> = Vec::new();
     let mut player_wing = String::new();
-    let date = t
-        .dates
-        .get((sortie as usize / 2).min(t.dates.len().saturating_sub(1)))
-        .copied()
-        .unwrap_or(10622);
     let (year, month, day) = (1940 + date / 10000, (date / 100) % 100, date % 100);
     for side in 0..2 {
         let (hx, hy, _) = home(side);
@@ -518,6 +562,13 @@ pub fn generate(
     let mut m = String::new();
     m += &format!("[MAIN]\n  MAP {}/load.ini\n  TIME {hour}.0\n  CloudType 1\n  CloudHeight 1500.0\n  army {}\n  playerNum 0\n  player {player_wing}\n", t.map, me + 1);
     m += &format!("[SEASON]\n  Year {year}\n  Month {month}\n  Day {day}\n");
+    // The front: a marker on every town, of the side holding it.
+    m += "[FrontMarker]\n";
+    for (i, ((_, n), a)) in t.towns.iter().zip(&owners).enumerate() {
+        if let Some(p) = towns.get(n) {
+            m += &format!("  FrontMarker{i} {:.2} {:.2} {a}\n", p.0, p.1);
+        }
+    }
     m += "[Wing]\n";
     for (n, _) in &wings {
         m += &format!("  {n}\n");
@@ -560,10 +611,50 @@ pub fn generate(
         .filter_map(|(_, n)| Some((n, towns.get(n)?)))
         .min_by(|a, b| dist(*a.1, target).total_cmp(&dist(*b.1, target)))
         .map_or(String::new(), |(n, _)| format!(" near {n}"));
-    let summary = format!(
+    let mut summary = format!(
         "{} {}{town}, {day}.{month}.{year}, {hour}:00",
         op.name.trim_start_matches('o'),
         kind
     );
+    // The situation report: towns that changed hands since the day before.
+    let prev = t.dates.iter().copied().filter(|&d| d < date).max();
+    if let Some(prev) = prev {
+        let before = town_owners(t, prev);
+        let changed: Vec<String> = t
+            .towns
+            .iter()
+            .zip(before.iter().zip(&owners))
+            .filter(|(_, (a, b))| a != b)
+            .map(|((_, n), (_, &b))| {
+                if b as usize == me + 1 {
+                    format!("{n} taken")
+                } else {
+                    format!("{n} lost")
+                }
+            })
+            .collect();
+        if !changed.is_empty() {
+            summary += &format!(". Front: {}", changed.join(", "));
+        }
+    }
     Ok((m, summary))
+}
+
+#[cfg(test)]
+mod front_tests {
+    #[test]
+    fn towns_change_hands_with_the_schedule() {
+        let t = super::Theater {
+            name: "T".into(),
+            map: String::new(),
+            towns: vec![(10, "A".into()), (20, "B".into()), (5, "C".into())],
+            dates: vec![10701, 10702, 10703],
+            schedule: vec![(10701, 15), (10702, 20), (10703, -10)],
+            planes: Vec::new(),
+            ops: Vec::new(),
+        };
+        assert_eq!(super::town_owners(&t, 10701), vec![2, 1, 1]);
+        assert_eq!(super::town_owners(&t, 10702), vec![2, 2, 2]);
+        assert_eq!(super::town_owners(&t, 10703), vec![2, 1, 1]);
+    }
 }

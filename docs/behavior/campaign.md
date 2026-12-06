@@ -104,7 +104,8 @@ A sortie (own design):
    free hunts, intercepts and rescues, otherwise over the starter's own ground. The name's ending
    picks it: `AF` the side's airfield (the runway nearest its forces), `Armor`/`Soft`/`Cluster`
    a column (`Armor.` columns for armor) among the five nearest the front, otherwise one of the
-   four theater towns on that side nearest the front.
+   four towns that side holds (see "Front" below) nearest the other side's forces. If it holds
+   none with a known position, any town on its side of the two forces' centres is used.
 3. Flights take off from their side's airfield, at most four aircraft each. The player's flight
    flies the chosen aircraft; others take aircraft from the theater's `[Planes]` of their side,
    fighters for fighter roles and others otherwise. Bombing roles take the class's first loadout
@@ -117,6 +118,28 @@ A sortie (own design):
 
 The menu's Dynamic Campaign screen lists the theaters, side and aircraft, and counts sorties flown
 and won in `$XDG_DATA_HOME/openil2/dynamic.ini`.
+
+## Front (dynamic campaigns)
+DGen moves the front by the theater's `[Schedule]`. Each line is a date and the day's points
+(−2000…2000). The first date's points set the start.
+
+On a date, DGen sums the points of every schedule date up to it. It then walks the towns in their
+`[Towns]` order (each line a weight and a name). Each town goes to blue while the points left
+cover its weight, and the weight is taken off. The first town they cannot cover, and every town
+after it, is red's. The town lists run from the blue side of the theater to the red side, so
+positive points push the front toward red and negative points push it back.
+
+DGen's situation report compares the towns' owners with the day before and names a town taken or
+lost (`TOWNLIB`, `TOWNLOST`).
+
+OpenIL2 applies the same rule:
+- it picks town targets from the towns the target side holds;
+- it writes a `[FrontMarker]` section with a marker on every town of known position, with its
+  owner's army (`FrontMarker<i> x y army`);
+- it adds the towns that changed hands since the previous schedule date to the sortie's summary.
+
+DGen also adds an offset from its saved state to the points (likely the campaign's results so far).
+OpenIL2 does not yet.
 
 ## Roster (dynamic campaigns)
 DGen keeps the player's squadron of 16 pilots in the campaign folder's `squadron.dat`, and the
