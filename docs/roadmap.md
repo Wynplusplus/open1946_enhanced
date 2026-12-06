@@ -58,9 +58,9 @@ What works today through OpenIL2's own designs, and would be replaced by ports o
 - campaigns: the mission score (`ScoreRegister`), career ranks and awards (the install's
   `awardsClass`), DGen's front movement from the schedule, and a squadron roster in DGen's file
   format are in (`campaign.md`); DGen's sorties of the pilots who stay behind, its awards and its
-  promotions (with transfers) are ported; as are the player flight's killed, missing and wounded.
-  Still OpenIL2's own: the choice of operations and targets, and the player's hospital
-  stay (DGen flies the squadron on for some days without the player);
+  promotions (with transfers) are ported; as are the player flight's killed, missing and wounded and the
+  player's hospital stay. Still OpenIL2's own: the choice of operations and targets, and the
+  campaign's dates;
 - the original GUI screens: the main menu, Single Missions, the Quick Mission Builder (with
   the runtime's mission writing), Play Track, Pilot Career (saved careers and new careers) and
   the look, the briefing map, the debriefing and the dynamic campaign screens are in

@@ -368,8 +368,9 @@ pub fn apply(
     fighter: bool,
     ru_de: bool,
     country: &str,
-) -> (Vec<Pilot>, Vec<String>) {
+) -> (Vec<Pilot>, Vec<String>, u32) {
     let mut gone = Vec::new();
+    let mut hospital = false;
     let mut news = Vec::new();
     let mut order: Vec<Sortie> = flight.to_vec();
     order.sort_by_key(|s| (!s.player, s.place));
@@ -414,30 +415,43 @@ pub fn apply(
             news.push(format!("{name} {what}"));
             if i != 0 {
                 lost_idx.push(i);
+            } else {
+                hospital = s.wounded;
             }
         }
     }
-    // The pilots who stayed behind fly DGen's own sorties.
-    for i in next.max(1)..pilots.len() {
-        if lost_idx.contains(&i) {
-            continue;
+    // The pilots who stayed behind fly DGen's own sorties; with the player in hospital the
+    // squadron flies on without them, up to 30 missions, until more than two are lost.
+    let mut skipped = 0;
+    if hospital {
+        let missions = 1 + rng.below(30) as u32;
+        let mut losses = 0;
+        while skipped < missions && losses <= 2 {
+            skipped += 1;
+            for i in 1..pilots.len() {
+                let r = rng.below(1000) as i64;
+                if r < 500 || lost_idx.contains(&i) {
+                    continue;
+                }
+                losses += stay_behind_sortie(&mut pilots[i], r, fighter, date, &mut news) as u32;
+                if pilots[i]
+                    .events
+                    .last()
+                    .is_some_and(|e| e.ends_with("in action"))
+                {
+                    lost_idx.push(i);
+                }
+            }
         }
-        let r = 500 + rng.below(500) as i64;
-        let p = &mut pilots[i];
-        let (air, ground, dead, missing) = stay_behind(p, r, fighter);
-        p.kills += air as u8 as f64;
-        p.ground += ground as u32;
-        p.sorties += 1;
-        let name = format!("{} {}", p.first, p.last);
-        if dead || missing {
-            let what = if dead {
-                "killed in action"
-            } else {
-                "missing in action"
-            };
-            p.events.push(format!("{date} {what}"));
-            news.push(format!("{name} {what}"));
-            lost_idx.push(i);
+    } else {
+        for i in next.max(1)..pilots.len() {
+            if lost_idx.contains(&i) {
+                continue;
+            }
+            let r = 500 + rng.below(500) as i64;
+            if stay_behind_sortie(&mut pilots[i], r, fighter, date, &mut news) {
+                lost_idx.push(i);
+            }
         }
     }
     // Awards, one per flight, then promotions, one rank at a time; with no room above, a pilot
@@ -488,7 +502,31 @@ pub fn apply(
         news.push(format!("{} {} joins the squadron", p.first, p.last));
         pilots.push(p);
     }
-    (gone, news)
+    (gone, news, skipped)
+}
+
+/// One DGen sortie of a pilot who stayed behind, with draw `r`; true when the pilot is lost.
+fn stay_behind_sortie(
+    p: &mut Pilot,
+    r: i64,
+    fighter: bool,
+    date: &str,
+    news: &mut Vec<String>,
+) -> bool {
+    let (air, ground, dead, missing) = stay_behind(p, r, fighter);
+    p.kills += air as u8 as f64;
+    p.ground += ground as u32;
+    p.sorties += 1;
+    if dead || missing {
+        let what = if dead {
+            "killed in action"
+        } else {
+            "missing in action"
+        };
+        p.events.push(format!("{date} {what}"));
+        news.push(format!("{} {} {what}", p.first, p.last));
+    }
+    dead || missing
 }
 
 #[cfg(test)]
@@ -528,7 +566,7 @@ mod tests {
         let second = pilots[2].clone();
         let dead = pilots[1].clone();
         let downed = pilots[3].clone();
-        let (gone, _) = apply(
+        let (gone, _, skipped) = apply(
             &mut pilots,
             &f,
             "1941-07-01",
@@ -552,6 +590,7 @@ mod tests {
             .last()
             .is_some_and(|e| e.ends_with("missing in action")));
         assert_eq!(pilots.len(), SIZE);
+        assert_eq!(skipped, 0);
         assert_eq!(pilots[0].kills, 1.0);
         // The pilot who bailed out moved up into the dead one's place.
         assert_eq!(pilots[1].first, second.first);
@@ -608,5 +647,34 @@ mod tests {
         };
         // Not a fighter pilot: 6 / 2 + 12 = 15.
         assert_eq!(awards_due(&q, "ru", false, 2, true), 3);
+    }
+
+    #[test]
+    fn hospital_stay() {
+        let r = Recruiter {
+            names: vec![("A".into(), "B".into())],
+            places: vec!["Here".into()],
+        };
+        let mut rng = Rng(5);
+        let mut pilots: Vec<Pilot> = (0..SIZE).map(|_| r.recruit(&mut rng, &[])).collect();
+        let f = sorties("flight 0 0 0 0 0 0 1 0 player\n");
+        let before: u32 = pilots.iter().map(|p| p.sorties).sum();
+        let (_, _, skipped) = apply(
+            &mut pilots,
+            &f,
+            "1942-01-01",
+            &r,
+            &mut rng,
+            true,
+            true,
+            "ru",
+        );
+        assert!((1..=30).contains(&skipped));
+        assert!(pilots[0]
+            .events
+            .last()
+            .is_some_and(|e| e.ends_with("hospitalized")));
+        // The player flew this one sortie; the others flew in the skipped missions.
+        assert!(pilots.iter().map(|p| p.sorties).sum::<u32>() > before + 1 || skipped == 1);
     }
 }

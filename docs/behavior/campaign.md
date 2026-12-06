@@ -213,6 +213,12 @@ The rest is DGen's (`DGen.exe`):
 
   A fighter campaign is one where the player flies a fighter. The sortie counts either way, and
   killed or missing pilots leave the squadron.
+- When the player goes to hospital, DGen skips that sortie table. Instead the squadron flies
+  on without the player for 1–30 missions (drawn). On each mission every pilot 1–15 draws
+  `r` from 0–999 and flies when `r` ≥ 500, by the same table. The stay ends early once more
+  than two pilots have been lost. OpenIL2 counts each of these missions as a day: the date
+  model moves one day per two sorties. DGen instead spreads the missions over the time to a
+  date it keeps itself.
 - Awards follow, at most one per pilot and flight; `MEDALS:` lists the award numbers in order
   (1, 2, …). A pilot is due as many awards as thresholds passed:
   - Not a fighter campaign: on ground kills / 2 + aircraft kills + sorties, thresholds 5, 10,
@@ -245,4 +251,4 @@ The rest is DGen's (`DGen.exe`):
 
 OpenIL2 keeps each theater-and-side roster in `$XDG_DATA_HOME/openil2/dgen/<theater>_<red|blue>/`.
 The Roster screen lists it, with rank names from the country's `rank.properties`, and the pilots
-gone (`archive.dat`). Hospital stays and DGen's multi-day pauses are not kept yet.
+gone (`archive.dat`).

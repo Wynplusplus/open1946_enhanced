@@ -4635,7 +4635,7 @@ impl Menu {
         };
         let cc = country.to_ascii_lowercase();
         let ru_de = cc.starts_with("ru") || cc.starts_with("de");
-        let (gone, news) = crate::roster::apply(
+        let (gone, mut news, skipped) = crate::roster::apply(
             &mut self.dynamic.roster,
             &flight,
             &date,
@@ -4650,6 +4650,12 @@ impl Menu {
             &self.dynamic.roster,
             &gone,
         );
+        if skipped > 0 {
+            // The campaign moves on a day per mission flown without the player (a day is two
+            // sorties).
+            self.dynamic.sorties += 2 * skipped;
+            news.push(format!("The squadron flew {skipped} missions without you"));
+        }
         self.dynamic.news = news;
     }
 
