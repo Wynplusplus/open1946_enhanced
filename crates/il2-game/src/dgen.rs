@@ -1326,6 +1326,23 @@ pub fn generate(
             })
         })
     });
+    // DGen's airfields: the player's side flies from the player's base; the other side from
+    // its airfield nearest the target, within 300 km.
+    let base_for = |side: usize| -> (f64, f64, f64) {
+        if side == me {
+            return home(side);
+        }
+        let (own, other) = (centre[side], centre[1 - side]);
+        fields
+            .iter()
+            .copied()
+            .filter(|f| dist((f.0, f.1), own) < dist((f.0, f.1), other))
+            .map(|f| (f, dist((f.0, f.1), target)))
+            .filter(|(_, d)| *d < 300_000.0)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(f, _)| f)
+            .unwrap_or_else(|| home(side))
+    };
     for side in 0..2 {
         for (k, f) in op.sides[side].iter().enumerate().take(16) {
             if f.n == 0 {
@@ -1338,7 +1355,7 @@ pub fn generate(
             let (hx, hy) = match deck {
                 Some((_, p)) => *p,
                 None => {
-                    let h = home(side);
+                    let h = base_for(side);
                     (h.0, h.1)
                 }
             };

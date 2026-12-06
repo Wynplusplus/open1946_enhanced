@@ -276,6 +276,12 @@ These approximate DGen's own classes, which give a fighter 1 and 2, a light atta
 2 and 4, a tank buster 4 and 8, a ground attacker 4, 8 and 16, and a fighter-bomber
 (`JABO`) 1, 4, 8 and 16.
 
+### Airfields
+The player's side flies from the player's base. The other side flies from its airfield
+nearest the target, among those within 300 km. With none there, OpenIL2 uses that side's
+airfield nearest its forces. DGen has an option for a side with several airfields: a second
+group may fly from another field within 40 km of the first. OpenIL2 does not use it.
+
 ### Linked operations
 A theater's `.DB` may have a `[Links]` section. Its lines are
 `previous success flag failure flag`: three operation names and two flags (0 or 1). `oNone`
