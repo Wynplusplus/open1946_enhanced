@@ -2,7 +2,7 @@
 
 ## M1: archives and asset viewer (done, see README)
 Open items carried forward:
-- Multi-layer materials: second layers with a texture scale (cockpit grain) and third layers.
+- Multi-layer materials: the combine mode of additive second layers (cockpit grain); third layers.
 - Name recovery for the remaining ~25% of entries (sounds, some map data, `cod/` entries).
 - `0xCA` archives beyond `filesserver.SFS`; the one unidentified protected directory in `vfs.md`.
 

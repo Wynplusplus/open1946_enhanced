@@ -171,7 +171,13 @@ pub struct Batch {
     /// Texture coordinates clamp to the edge instead of repeating (`tfWrapX 0`, `tfWrapY 0`):
     /// decals placed over larger faces.
     pub clamp: bool,
+    /// Texture coordinate transform `(offset u, offset v, scale u, scale v)`
+    /// (`TextureCoordScale`; `UV_IDENTITY` for none).
+    pub uv: [f32; 4],
 }
+
+/// The identity texture coordinate transform of `Batch::uv`.
+pub const UV_IDENTITY: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum BlendMode {
@@ -830,6 +836,7 @@ impl Renderer {
         blended: bool,
         unlit: bool,
         clamp: bool,
+        uv: [f32; 4],
     ) -> wgpu::BindGroup {
         let params = self
             .device
@@ -840,6 +847,10 @@ impl Renderer {
                     blended as u32 as f32,
                     unlit as u32 as f32,
                     0.0,
+                    uv[0],
+                    uv[1],
+                    uv[2],
+                    uv[3],
                 ]),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
@@ -980,7 +991,7 @@ impl Renderer {
             .iter()
             .map(|t| self.upload_texture(t))
             .collect();
-        let mut keys: Vec<(usize, u32, bool, bool, bool)> = Vec::new();
+        let mut keys: Vec<(usize, u32, bool, bool, bool, [u32; 4])> = Vec::new();
         let mut materials = Vec::new();
         let batches = mesh
             .batches
@@ -993,6 +1004,7 @@ impl Renderer {
                     blended,
                     b.unlit,
                     b.clamp,
+                    b.uv.map(f32::to_bits),
                 );
                 let idx = keys.iter().position(|k| *k == key).unwrap_or_else(|| {
                     keys.push(key);
@@ -1002,6 +1014,7 @@ impl Renderer {
                         blended,
                         b.unlit,
                         b.clamp,
+                        b.uv,
                     ));
                     keys.len() - 1
                 });
@@ -1173,6 +1186,7 @@ impl Renderer {
                     blend: BlendMode::Opaque,
                     depth_offset: false,
                     unlit: false,
+                    uv: UV_IDENTITY,
                     lod: None,
                 }],
                 textures: vec![Image::solid([0, 0, 0, 255])],

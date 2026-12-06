@@ -267,6 +267,7 @@ impl Forest {
                 blend: BlendMode::Opaque,
                 depth_offset: false,
                 unlit: false,
+                uv: il2_render::render::UV_IDENTITY,
                 lod: None,
             });
         }

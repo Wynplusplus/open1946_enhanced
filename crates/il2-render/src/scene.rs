@@ -35,8 +35,11 @@ struct MatInfo {
     depth_offset: bool,
     unlit: bool,
     /// A second textured layer drawn over the first on the same faces (`[Layer1]`, e.g. the
-    /// bullet holes of damaged aircraft skins): texture, alpha cutoff, blending.
-    overlay: Option<(usize, f32, BlendMode)>,
+    /// bullet holes of damaged aircraft skins, the cockpits' grain): texture, alpha cutoff,
+    /// blending, texture coordinate transform.
+    overlay: Option<(usize, f32, BlendMode, [f32; 4])>,
+    /// The first layer's texture coordinate transform (`TextureCoordScale`).
+    uv: [f32; 4],
 }
 
 fn blend_of(l: &il2_formats::mat::Layer) -> BlendMode {
@@ -258,7 +261,10 @@ impl<'a> Loader<'a> {
             // scale, like the cockpits' additive grain, are left out).
             let overlay = mat.layers.get(1).and_then(|l| {
                 let t = l.texture.as_ref()?;
-                if l.tex_coord_scale != [0.0, 0.0, 1.0, 1.0] {
+                // Additive second layers (the cockpits' mid-grey grain) go through the
+                // runtime's texture combiners, whose mode is not known yet; a plain add
+                // would wash the surface out.
+                if l.blend_add {
                     return None;
                 }
                 let tex = self.texture(&format!("{}{t}", dir_of(&files[l.texture_from].0)));
@@ -267,7 +273,7 @@ impl<'a> Loader<'a> {
                     BlendMode::Opaque => BlendMode::Alpha,
                     b => b,
                 };
-                Some((tex, l.alpha_test.unwrap_or(0.0), blend))
+                Some((tex, l.alpha_test.unwrap_or(0.0), blend, l.tex_coord_scale))
             });
             // Textures are relative to the material that names them.
             mat.layers.first().map(|l| {
@@ -295,6 +301,7 @@ impl<'a> Loader<'a> {
                     depth_offset: l.depth_offset,
                     unlit: mat.ambient == 0.0 && mat.diffuse == 0.0,
                     overlay,
+                    uv: l.tex_coord_scale,
                 }
             })
         };
@@ -366,6 +373,7 @@ impl<'a> Loader<'a> {
             depth_offset: true,
             unlit: false,
             overlay: None,
+            uv: crate::render::UV_IDENTITY,
         }
     }
 
@@ -432,6 +440,7 @@ impl<'a> Loader<'a> {
                         depth_offset: false,
                         unlit: false,
                         overlay: None,
+                        uv: crate::render::UV_IDENTITY,
                     });
                 let first = out.indices.len() as u32;
                 for f in &lod.faces[g.start_face as usize..(g.start_face + g.face_count) as usize] {
@@ -446,9 +455,10 @@ impl<'a> Loader<'a> {
                     blend: info.blend,
                     depth_offset: info.depth_offset,
                     unlit: info.unlit,
+                    uv: info.uv,
                     lod: Some((group, level as u8)),
                 });
-                if let Some((texture, alpha_cutoff, blend)) = info.overlay {
+                if let Some((texture, alpha_cutoff, blend, uv)) = info.overlay {
                     out.batches.push(Batch {
                         clamp: info.clamp,
                         first,
@@ -458,6 +468,7 @@ impl<'a> Loader<'a> {
                         blend,
                         depth_offset: true,
                         unlit: info.unlit,
+                        uv,
                         lod: Some((group, level as u8)),
                     });
                 }
@@ -657,6 +668,7 @@ impl<'a> Loader<'a> {
             },
             depth_offset: false,
             unlit: info.unlit,
+            uv: crate::render::UV_IDENTITY,
             lod: None,
         });
         Some(out.batches.len() - 1)
@@ -728,6 +740,7 @@ impl Loader<'_> {
                 blend: BlendMode::Opaque,
                 depth_offset: false,
                 unlit: false,
+                uv: crate::render::UV_IDENTITY,
                 lod: None,
             }],
             ..Default::default()

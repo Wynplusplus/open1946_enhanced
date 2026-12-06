@@ -19,6 +19,8 @@ struct Instance {
 struct MaterialParams {
     // x: alpha-test cutoff (0 disables the test), y: 1 for blended surfaces, z: 1 for self-lit
     params: vec4<f32>,
+    // Texture coordinate transform: offset (xy) and scale (zw).
+    uv: vec4<f32>,
 };
 @group(2) @binding(2) var<uniform> material: MaterialParams;
 
@@ -78,7 +80,7 @@ fn vs_inst(v: VsIn, i: InstIn) -> VsOut {
 
 @fragment
 fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
-    let t = textureSample(tex, samp, i.uv);
+    let t = textureSample(tex, samp, i.uv * material.uv.zw + material.uv.xy);
     // The alpha test applies to the texture; the instance colour (particle fade) multiplies after.
     if (material.params.x > 0.0 && t.a < material.params.x) { discard; }
     let c = t * i.color;

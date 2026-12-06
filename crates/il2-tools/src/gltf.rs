@@ -507,6 +507,7 @@ mod tests {
                     blend: BlendMode::Opaque,
                     depth_offset: false,
                     unlit: false,
+                    uv: il2_render::render::UV_IDENTITY,
                     lod: None,
                 },
                 Batch {
@@ -518,6 +519,7 @@ mod tests {
                     blend: BlendMode::Opaque,
                     depth_offset: false,
                     unlit: true,
+                    uv: il2_render::render::UV_IDENTITY,
                     lod: Some((0, 0)),
                 },
             ],

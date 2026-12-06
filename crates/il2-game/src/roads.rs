@@ -222,6 +222,7 @@ impl Roads {
                 blend: BlendMode::Alpha,
                 depth_offset: true,
                 unlit: false,
+                uv: il2_render::render::UV_IDENTITY,
                 lod: None,
             });
         }

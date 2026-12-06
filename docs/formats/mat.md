@@ -23,9 +23,16 @@ A section file read by the engine's native reader (case-insensitive keys).
   have one. Most are the damaged-skin materials of aircraft (`Gloss1D1o.mat`…): the skin, then
   `damage<n>.tga` alpha-blended over it without writing depth, so the hole rims show around the
   skin's own cut-outs. Cockpits add a grain texture (`Shum.tga`) additively, with its own
-  `TextureCoordScale`. OpenIL2 draws the second layer when it maps its texture 1:1
-  (`TextureCoordScale 0 0 1 1`). It draws an opaque second layer as a blend, since it would
-  otherwise hide the first. Scaled layers (the cockpit grain) and third layers are not drawn yet.
+  `TextureCoordScale`.
+- `TextureCoordScale u0 v0 su sv` maps a vertex's texture coordinates `(u, v)` to
+  `(u0 + su·u, v0 + sv·v)`.
+- OpenIL2 draws the second layer as an extra blended pass over the same faces, with its own
+  texture transform. It draws an opaque second layer as a blend, since it would otherwise hide
+  the first.
+- Additive second layers are left out. The cockpit grain averages mid-grey, so the runtime
+  must combine it through its OpenGL texture combiners (`GL_EXT_texture_env_combine`, most
+  likely a signed add) rather than a plain add, which would wash the surface out. The exact
+  mode is not confirmed. Third layers are not drawn yet.
 
 ## Texture channels
 The engine chooses the GPU format from the image's bytes per pixel:
