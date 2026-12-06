@@ -4,7 +4,7 @@
 `i18n/gui.properties`, or `gui_<lang>.properties` for the language in `IL2_LANG` or `LANG`
 (`de`, `fr`, `pl`, …). Text uses `lib/fonts/LucidaSansRegular.ttf` with Latin-1 and Latin
 Extended-A. A chosen flight runs as a child process (`openil2 --mission …`); the menu window hides
-until it ends. The main menu, Single Missions and the Quick Mission Builder reproduce the original's (below). The other screens are OpenIL2's
+until it ends. The main menu, Single Missions, the Quick Mission Builder and Play Track reproduce the original's (below). The other screens are OpenIL2's
 own layout, set on the original background and panel.
 
 ## Original look
@@ -58,6 +58,19 @@ is at 48,304 336×256, and the chosen mission's `Short` text is black at 448,312
 Separators at 432,546 (384 wide) and 416,32 (608 high). The red lamp at 56,616 with Main Menu
 (104,592) goes back; the green lamp at 792,616 with Brief right-aligned to 744 goes on. The
 original goes on to the briefing screen; OpenIL2 starts the mission.
+
+Play Track (`GUIRecordSelect`): panel 128,112 784×576. The table at 32,32 384×400 lists the
+install's `records` folder (file names, sorted; hidden files left out). OpenIL2 adds its own
+recordings after them. On the right are switches (`GUISwitchBox2`, 64×80 pictures of
+`buttons2`):
+- Cycle at 496,57, on by default;
+- Manual Time Compression 128, Manual View Control 199, Inflight Messages 270, Remove Icons 341,
+  off by default.
+
+Their labels are right-aligned to 752. Delete is a lamp at 488,418, with separators at 32,464
+(720 wide), 448,372 (305) and 432,32 (400 high). Main Menu is the red lamp at 56,520 and Play
+the green lamp at 728,520. OpenIL2's player has none of the switches' options, so they are drawn
+disabled, and Delete is dimmed.
 
 The main menu's Single Missions, Pilot Career, Quick Mission Builder, Play Track and Quit
 work. The other entries are drawn dimmed and do nothing. Dynamic campaigns are reached from the

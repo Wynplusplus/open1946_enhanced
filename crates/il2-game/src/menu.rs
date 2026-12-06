@@ -361,6 +361,31 @@ fn data_dir() -> PathBuf {
 }
 
 /// Recorded flights, newest first.
+/// The files of the install's `records` folder (any letter case), sorted by name.
+fn record_files(root: &Path) -> Vec<PathBuf> {
+    let Some(dir) = std::fs::read_dir(root).ok().and_then(|r| {
+        r.flatten()
+            .find(|e| e.file_name().eq_ignore_ascii_case("records") && e.path().is_dir())
+    }) else {
+        return Vec::new();
+    };
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir.path())
+        .map(|r| {
+            r.flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_file()
+                        && !p
+                            .file_name()
+                            .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
 fn tracks() -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = std::fs::read_dir(data_dir().join("tracks"))
         .map(|r| {
@@ -848,6 +873,14 @@ impl Menu {
         self.fs = 1.0;
         if self.screen == Screen::Single && self.classic() {
             self.draw_single_classic(w, h);
+            return;
+        }
+        if self.screen == Screen::Tracks && self.classic() {
+            self.draw_tracks_classic(w, h);
+            return;
+        }
+        if self.screen == Screen::Quick {
+            self.draw_quick(w, h);
             return;
         }
         if self.screen == Screen::Main && self.hud.has_image("buttons2") {
@@ -1917,6 +1950,137 @@ impl Menu {
                     }
                 }
                 Err(e) => self.status = e,
+            }
+        }
+    }
+
+    /// `GUIRecordSelect`: the install's `records/` files, then OpenIL2's own recordings.
+    fn draw_tracks_classic(&mut self, w: f32, h: f32) {
+        self.background(w, h);
+        let x1024 = |v: f32| v * w / 1024.0;
+        let y1024 = |v: f32| v * h / 768.0;
+        let (px, py) = (x1024(128.0), y1024(112.0));
+        self.panel(px, py, x1024(784.0), y1024(576.0));
+        self.fs = (h / 768.0) * 0.62;
+        let gray = [207.0 / 255.0, 208.0 / 255.0, 208.0 / 255.0, 1.0];
+        for (x, y, wd, hg) in [
+            (32.0, 464.0, 720.0, 0.0),
+            (448.0, 372.0, 305.0, 0.0),
+            (432.0, 32.0, 0.0, 400.0),
+        ] {
+            let (x0, y0) = (px + x1024(x), py + y1024(y));
+            let x1 = x0 + if wd > 0.0 { x1024(wd) } else { 2.0 };
+            let y1 = y0 + if hg > 0.0 { y1024(hg) } else { 2.0 };
+            self.hud
+                .image("basic", [0.0, 0.0, 1.0, 1.0], x0, y0, x1, y1, gray);
+        }
+        for (y, k, d) in [
+            (34.0, "record.Cycle", "Cycle"),
+            (105.0, "record.ManualTime", "Manual time compression"),
+            (176.0, "record.ManualView", "Manual view controls"),
+            (247.0, "record.InflightMessages", "Inflight messages"),
+            (318.0, "record.RemoveIcons", "Remove icons"),
+            (394.0, "record.Delete", "Delete"),
+        ] {
+            let t = self.s(k, d);
+            self.label(
+                px + x1024(528.0),
+                py + y1024(y),
+                x1024(224.0),
+                y1024(48.0),
+                2,
+                &t,
+                gray,
+            );
+        }
+        let t = self.s("record.MainMenu", "Main Menu");
+        self.label(
+            px + x1024(96.0),
+            py + y1024(496.0),
+            x1024(208.0),
+            y1024(48.0),
+            0,
+            &t,
+            gray,
+        );
+        let t = self.s("record.Play", "Play");
+        self.label(
+            px + x1024(448.0),
+            py + y1024(496.0),
+            x1024(240.0),
+            y1024(48.0),
+            2,
+            &t,
+            gray,
+        );
+        // Switches (`GUISwitchBox2`), shown disabled: OpenIL2's player has none of these
+        // options. Cycle is on by default, the others off.
+        let (sw, sh) = (64.0 * h / 768.0, 80.0 * h / 768.0);
+        for (y, on) in [
+            (57.0, true),
+            (128.0, false),
+            (199.0, false),
+            (270.0, false),
+            (341.0, false),
+        ] {
+            let (cx, cy) = (px + x1024(496.0), py + y1024(y));
+            let src = if on {
+                [168.0, 160.0, 64.0, 80.0]
+            } else {
+                [168.0, 0.0, 64.0, 80.0]
+            };
+            self.hud.image(
+                "buttons2",
+                src,
+                cx - sw / 2.0,
+                cy - sh / 2.0,
+                cx + sw / 2.0,
+                cy + sh / 2.0,
+                [1.0; 4],
+            );
+        }
+        let size = 48.0 * h / 768.0;
+        self.lamp(px + x1024(488.0), py + y1024(418.0), size, 48.0, false);
+        let back = self.lamp(px + x1024(56.0), py + y1024(520.0), size, 96.0, true);
+        let play = self.lamp(px + x1024(728.0), py + y1024(520.0), size, 192.0, true);
+        let list = record_files(&self.root);
+        let mut names: Vec<String> = list
+            .iter()
+            .map(|p| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            })
+            .collect();
+        let own = tracks();
+        names.extend(own.iter().map(|p| {
+            format!(
+                "OpenIL2 {}",
+                p.file_stem()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            )
+        }));
+        let (tx, ty, tw, th) = (
+            px + x1024(32.0),
+            py + y1024(32.0),
+            x1024(384.0),
+            y1024(400.0),
+        );
+        self.bevel("combo_down", tx, ty, tw, th);
+        let lh = self.hud.line_height() * self.fs + 4.0;
+        let rows = ((th - 6.0) / lh) as usize;
+        if let Some(i) = self.list(tx + 3.0, ty + 3.0, tw - 6.0, rows, &names, self.sel[0], 0) {
+            self.sel[0] = i;
+        }
+        if back {
+            self.screen = Screen::Main;
+        }
+        if play {
+            let all: Vec<PathBuf> = list.into_iter().chain(own).collect();
+            if let Some(p) = all.get(self.sel[0]) {
+                let p = p.to_string_lossy().into_owned();
+                self.launch(&["--play".into(), p]);
             }
         }
     }
@@ -3071,6 +3235,7 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
         }
         "quick" => Screen::Quick,
         "career" => Screen::Career,
+        "tracks" => Screen::Tracks,
         "dynamic" => Screen::Dynamic,
         _ => Screen::Main,
     };
