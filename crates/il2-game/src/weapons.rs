@@ -473,8 +473,10 @@ pub struct OrdnanceSpec {
     pub shot_step: f64,
     /// Torpedoes run in the water once they enter it.
     pub torpedo: Option<TorpedoSpec>,
-    /// A guided rocket bomb (`RocketBomb`): the Hs 293.
+    /// A guided bomb (`RocketBomb`): the Hs 293 rocket bomb, or the Fritz X.
     pub guided: bool,
+    /// The unpowered Fritz X (`RocketFritzX`).
+    pub fritz: bool,
 }
 
 /// A guided rocket bomb's link to the aircraft steering it (`RocketHS_293`): the owner's id, the
@@ -486,7 +488,10 @@ pub struct Guide {
     pub unit: Option<usize>,
     pub target: Option<DVec3>,
     pub dead_band: f64,
+    /// Whether the owner can steer it now.
     pub owner_ok: bool,
+    /// Whether the owner is still in the world; without it the bomb bursts.
+    pub here: bool,
 }
 
 /// A torpedo's run (`Torpedo`): speed, how long it runs, the push it gets on release, the time
@@ -570,8 +575,10 @@ pub fn ordnance(classes: &il2_data::Classes, gun: &str) -> Option<OrdnanceSpec> 
             drop_altitude: num(&p, "dropAltitude", 50.0),
         });
     let guided = classes.lineage(round).iter().any(|c| c == "RocketBomb");
+    let fritz = classes.lineage(round).iter().any(|c| c == "RocketFritzX");
     Some(OrdnanceSpec {
         guided,
+        fritz,
         name: gun.to_owned(),
         rocket,
         mesh: match p.get("mesh") {
@@ -586,7 +593,7 @@ pub fn ordnance(classes: &il2_data::Classes, gun: &str) -> Option<OrdnanceSpec> 
         radius: num(&p, "radius", if rocket { 0.0 } else { 7.07 * mass.sqrt() }),
         force: num(&p, "force", 500.0),
         time_fire: num(&p, "timeFire", 4.0),
-        // `RocketGunHS_293` gives its rocket 30 s.
+        // `RocketGunHS_293` and `RocketGunFritzX` give their bombs 30 s.
         time_life: if guided {
             30.0
         } else {
@@ -787,7 +794,7 @@ pub fn fly(
         let speed = p.vel.length();
         if sp.guided {
             // Its owner gone, or its life over: it bursts in the air (`doExplosionAir`).
-            let lost = p.guide.as_ref().is_some_and(|g| !g.owner_ok);
+            let lost = p.guide.as_ref().is_some_and(|g| !g.here);
             if lost || p.t > sp.time_life {
                 let at = p.pos;
                 booms.push((at, sp.power, 0));
@@ -964,19 +971,21 @@ pub fn run_torpedoes(
     booms
 }
 
-/// One step of a guided rocket bomb (`RocketHS_293.interpolateStep`, `updateRocketBomb`).
+/// One step of a guided bomb (`RocketHS_293`/`RocketFritzX.interpolateStep`,
+/// `updateRocketBomb`).
 ///
 /// Steering: the owner nudges it 0.002 rad per runtime tick (0.03 s) towards the target once
-/// the target is off its nose by more than the dead band, sideways and up or down; each nudge
-/// costs 0.08 % of its speed. Its wings hold up 0.18 % of its weight per unit speed and the motor
-/// another 3.2 %, both scaled by launch mass over mass. Its speed after steering stays what it
-/// was. Then the motor (17.5 kN from 1 s until the burn ends), drag (0.2 coefficient below
-/// 330 m/s) and gravity.
+/// the target is off its nose by more than the dead band, sideways and up or down. The Hs 293
+/// aims 2.5 m above the target; each nudge costs 0.08 % of its speed; its wings hold up 0.18 %
+/// of its weight per unit speed and the motor another 3.2 %, both scaled by launch mass over
+/// mass. The Fritz X aims at the target, steers at 0.9 of the rate, and has no lift or motor.
+/// Its speed after steering stays what it was. Then the motor (Hs 293: 17.5 kN from 1 s until
+/// the burn ends), drag (0.2 coefficient below 330 m/s) and gravity.
 fn rocket_bomb_step(p: &mut Projectile, s: f64, dt: f64) {
     const G: f64 = 9.80665;
     let sp = p.spec.clone();
     let ticks = dt / 0.03;
-    let thrusting = p.t < sp.time_fire;
+    let thrusting = p.t < sp.time_fire && !sp.fritz;
     if thrusting {
         p.mass = (p.mass - p.dm * dt).max(sp.mass_end);
     }
@@ -988,7 +997,8 @@ fn rocket_bomb_step(p: &mut Projectile, s: f64, dt: f64) {
     let (mut d_az, mut d_tg) = (0.0, 0.0);
     if let Some(g) = &p.guide {
         if let (Some(t), true) = (g.target, g.owner_ok) {
-            let rel = t + DVec3::new(0.0, 0.0, 2.5) - p.pos;
+            let above = if sp.fritz { 0.0 } else { 2.5 };
+            let rel = t + DVec3::new(0.0, 0.0, above) - p.pos;
             let (x, y, z) = (rel.dot(fwd), rel.dot(left), rel.dot(up));
             if x > -10.0 {
                 if y > g.dead_band {
@@ -1006,14 +1016,17 @@ fn rocket_bomb_step(p: &mut Projectile, s: f64, dt: f64) {
             }
         }
     }
-    let mut w = left * (-v * d_az * ticks) + up * (v * d_tg * ticks);
-    if d_az != 0.0 || d_tg != 0.0 {
-        v *= 0.9992f64.powf(ticks);
-    }
-    let lift = sp.mass / p.mass * G * dt;
-    w.z += v * 0.0018 * lift;
-    if thrusting {
-        w.z += 0.032 * lift;
+    let scale = if sp.fritz { 0.9 } else { 1.0 };
+    let mut w = left * (-v * d_az * ticks * scale) + up * (v * d_tg * ticks * scale);
+    if !sp.fritz {
+        if d_az != 0.0 || d_tg != 0.0 {
+            v *= 0.9992f64.powf(ticks);
+        }
+        let lift = sp.mass / p.mass * G * dt;
+        w.z += v * 0.0018 * lift;
+        if thrusting {
+            w.z += 0.032 * lift;
+        }
     }
     let steered = p.vel + w;
     p.vel = steered.normalize_or(fwd) * v;

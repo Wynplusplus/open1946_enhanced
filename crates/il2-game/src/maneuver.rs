@@ -1601,7 +1601,7 @@ impl Maneuver {
                     }
                 }
             }
-            43 | 46 | 47 | 50 | 51 | 52 | 71 => {
+            43 | 46 | 47 | 50 | 51 | 52 | 71 | 72 => {
                 let Some(gt) = world.ground_target else {
                     self.next_waypoint = true;
                     self.task = TASK_FLY_WAYPOINT;
@@ -1618,8 +1618,8 @@ impl Maneuver {
                     self.ground_attack_cassette(fm, world, gt, dt);
                 } else if self.maneuver == 51 {
                     self.ground_attack_torpedo(fm, world, gt, dt);
-                } else if self.maneuver == 71 {
-                    self.ground_attack_hs293(fm, world, gt, dt);
+                } else if self.maneuver == 71 || self.maneuver == 72 {
+                    self.ground_attack_guided(fm, world, gt, dt);
                 } else if self.maneuver == 50 {
                     self.ground_attack_dive_bomber(fm, world, tp, tv, dt);
                     if self.mn_time > 120.0 {
@@ -3701,11 +3701,15 @@ impl Maneuver {
     /// `groundAttackHS293`: out to 3 km behind the target along its course and 500 m up, then
     /// at it at 120 m/s, launching the guided bomb 2–6.5 km out with the target within 0.9 rad
     /// of our flight path, and breaking off once past it.
-    fn ground_attack_hs293(&mut self, fm: &mut Fm, world: &World, gt: GroundTarget, dt: f64) {
+    /// `groundAttackHS293` (71) and `groundAttackFritzX` (72): a run in from 3 km behind the
+    /// target and 500 m above it, then the launch from the target's quarter while no earlier
+    /// bomb is still being guided.
+    fn ground_attack_guided(&mut self, fm: &mut Fm, world: &World, gt: GroundTarget, dt: f64) {
+        let fritz = self.maneuver == 72;
         self.max_g = 5.0;
         self.max_aoa = 8.0;
         self.set_speed_mode(4);
-        self.sm_const_speed = 120.0;
+        self.sm_const_speed = if fritz { 140.0 } else { 120.0 };
         match self.submaneuver {
             0 => {
                 if self.sub_man_count == 0 {
@@ -3719,7 +3723,7 @@ impl Maneuver {
                 }
                 let ve = self.vtarg - fm.s.pos;
                 self.sub_man_count += 1;
-                if ve.length() < 10000.0 {
+                if ve.length() < if fritz { 15000.0 } else { 10000.0 } {
                     self.submaneuver += 1;
                     self.sub_man_count = 0;
                 }
@@ -3734,8 +3738,18 @@ impl Maneuver {
                 let dist = ve.length();
                 let body = fm.to_body(ve);
                 self.sub_man_count += 1;
-                if dist > 2000.0 && dist < 6500.0 && angle < 0.9 && !world.guiding {
+                // The Hs 293 goes from 2–6.5 km; the Fritz X inside 4 km, and beyond 2 km only
+                // from more than 0.4 rad off the target's line.
+                let launch = if fritz {
+                    dist < 4000.0 && angle < 0.9 && (dist < 2000.0 || angle > 0.4)
+                } else {
+                    dist > 2000.0 && dist < 6500.0 && angle < 0.9
+                };
+                if launch && !world.guiding {
                     self.triggers[3] = true;
+                    if fritz {
+                        self.set_speed_mode(5);
+                    }
                     self.push(NONE);
                     self.push(10);
                     self.pop();

@@ -66,12 +66,14 @@ gunnery"; without it there is neither drag nor gravity). A round lives `timeLife
 - **Impact.** Rounds explode on the ground, on an object, or (rockets) at the end of their life; fuze delays:
   TODO.
 
-## Guided rocket bombs (`RocketBomb`, `RocketHS_293`)
-A round class descending from `RocketBomb` (the Hs 293) is a guided rocket bomb.
+## Guided rocket bombs (`RocketBomb`, `RocketHS_293`, `RocketFritzX`)
+A round class descending from `RocketBomb` is a guided bomb: the Hs 293 rocket bomb or the
+Fritz X. What follows is the Hs 293; the Fritz X's differences are at the end.
 
 **Release and life**
 - It drops away with the aircraft's velocity, 3.5 m/s down in the aircraft's frame.
-- It lives 30 s (`RocketGunHS_293`'s own life), then bursts in the air. With radius 0 the burst
+- It lives 30 s (`RocketGunHS_293`'s and `RocketGunFritzX`'s own life), then bursts in the
+  air. With radius 0 the burst
   takes 150 m.
 
 **Each step**
@@ -94,8 +96,16 @@ A round class descending from `RocketBomb` (the Hs 293) is a guided rocket bomb.
     `kalibr`;
   - gravity;
   - the nose follows the velocity.
-- **Owner lost:** a bomb whose owner dies, bails out, loses its pilot or gives up the fight
-  bursts in the air (`doExplosionAir`).
+- **Owner lost:** steering stops while the owner is dead, bailing out, has lost its pilot, or
+  can no longer fight. The bomb bursts in the air (`doExplosionAir`) only once the owner is
+  gone from the world.
+
+**The Fritz X** (`RocketFritzX`: 1,568 kg throughout, `kalibr` 1.2, 650 kg TNT):
+- **Steering:** it aims at the target itself, not 2.5 m above it, and is nudged at 0.9 of the
+  Hs 293's rate. Nudges cost no speed.
+- **Dead band:** `10 − 10·skill·health/3` m.
+- **Flight:** no wing lift and no motor (its `force` is 2 N); it falls under drag and
+  gravity.
 
 Bombs dropped by the player fly unsteered: OpenIL2 has no controls for steering them.
 

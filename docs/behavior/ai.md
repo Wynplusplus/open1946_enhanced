@@ -624,10 +624,19 @@ the runtime's doubled wait over its own ground is left out.
     path. It then flies straight on (10) and leaves the attack, and breaks off once past the
     target within 500 m.
   - The bomb's steering and flight are in `weapons.md`, "Guided rocket bombs".
-- **Not ported**: the Fritz X (72): no aircraft carries it in the installed data, and its own
-  flight (`RocketFritzX`) differs. Also the ToKG angled torpedo attack (73). As decompiled, the torpedo's gyro turn
-  rotates its velocity by the whole gyro angle every tick while the angle ramps up; that
-  needs checking in the original before porting.
+- **Fritz X** (72, `groundAttackFritzX`): the same carriers when the store holds the Fritz X
+  (the He 111 H-12's `1xFritzX`). It flies the Hs 293 run with these differences:
+  - at 140 m/s;
+  - it turns in once within 15 km of the run-in point;
+  - it launches inside 4 km, and beyond 2 km only from more than 0.4 rad off the target
+    line;
+  - at launch it changes to speed mode 5.
+
+  The bomb has no motor and no lift, so it must come from high: launched from 1.2 km, it
+  falls 200 m short at 2.6 km; from 4.8 km it hits.
+- **Not ported**: the ToKG angled torpedo attack (73). As decompiled, the torpedo's gyro turn
+  rotates its velocity by the whole gyro angle every tick while the angle ramps up. That needs
+  checking in the original before porting.
 - Never set by the runtime: 68, 75 and 94. Only the He Lerche III uses 69 and 70.
 
 ### Ported so far (`il2-game/src/maneuver.rs`)

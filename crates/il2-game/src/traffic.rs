@@ -1117,10 +1117,12 @@ impl Traffic {
         projectiles: &mut Vec<Projectile>,
     ) {
         let ground = |x: f64, y: f64| field.height_at(x, y);
-        // Guided bombs lose their link unless their owner is still there to steer.
+        // Guided bombs are steered only while their owner is fit to; they burst once it is
+        // gone.
         for q in projectiles.iter_mut() {
             if let Some(g) = &mut q.guide {
                 g.owner_ok = false;
+                g.here = g.owner >= 1 && self.planes.get(g.owner - 1).is_some_and(|p| !p.removed);
             }
         }
         // Everyone the pilots can see: id, position, velocity, army.
@@ -1597,9 +1599,9 @@ impl Traffic {
                 };
                 // The maneuvers run always (bomb release on the route, timers); their controls
                 // fly only when the autopilot doesn't.
-                // Steer our guided bombs at the target (`RocketHS_293`): only while the pilot
-                // is fit to fly and fight. The dead band narrows with skill and health
-                // (10 m at none … 2 m at 3).
+                // Steer our guided bombs at the target (`RocketHS_293`, `RocketFritzX`): only
+                // while the pilot is fit to fly and fight. The dead band narrows with skill and
+                // health: from 10 m at none to 2 m (Hs 293) or 0 (Fritz X) at 3.
                 let fit = p.sim.systems.crew[0] < 100
                     && !p.sim.systems.bailing_out
                     && !p.man.ready_to_die
@@ -1610,7 +1612,8 @@ impl Traffic {
                     let g = q.guide.as_mut().expect("guided");
                     g.owner_ok = fit;
                     g.target = g.unit.and_then(|id| ships?.target(id)).map(|t| t.pos);
-                    g.dead_band = 10.0 - 8.0 * sh / 3.0;
+                    let narrow = if q.spec.fritz { 10.0 } else { 8.0 };
+                    g.dead_band = 10.0 - narrow * sh / 3.0;
                 }
                 let mut ct = p.pilot.ct;
                 messages.extend(p.man.update(&mut p.sim, &mut ct, &world, dt));
@@ -1910,10 +1913,22 @@ impl Traffic {
                 // Guided bombs it launched are steered from here on.
                 for q in &mut projectiles[before..] {
                     if q.spec.guided {
+                        if std::env::var_os("IL2_TRACE").is_some() {
+                            let t = p
+                                .ground_unit
+                                .and_then(|id| ships?.target(id))
+                                .map(|t| t.pos);
+                            eprintln!(
+                                "guided bomb launched at {:.0?} {:.0} m/s, target {t:.0?}",
+                                p.sim.pos,
+                                p.sim.vel.length()
+                            );
+                        }
                         q.guide = Some(weapons::Guide {
                             owner: 1 + n,
                             unit: p.ground_unit,
                             owner_ok: true,
+                            here: true,
                             ..Default::default()
                         });
                     }
@@ -2365,9 +2380,9 @@ fn ground_attack_kind(
         }
     }
     if let Some(b) = stores().find(|s| s.trigger == 3) {
-        // A guided-bomb carrier with the Hs 293 (`TypeGuidedBombCarrier`).
+        // A guided-bomb carrier (`TypeGuidedBombCarrier`): the Hs 293 or the Fritz X.
         if b.spec.guided {
-            return GroundOrder::Attack(71);
+            return GroundOrder::Attack(if b.spec.fritz { 72 } else { 71 });
         }
         return GroundOrder::Attack(if b.spec.torpedo.is_some() {
             if ship {
