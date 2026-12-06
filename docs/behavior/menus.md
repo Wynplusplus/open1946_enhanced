@@ -19,9 +19,9 @@ only (48 grid pixels = `48·height/768`). The look-and-feel textures are in `GUI
   - a bevel from `basicelements.tga`. A bevel is an outer and an inner rectangle; the corners
     keep their size, the edges and the middle stretch. The panel's is 224,192 32×32 / 239,207
     2×2, a dark blue;
-  - `detail.tga` (8-bit grey, 128×128) tiled one texel per pixel inside a 3-pixel margin. The
-    labels are light grey on the panel, so the detail must darken it. OpenIL2 multiplies the
-    panel by the grey value;
+  - `detail.tga` (8-bit, 128×128) tiled one texel per pixel inside a 3-pixel margin.
+    `detail.mat` makes it the alpha of a black layer (`ColorScale 0 0 0 0.15`): a faint dark
+    grain over the panel;
   - bolts: 16×16 pictures from `staticelements.tga` (row 32, eight kinds in turn) along the
     frame's inner edge, about one per 156 pixels.
 - **Buttons** (`GUIButton`): a 48×48 region of `buttons2.tga`, with the pressed picture 48 to its
@@ -34,6 +34,10 @@ only (48 grid pixels = `48·height/768`). The look-and-feel textures are in `GUI
   192,160 / 204,172) carry black text, moved one pixel right and down while pressed.
 - **Lists and fields** sit in `bevelComboDown` (32,240 16×16 / 35,243 10×10), a light sunken
   field. Items are black; the chosen item is a black bar with white text (`renderComboList`).
+- **Drop-downs** (`GWindowComboControl`): the sunken field with the value in black and the
+  arrow button of `buttons.tga` (128,144 32×32, pressed 160,144). The open list sits under the
+  field in `bevelComboUp` (32,224 16×16 / 36,228 8×8); the chosen and pointed-at items are black
+  bars with white text. A click elsewhere closes it.
 - **Text**: the runtime draws Windows Arial 10 (`arial10`, bold `arialb10`) in the canvas colour,
   grey 207,208,208 on panels. OpenIL2 uses the install's Lucida Sans, scaled to match.
 
@@ -46,6 +50,14 @@ Main menu (`GUIMainMenu`): panel 144,80 720×624. The positions below are relati
   x 616 with lamps at x 664 for Pilot (148), Controls (288), View Objects (376), Credits (457) and
   Setup (568).
 - Separators: horizontal at y 336 and 496 in both columns, and vertical at x 384.
+
+Single Missions (`GUISingleSelect`): panel 80,64 848×672. Labels Country (64,40), Mission Type
+(64,156), Missions (64,264) and Description (464,264), each 32 high. Drop-downs of the countries
+at 48,80 and of the mission directories at 48,192, 336 wide and two lines high. The mission table
+is at 48,304 336×256, and the chosen mission's `Short` text is black at 448,312 354×212.
+Separators at 432,546 (384 wide) and 416,32 (608 high). The red lamp at 56,616 with Main Menu
+(104,592) goes back; the green lamp at 792,616 with Brief right-aligned to 744 goes on. The
+original goes on to the briefing screen; OpenIL2 starts the mission.
 
 OpenIL2's own screens answer Single Missions, Pilot Career, Quick Mission Builder, Play Track and
 Quit. The other entries are drawn dimmed and do nothing. Dynamic campaigns are reached from the

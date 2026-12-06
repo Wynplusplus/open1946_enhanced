@@ -58,6 +58,8 @@ struct MissionEntry {
     path: String,
     name: String,
     briefing: String,
+    /// The `Short` description the mission list shows.
+    short: String,
 }
 
 struct Group {
@@ -117,6 +119,7 @@ fn single_missions(root: &Path, lang: &Option<String>) -> Vec<Group> {
                             .or_else(|| props.get("Short"))
                             .cloned()
                             .unwrap_or_default(),
+                        short: props.get("Short").cloned().unwrap_or_default(),
                     }
                 })
                 .collect();
@@ -328,6 +331,7 @@ fn gui_art(vfs: &Vfs, root: &Path) -> Vec<(String, il2_render::Image)> {
         ("bg_wide", format!("GUI/wide_gui_background_{country}.tga")),
         ("basic", "GUI/game/basicelements.tga".into()),
         ("buttons2", "GUI/game/buttons2.tga".into()),
+        ("buttons", "GUI/game/buttons.tga".into()),
         ("static", "GUI/game/staticelements.tga".into()),
         ("detail", "GUI/game/detail.tga".into()),
     ];
@@ -337,11 +341,11 @@ fn gui_art(vfs: &Vfs, root: &Path) -> Vec<(String, il2_render::Image)> {
             let d = vfs.read(path).ok()?;
             let mut img = il2_render::scene::decode_image(&d, path).ok()?;
             if *k == "detail" {
-                // An 8-bit grey picture that darkens the panel by its value: drawn as black
-                // with the inverse as alpha, blending gives `panel × value`.
+                // `detail.mat`: the 8-bit picture is the alpha of a black layer scaled by
+                // `ColorScale 0 0 0 0.15`, blended over the panel.
                 for px in img.rgba.chunks_mut(4) {
-                    let v = px[3];
-                    px.copy_from_slice(&[0, 0, 0, 255 - v]);
+                    let v = px[3] as f32 * 0.15;
+                    px.copy_from_slice(&[0, 0, 0, v.round() as u8]);
                 }
             }
             Some((k.to_string(), img))
@@ -453,6 +457,7 @@ fn campaigns(root: &Path, lang: &Option<String>) -> Vec<Group> {
                     path: rel,
                     name: String::new(),
                     briefing: info.get("Description").cloned().unwrap_or_default(),
+                    short: String::new(),
                 }],
                 stages,
             });
@@ -605,6 +610,11 @@ pub struct Menu {
     cursor: (f32, f32),
     clicked: bool,
     wheel: f32,
+    /// Text scale of the widgets (1 for OpenIL2's screens; the original's screens scale
+    /// with the window).
+    fs: f32,
+    /// The drop-down list open on an original screen (its slot).
+    combo_open: Option<usize>,
     child: Option<Child>,
     status: String,
     campaigns: Vec<Group>,
@@ -663,6 +673,8 @@ impl Menu {
             cursor: (0.0, 0.0),
             clicked: false,
             wheel: 0.0,
+            fs: 1.0,
+            combo_open: None,
             child: None,
             status: String::new(),
             campaigns: campaigns(&root_for_campaigns, &lang),
@@ -784,7 +796,7 @@ impl Menu {
         selected: usize,
         slot: usize,
     ) -> Option<usize> {
-        let lh = self.hud.line_height() + 4.0;
+        let lh = self.hud.line_height() * self.fs + 4.0;
         let (cx, cy) = self.cursor;
         let inside = cx >= x && cx <= x + w && cy >= y && cy <= y + lh * rows as f32;
         if inside && self.wheel != 0.0 {
@@ -814,7 +826,7 @@ impl Menu {
                     self.hud.rect(x, ry, x + w, ry + lh, [0.0, 0.0, 0.0, 1.0]);
                 }
                 let mut text = item.clone();
-                while self.hud.text_width(&text) > w - 12.0 && text.chars().count() > 3 {
+                while self.hud.text_width(&text) * self.fs > w - 12.0 && text.chars().count() > 3 {
                     text.pop();
                 }
                 let c = if k == selected {
@@ -824,7 +836,7 @@ impl Menu {
                 } else {
                     [0.0, 0.0, 0.0, 1.0]
                 };
-                self.hud.text_sized(x + 6.0, ry + 2.0, &text, 1.0, c);
+                self.hud.text_sized(x + 6.0, ry + 2.0, &text, self.fs, c);
                 if hover && self.clicked {
                     hit = Some(k);
                 }
@@ -887,6 +899,11 @@ impl Menu {
 
     fn draw(&mut self, w: f32, h: f32) {
         self.hud.begin();
+        self.fs = 1.0;
+        if self.screen == Screen::Single && self.classic() {
+            self.draw_single_classic(w, h);
+            return;
+        }
         if self.screen == Screen::Main && self.hud.has_image("buttons2") {
             self.draw_main_classic(w, h);
             if !self.status.is_empty() {
@@ -1221,6 +1238,7 @@ impl Menu {
             "button_up" => ([160.0, 160.0, 32.0, 32.0], [172.0, 172.0, 8.0, 8.0]),
             "button_down" => ([192.0, 160.0, 32.0, 32.0], [204.0, 172.0, 8.0, 8.0]),
             "combo_down" => ([32.0, 240.0, 16.0, 16.0], [35.0, 243.0, 10.0, 10.0]),
+            "combo_up" => ([32.0, 224.0, 16.0, 16.0], [36.0, 228.0, 8.0, 8.0]),
             _ => ([224.0, 192.0, 32.0, 32.0], [239.0, 207.0, 2.0, 2.0]),
         };
         let (l, t) = (i[0] - o[0], i[1] - o[1]);
@@ -1246,6 +1264,236 @@ impl Menu {
                     dy + dh,
                     [1.0; 4],
                 );
+            }
+        }
+    }
+
+    /// A closed drop-down (`GWindowComboControl`): the sunken field with the value and the
+    /// arrow button of `buttons` (128,144, pressed 160,144). Returns the field's rectangle when
+    /// it was clicked.
+    fn combo(&mut self, slot: usize, x: f32, y: f32, w: f32, h: f32, value: &str) {
+        self.bevel("combo_down", x, y, w, h);
+        let b = h - 4.0;
+        let (cx, cy) = self.cursor;
+        let hover = cx >= x && cx <= x + w && cy >= y && cy <= y + h;
+        let open = self.combo_open == Some(slot);
+        self.hud.image(
+            "buttons",
+            [if open { 160.0 } else { 128.0 }, 144.0, 32.0, 32.0],
+            x + w - b - 2.0,
+            y + 2.0,
+            x + w - 2.0,
+            y + 2.0 + b,
+            [1.0; 4],
+        );
+        let ty = y + (h - self.hud.line_height() * self.fs) * 0.5;
+        self.hud
+            .text_sized(x + 6.0, ty, value, self.fs, [0.0, 0.0, 0.0, 1.0]);
+        if hover && self.clicked {
+            self.combo_open = if open { None } else { Some(slot) };
+            self.clicked = false;
+        }
+    }
+
+    /// The open list of a drop-down under its field (`bevelComboUp`); returns the item clicked.
+    /// Drawn last, over everything else.
+    fn combo_list(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        items: &[String],
+        selected: usize,
+        click: bool,
+    ) -> Option<usize> {
+        let lh = self.hud.line_height() * self.fs + 2.0;
+        let rows = items.len().min(14);
+        let h = lh * rows as f32 + 8.0;
+        self.bevel("combo_up", x, y, w, h);
+        let (cx, cy) = self.cursor;
+        let first = selected
+            .saturating_sub(rows.saturating_sub(1))
+            .min(items.len() - rows);
+        let mut hit = None;
+        for (r, k) in (first..first + rows).enumerate() {
+            let ry = y + 4.0 + r as f32 * lh;
+            let hover = cx >= x && cx <= x + w && cy >= ry && cy < ry + lh;
+            let c = if hover || k == selected {
+                self.hud
+                    .rect(x + 4.0, ry, x + w - 4.0, ry + lh, [0.0, 0.0, 0.0, 1.0]);
+                [1.0; 4]
+            } else {
+                [0.0, 0.0, 0.0, 1.0]
+            };
+            self.hud
+                .text_sized(x + 8.0, ry + 1.0, &items[k], self.fs, c);
+            if hover && click {
+                hit = Some(k);
+            }
+        }
+        hit
+    }
+
+    /// `GUISingleSelect`: country and mission-type drop-downs, the mission table and the
+    /// description, on the 1024×768 grid.
+    fn draw_single_classic(&mut self, w: f32, h: f32) {
+        self.background(w, h);
+        let x1024 = |v: f32| v * w / 1024.0;
+        let y1024 = |v: f32| v * h / 768.0;
+        let (px, py) = (x1024(80.0), y1024(64.0));
+        self.panel(px, py, x1024(848.0), y1024(672.0));
+        self.fs = (h / 768.0) * 0.62;
+        // `M(2)`: two lines of the font.
+        let m = 2.0 * self.hud.line_height() * self.fs;
+        let gray = [207.0 / 255.0, 208.0 / 255.0, 208.0 / 255.0, 1.0];
+        // A click while a list is open belongs to that list only.
+        let open = self.combo_open;
+        let click = self.clicked;
+        if open.is_some() {
+            self.clicked = false;
+        }
+        for (x, y, wd, hg) in [(432.0, 546.0, 384.0, 0.0), (416.0, 32.0, 0.0, 608.0)] {
+            let (x0, y0) = (px + x1024(x), py + y1024(y));
+            let x1 = x0 + if wd > 0.0 { x1024(wd) } else { 2.0 };
+            let y1 = y0 + if hg > 0.0 { y1024(hg) } else { 2.0 };
+            self.hud
+                .image("basic", [0.0, 0.0, 1.0, 1.0], x0, y0, x1, y1, gray);
+        }
+        let fs = self.fs;
+        let lh = self.hud.line_height() * fs;
+        for (x, y, k, d) in [
+            (64.0, 40.0, "singleSelect.Country", "Country"),
+            (64.0, 156.0, "singleSelect.MissType", "Mission Type"),
+            (64.0, 264.0, "singleSelect.Miss", "Missions"),
+            (464.0, 264.0, "singleSelect.Desc", "Description"),
+            (104.0, 592.0, "singleSelect.MainMenu", "Main Menu"),
+        ] {
+            let t = self.s(k, d);
+            self.hud.text_sized(
+                px + x1024(x),
+                py + y1024(y) + (y1024(32.0) - lh) * 0.5,
+                &t,
+                fs,
+                gray,
+            );
+        }
+        let brief = self.s("singleSelect.Brief", "Briefing");
+        let tw = self.hud.text_width(&brief) * fs;
+        self.hud.text_sized(
+            px + x1024(528.0 + 216.0) - tw,
+            py + y1024(592.0) + (y1024(48.0) - lh) * 0.5,
+            &brief,
+            fs,
+            gray,
+        );
+        // Lamps: back (red) and on (green).
+        let size = 48.0 * h / 768.0;
+        let (cx, cy) = self.cursor;
+        let lamp = |me: &mut Self, x: f32, y: f32, ty: f32| {
+            let (bx, by) = (px + x1024(x) - size / 2.0, py + y1024(y) - size / 2.0);
+            let hover = cx >= bx && cx <= bx + size && cy >= by && cy <= by + size;
+            me.hud.image(
+                "buttons2",
+                [if hover { 48.0 } else { 0.0 }, ty, 48.0, 48.0],
+                bx,
+                by,
+                bx + size,
+                by + size,
+                [1.0; 4],
+            );
+            hover && me.clicked
+        };
+        let back = lamp(self, 56.0, 616.0, 96.0);
+        let next = lamp(self, 792.0, 616.0, 192.0);
+        // The mission table and the description of the chosen mission.
+        let countries: Vec<String> = self.single.iter().map(|g| g.name.clone()).collect();
+        let dirs: Vec<String> = self
+            .single
+            .get(self.sel[0])
+            .map(|c| c.items.iter().map(|g| g.name.clone()).collect())
+            .unwrap_or_default();
+        let missions: Vec<String> = self
+            .single
+            .get(self.sel[0])
+            .and_then(|c| c.items.get(self.sel[1]))
+            .map(|p| p.missions.iter().map(|m| m.name.clone()).collect())
+            .unwrap_or_default();
+        let (tx, ty, tw, th) = (
+            px + x1024(48.0),
+            py + y1024(304.0),
+            x1024(336.0),
+            y1024(256.0),
+        );
+        let rows = ((th - 6.0) / (lh + 4.0)) as usize;
+        if let Some(i) = self.list(
+            tx + 3.0,
+            ty + 3.0,
+            tw - 6.0,
+            rows,
+            &missions,
+            self.sel[2],
+            2,
+        ) {
+            self.sel[2] = i;
+        }
+        let mission = self
+            .single
+            .get(self.sel[0])
+            .and_then(|c| c.items.get(self.sel[1]))
+            .and_then(|p| p.missions.get(self.sel[2]))
+            .map(|m| (m.path.clone(), m.short.clone()));
+        let (dx, dy, dw, dh) = (
+            px + x1024(448.0),
+            py + y1024(312.0),
+            x1024(354.0),
+            y1024(212.0),
+        );
+        if let Some((_, short)) = &mission {
+            let lines = self.wrap(short, dw / fs);
+            let mut y = dy;
+            for l in lines {
+                if y + lh > dy + dh {
+                    break;
+                }
+                self.hud.text_sized(dx, y, &l, fs, [0.0, 0.0, 0.0, 1.0]);
+                y += lh;
+            }
+        }
+        // The drop-downs, their lists over everything else.
+        let fields = [
+            (0usize, 80.0, countries.clone(), self.sel[0]),
+            (1usize, 192.0, dirs.clone(), self.sel[1]),
+        ];
+        for (slot, y, items, sel) in &fields {
+            let v = items.get(*sel).cloned().unwrap_or_default();
+            self.combo(*slot, px + x1024(48.0), py + y1024(*y), x1024(336.0), m, &v);
+        }
+        if let Some(slot) = open {
+            let (_, y, items, sel) = &fields[slot];
+            if !items.is_empty() {
+                let at = py + y1024(*y) + m;
+                match self.combo_list(px + x1024(48.0), at, x1024(336.0), items, *sel, click) {
+                    Some(i) => {
+                        if slot == 0 {
+                            self.sel = [i, 0, 0];
+                        } else {
+                            self.sel[1] = i;
+                            self.sel[2] = 0;
+                        }
+                        self.scroll[2] = 0;
+                        self.combo_open = None;
+                    }
+                    None if click => self.combo_open = None,
+                    None => {}
+                }
+            }
+        }
+        if back {
+            self.screen = Screen::Main;
+        }
+        if next {
+            if let Some((path, _)) = mission {
+                self.launch(&["--mission".into(), path]);
             }
         }
     }
@@ -2249,6 +2497,11 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
     }
     menu.screen = match screen {
         "single" => Screen::Single,
+        "single-open" => {
+            // The country drop-down open, for checking the list's look.
+            menu.combo_open = Some(0);
+            Screen::Single
+        }
         "quick" => Screen::Quick,
         "career" => Screen::Career,
         "dynamic" => Screen::Dynamic,
