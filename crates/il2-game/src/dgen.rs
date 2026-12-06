@@ -17,6 +17,8 @@ pub struct Flight {
 #[derive(Clone, Debug)]
 pub struct Op {
     pub name: String,
+    /// The days it runs (`start:end`, `yMMDD`), if given.
+    pub window: Option<(u32, u32)>,
     /// Red's flights, blue's flights.
     pub sides: [Vec<Flight>; 2],
 }
@@ -136,8 +138,12 @@ fn ops(text: &str) -> Vec<Op> {
         let mut side: i32 = -1;
         let mut tok = l.split_whitespace();
         let name = tok.next().unwrap_or("").to_owned();
+        let mut window = None;
         for t in tok {
-            if t.contains(':') {
+            if let Some((a, b)) = t.split_once(':') {
+                if let (Ok(a), Ok(b)) = (a.parse(), b.parse()) {
+                    window = Some((a, b));
+                }
                 continue;
             }
             let digits: String = t.chars().take_while(|c| c.is_ascii_digit()).collect();
@@ -152,9 +158,78 @@ fn ops(text: &str) -> Vec<Op> {
                 });
             }
         }
-        out.push(Op { name, sides });
+        out.push(Op {
+            name,
+            window,
+            sides,
+        });
     }
     out
+}
+
+/// Who starts an operation (0 red: `oRu…`, `oUs…`, `oGb…`; else 1 blue), whether it is over the
+/// other side's ground, and the kind of target its name ends in.
+fn op_shape(name: &str) -> (usize, bool, &'static str) {
+    let initiator = if name.starts_with("oRu") || name.starts_with("oUs") || name.starts_with("oGb")
+    {
+        0
+    } else {
+        1
+    };
+    let attack = [
+        "Attack",
+        "Bomb",
+        "Recon",
+        "Verify",
+        "FreeHunt",
+        "Intercept",
+        "Rescue",
+    ]
+    .iter()
+    .any(|k| name.contains(k));
+    let kind = ["AF", "Armor", "Soft", "Cluster", "Bridge", "Town"]
+        .iter()
+        .find(|k| name.ends_with(*k))
+        .copied()
+        .unwrap_or("Area");
+    (initiator, attack, kind)
+}
+
+/// DGen's choice: every (operation, target) pair alike, except that the previous operation is
+/// not flown twice running while another is possible. `weights`: each operation's number of
+/// targets. Returns the operation and the target (none when no operation has one: then any
+/// operation, alike).
+fn choose_operation(
+    names: &[&str],
+    weights: &[usize],
+    previous: &str,
+    rng: &mut Rng,
+) -> (usize, Option<usize>) {
+    let pick = |rng: &mut Rng, skip_prev: bool| -> Option<(usize, usize)> {
+        let w = |i: usize| {
+            if skip_prev && names[i] == previous {
+                0
+            } else {
+                weights[i]
+            }
+        };
+        let total: usize = (0..names.len()).map(w).sum();
+        if total == 0 {
+            return None;
+        }
+        let mut r = rng.below(total);
+        for i in 0..names.len() {
+            if r < w(i) {
+                return Some((i, r));
+            }
+            r -= w(i);
+        }
+        None
+    };
+    match pick(rng, true).or_else(|| pick(rng, false)) {
+        Some((i, t)) => (i, Some(t)),
+        None => (rng.below(names.len()), None),
+    }
 }
 
 /// A small deterministic generator for one sortie.
@@ -284,42 +359,30 @@ pub fn generate(
     class: &str,
     sortie: u32,
     seed: u64,
-) -> Result<(String, String), String> {
+    previous: &str,
+) -> Result<(String, String, String), String> {
     let mut rng = Rng(seed | 1);
     let me = (army as usize).clamp(1, 2) - 1;
-    // Operations where our side has the player's flight.
+    let date = t
+        .dates
+        .get((sortie as usize / 2).min(t.dates.len().saturating_sub(1)))
+        .copied()
+        .unwrap_or(10622);
+    // Operations where our side has the player's flight, running on the day (DGen drops the
+    // lines whose `start:end` leaves the date out).
     let ops: Vec<&Op> = t
         .ops
         .iter()
         .filter(|o| o.sides[me].iter().any(|f| f.role.contains('Y')))
+        .filter(|o| o.window.is_none_or(|(a, b)| (a..=b).contains(&date)))
         .collect();
-    let op = *ops
-        .get(rng.below(ops.len()))
-        .ok_or("no operation for this side")?;
+    if ops.is_empty() {
+        return Err("no operation for this side".into());
+    }
     let red = base(w.root, &t.name, "Red");
     let blue = base(w.root, &t.name, "Blue");
     let forces = [&red, &blue];
     let centre = [centroid(&red.points), centroid(&blue.points)];
-    // Who starts it: `oRu…` red, `oDe…` (and others) blue.
-    let initiator =
-        if op.name.starts_with("oRu") || op.name.starts_with("oUs") || op.name.starts_with("oGb") {
-            0
-        } else {
-            1
-        };
-    let attack = [
-        "Attack",
-        "Bomb",
-        "Recon",
-        "Verify",
-        "FreeHunt",
-        "Intercept",
-        "Rescue",
-    ]
-    .iter()
-    .any(|k| op.name.contains(k));
-    // The side whose ground the operation is over.
-    let ground_side = if attack { 1 - initiator } else { initiator };
     let map = format!("maps/{}/load.ini", t.map);
     let runways = crate::world::load_runways(w.vfs, &map);
     let towns: HashMap<String, (f64, f64)> = w
@@ -352,91 +415,89 @@ pub fn generate(
             .or_else(|| fields.first().copied())
             .unwrap_or((own.0, own.1, 0.0))
     };
-    let date = t
-        .dates
-        .get((sortie as usize / 2).min(t.dates.len().saturating_sub(1)))
-        .copied()
-        .unwrap_or(10622);
     let owners = town_owners(t, date);
-    // The target.
-    let target_forces = forces[ground_side];
-    let near_front = |p: (f64, f64)| dist(p, centre[1 - ground_side]);
-    let kind = ["AF", "Armor", "Soft", "Cluster", "Bridge", "Town"]
-        .iter()
-        .find(|k| op.name.ends_with(*k))
-        .copied()
-        .unwrap_or("Area");
-    let mut target_chief: Option<String> = None;
-    let target: (f64, f64) = match kind {
-        "AF" => {
-            let h = home(ground_side);
-            (h.0, h.1)
-        }
-        "Armor" | "Soft" | "Cluster" => {
-            let want = if kind == "Armor" {
-                "Armor."
-            } else {
-                "Vehicles."
-            };
-            let mut cands: Vec<(usize, f64)> = target_forces
-                .chiefs
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| c.1.contains(want) || kind == "Cluster")
-                .filter_map(|(i, c)| {
-                    let n: Vec<f64> =
-                        c.2.first()?
-                            .split_whitespace()
-                            .take(2)
-                            .filter_map(|t| t.parse().ok())
-                            .collect();
-                    Some((i, near_front((n[0], n[1]))))
-                })
-                .collect();
-            cands.sort_by(|a, b| a.1.total_cmp(&b.1));
-            cands.truncate(5);
-            match cands.get(rng.below(cands.len())) {
-                Some(&(i, _)) => {
-                    let c = &target_forces.chiefs[i];
-                    target_chief = Some(format!("{}{}", ["r", "b"][ground_side], c.0));
-                    let n: Vec<f64> = c.2[0]
-                        .split_whitespace()
-                        .take(2)
-                        .filter_map(|t| t.parse().ok())
-                        .collect();
-                    (n[0], n[1])
-                }
-                None => centre[ground_side],
+    // Each operation's targets (`docs/behavior/campaign.md`, "Choosing the operation").
+    let cands_for = |op: &Op| -> Vec<(Option<String>, (f64, f64))> {
+        let (initiator, attack, kind) = op_shape(&op.name);
+        // The side whose ground the operation is over.
+        let ground_side = if attack { 1 - initiator } else { initiator };
+        let target_forces = forces[ground_side];
+        let near_front = |p: (f64, f64)| dist(p, centre[1 - ground_side]);
+        match kind {
+            "AF" => {
+                let h = home(ground_side);
+                vec![(None, (h.0, h.1))]
+            }
+            "Armor" | "Soft" | "Cluster" => {
+                let want = if kind == "Armor" {
+                    "Armor."
+                } else {
+                    "Vehicles."
+                };
+                let mut cands: Vec<(Option<String>, (f64, f64), f64)> = target_forces
+                    .chiefs
+                    .iter()
+                    .filter(|c| c.1.contains(want) || kind == "Cluster")
+                    .filter_map(|c| {
+                        let n: Vec<f64> =
+                            c.2.first()?
+                                .split_whitespace()
+                                .take(2)
+                                .filter_map(|t| t.parse().ok())
+                                .collect();
+                        let p = (*n.first()?, *n.get(1)?);
+                        Some((
+                            Some(format!("{}{}", ["r", "b"][ground_side], c.0)),
+                            p,
+                            near_front(p),
+                        ))
+                    })
+                    .collect();
+                cands.sort_by(|a, b| a.2.total_cmp(&b.2));
+                cands.truncate(5);
+                cands.into_iter().map(|c| (c.0, c.1)).collect()
+            }
+            _ => {
+                // A town held by that side (`town_owners`), else one on its side of the forces;
+                // the four nearest the front.
+                let held: Vec<(f64, f64)> = t
+                    .towns
+                    .iter()
+                    .zip(&owners)
+                    .filter(|(_, &a)| a as usize == ground_side + 1)
+                    .filter_map(|((_, n), _)| towns.get(n).copied())
+                    .collect();
+                let near: Vec<(f64, f64)> = if held.is_empty() {
+                    t.towns
+                        .iter()
+                        .filter_map(|(_, n)| towns.get(n).copied())
+                        .filter(|&p| {
+                            dist(p, centre[ground_side]) < dist(p, centre[1 - ground_side]) + 5000.0
+                        })
+                        .collect()
+                } else {
+                    held
+                };
+                let mut cands: Vec<((f64, f64), f64)> =
+                    near.into_iter().map(|p| (p, near_front(p))).collect();
+                cands.sort_by(|a, b| a.1.total_cmp(&b.1));
+                cands.truncate(4);
+                cands.into_iter().map(|c| (None, c.0)).collect()
             }
         }
-        _ => {
-            // A town of the theater on the right side of the front, near it.
-            // A town held by that side (`town_owners`), else one on its side of the forces.
-            let held: Vec<(f64, f64)> = t
-                .towns
-                .iter()
-                .zip(&owners)
-                .filter(|(_, &a)| a as usize == ground_side + 1)
-                .filter_map(|((_, n), _)| towns.get(n).copied())
-                .collect();
-            let near: Vec<(f64, f64)> = if held.is_empty() {
-                t.towns
-                    .iter()
-                    .filter_map(|(_, n)| towns.get(n).copied())
-                    .filter(|&p| {
-                        dist(p, centre[ground_side]) < dist(p, centre[1 - ground_side]) + 5000.0
-                    })
-                    .collect()
-            } else {
-                held
-            };
-            let mut cands: Vec<((f64, f64), f64)> =
-                near.into_iter().map(|p| (p, near_front(p))).collect();
-            cands.sort_by(|a, b| a.1.total_cmp(&b.1));
-            cands.truncate(4);
-            cands
-                .get(rng.below(cands.len()))
-                .map_or(centre[ground_side], |c| c.0)
+    };
+    let options: Vec<(&Op, Vec<(Option<String>, (f64, f64))>)> =
+        ops.iter().map(|&o| (o, cands_for(o))).collect();
+    let weights: Vec<usize> = options.iter().map(|(_, c)| c.len()).collect();
+    let names: Vec<&str> = options.iter().map(|(o, _)| o.name.as_str()).collect();
+    let (oi, ti) = choose_operation(&names, &weights, previous, &mut rng);
+    let op = options[oi].0;
+    let (initiator, attack, kind) = op_shape(&op.name);
+    let (target_chief, target): (Option<String>, (f64, f64)) = match ti {
+        Some(i) => options[oi].1[i].clone(),
+        None => {
+            let ground_side = if attack { 1 - initiator } else { initiator };
+            (None, centre[ground_side])
         }
     };
     // Aircraft pools per side.
@@ -637,7 +698,7 @@ pub fn generate(
             summary += &format!(". Front: {}", changed.join(", "));
         }
     }
-    Ok((m, summary))
+    Ok((m, summary, op.name.clone()))
 }
 
 #[cfg(test)]
@@ -656,5 +717,33 @@ mod front_tests {
         assert_eq!(super::town_owners(&t, 10701), vec![2, 1, 1]);
         assert_eq!(super::town_owners(&t, 10702), vec![2, 2, 2]);
         assert_eq!(super::town_owners(&t, 10703), vec![2, 1, 1]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn operation_choice() {
+        let names = ["oA", "oB", "oC"];
+        let mut rng = Rng(9);
+        let mut seen = [0usize; 3];
+        for _ in 0..3000 {
+            let (i, t) = choose_operation(&names, &[1, 3, 0], "oA", &mut rng);
+            assert!(t.is_some_and(|t| t < [1, 3, 0][i]));
+            seen[i] += 1;
+        }
+        // The previous operation and the one without targets never come up.
+        assert_eq!((seen[0], seen[2]), (0, 0));
+        // Only the previous one is possible: it is flown again.
+        assert_eq!(choose_operation(&names, &[2, 0, 0], "oA", &mut rng).0, 0);
+        // No targets anywhere: any operation.
+        assert!(choose_operation(&names, &[0, 0, 0], "", &mut rng)
+            .1
+            .is_none());
+        let ops = ops("oRuRecon 10622:10630 VVS 2Y LW 2F\noRuPatrol VVS 2Y LW 2F\n");
+        assert_eq!(ops[0].window, Some((10622, 10630)));
+        assert_eq!(ops[1].window, None);
     }
 }

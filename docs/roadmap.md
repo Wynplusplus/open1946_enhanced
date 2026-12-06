@@ -59,8 +59,10 @@ What works today through OpenIL2's own designs, and would be replaced by ports o
   `awardsClass`), DGen's front movement from the schedule, and a squadron roster in DGen's file
   format are in (`campaign.md`); DGen's sorties of the pilots who stay behind, its awards and its
   promotions (with transfers) are ported; as are the player flight's killed, missing and wounded and the
-  player's hospital stay. Still OpenIL2's own: the choice of operations and targets, and the
-  campaign's dates;
+  player's hospital stay. DGen's draw over (operation, target) pairs and its date windows
+  are in. Still OpenIL2's own: which operations are possible at a place (DGen counts forces
+  within 20 km and checks the aircraft's roles), the targets themselves, the mission building,
+  the campaign's dates, and the Pacific theaters' operation files;
 - the original GUI screens: the main menu, Single Missions, the Quick Mission Builder (with
   the runtime's mission writing), Play Track, Pilot Career (saved careers and new careers) and
   the look, the briefing map, the debriefing and the dynamic campaign screens are in

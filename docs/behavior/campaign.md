@@ -107,7 +107,8 @@ data in `DGen/`. OpenIL2 reads the same data and generates sorties itself.
   positions come from the map's `texts.txt`: `x y … name`), `[Schedule]` (days `yMMDD` with year
   `194y`, and the front's movement), `[OOB]` (squadrons), `[Planes]` (count and class in service),
   `[Aces]`, and `[Operations] <<normal.dat easy.dat hard.dat`.
-- Operation files: one operation per line,
+- Operation files (European theaters; the Pacific `ops<Theater>.dat` files with `[Macros]` and
+  names without the `o` are not read yet): one operation per line,
   `name date:date LABEL flights… LABEL flights…`, e.g. `oRuRecon 10622:50509 VVS 2Y LW 2F`.
   The first label's flights are red's, the second's blue's. A flight is a count and role letters:
   `Y` the player's flight, `F` fighters, `B` bombers (`dB` dive, `fB` fighter-bombers, `hB`
@@ -116,15 +117,26 @@ data in `DGen/`. OpenIL2 reads the same data and generates sorties itself.
 - `DGen/<Theater>Red.mis` and `<Theater>Blue.mis`: each side's ground forces (`[Chiefs]` with
   roads, `[NStationary]`).
 
-A sortie (own design):
-1. Pick a random operation where the player's side has a `Y` flight. `oRu…` (and `oUs`, `oGb`)
-   operations are started by red, the rest by blue.
+A sortie (own design except where marked DGen):
+1. The operations: those where the player's side has a `Y` flight and whose `start:end`
+   window (if given) contains the day; DGen drops the other lines when it reads the file.
+   `oRu…` (and `oUs`, `oGb`) operations are started by red, the rest by blue.
+   Choosing the operation (DGen): DGen weighs each place on the map by the number of
+   operations possible there. It picks a place by that weight, then one of its operations at
+   random. If the previous sortie's operation is among them, it is left out and the place
+   weighs one less. Every possible (operation, target) pair is therefore equally likely,
+   except that the previous operation does not come twice running unless nothing else is
+   possible. OpenIL2 applies this to its own targets from step 2: each operation counts as
+   many times as it has targets. The previous operation is kept in `dynamic.ini` (`op`).
+   DGen decides what is possible at a place from the player aircraft's roles and the forces
+   counted within 20 km. That part is not ported.
 2. The target is over the defender's ground for attacks, bombing, reconnaissance, verification,
    free hunts, intercepts and rescues, otherwise over the starter's own ground. The name's ending
    picks it: `AF` the side's airfield (the runway nearest its forces), `Armor`/`Soft`/`Cluster`
    a column (`Armor.` columns for armor) among the five nearest the front, otherwise one of the
-   four towns that side holds (see "Front" below) nearest the other side's forces. If it holds
-   none with a known position, any town on its side of the two forces' centres is used.
+      four towns that side holds (see "Front" below) nearest the other side's forces. If it holds
+   none with a known position, any town on its side of the two forces' centres is used. The
+   target is one of these candidates, as step 1 drew it.
 3. Flights take off from their side's airfield, at most four aircraft each. The player's flight
    flies the chosen aircraft; others take aircraft from the theater's `[Planes]` of their side,
    fighters for fighter roles and others otherwise. Bombing roles take the class's first loadout
