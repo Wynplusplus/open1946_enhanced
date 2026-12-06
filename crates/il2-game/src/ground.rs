@@ -280,6 +280,14 @@ pub struct Ground {
     paths: Vec<(usize, usize, Vec<(f64, glam::DVec2)>)>,
     /// The mission's `CloudType`: how far big ships rock.
     cloud_type: i32,
+    /// The arrestor cable (`3DO/Arms/ArrestorCable/mono.sim`, one metre along x), its GPU
+    /// copy and the instances drawn.
+    cable: Option<MeshData>,
+    cable_gpu: Option<GpuMesh>,
+    cable_inst: Vec<GpuMesh>,
+    cable_nodes: Vec<Mat4>,
+    /// Wires caught this frame: wire ends and the hook holding it.
+    pub caught: Vec<(DVec3, DVec3, DVec3)>,
 }
 
 /// The terrain as the flight model feels it: heights, open water and the ships' decks.
@@ -363,6 +371,11 @@ impl Ground {
             actors: Vec::new(),
             paths: Vec::new(),
             cloud_type: m.cloud_type,
+            cable: None,
+            cable_gpu: None,
+            cable_inst: Vec::new(),
+            cable_nodes: Vec::new(),
+            caught: Vec::new(),
         };
         let mut by_name: HashMap<String, Option<usize>> = HashMap::new();
         let mut skipped = 0;
@@ -492,6 +505,21 @@ impl Ground {
                 let c = &g.classes[u.class];
                 u.ship.parts = vec![(0.0, 0, false); c.parts.len()];
                 u.ship.life = 1.0;
+            }
+        }
+        if g.classes
+            .iter()
+            .any(|c| c.deck.as_ref().is_some_and(|d| !d.wires.is_empty()))
+        {
+            let mut loader = Loader::new(vfs);
+            let res = loader.load_hier("3DO/Arms/ArrestorCable/mono.sim", false);
+            if let Ok(mut m) = res {
+                m.textures = loader.take_images();
+                g.cable_nodes = loader
+                    .hier_rig("3DO/Arms/ArrestorCable/mono.sim")
+                    .map(|r| r.pose(&[]))
+                    .unwrap_or_default();
+                g.cable = Some(m);
             }
         }
         g.place_all(field, None);
@@ -1571,6 +1599,57 @@ impl Ground {
                 }
             }
         }
+        if self.cable_gpu.is_none() {
+            if let Some(m) = self.cable.take() {
+                self.cable_gpu = Some(r.upload(&m));
+            }
+        }
+        // `TowStringMeshDraw`: every deck wire end to end; a caught one from each end to the
+        // hook.
+        let mut segments: Vec<(DVec3, DVec3)> = Vec::new();
+        if self.cable_gpu.is_some() {
+            for col in &self.columns {
+                for u in &col.units {
+                    let Some(deck) = &self.classes[u.class].deck else {
+                        continue;
+                    };
+                    if !u.alive || (u.pos - eye).length() > 3000.0 {
+                        continue;
+                    }
+                    let (o, rot, _) = self.ship_pose(u);
+                    for (a, b) in &deck.wires {
+                        let (a, b) = (o + rot * a.as_dvec3(), o + rot * b.as_dvec3());
+                        match self
+                            .caught
+                            .iter()
+                            .find(|c| (c.0 - a).length() < 1.0 && (c.1 - b).length() < 1.0)
+                        {
+                            Some(&(_, _, hook)) => segments.extend([(a, hook), (b, hook)]),
+                            None => segments.push((a, b)),
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(base) = &self.cable_gpu {
+            while self.cable_inst.len() < segments.len() {
+                self.cable_inst.push(r.instance_of(base));
+            }
+        }
+        for (g, (a, b)) in self.cable_inst.iter().zip(&segments) {
+            let d = *b - *a;
+            let rot = DQuat::from_rotation_arc(DVec3::X, d.normalize_or(DVec3::X));
+            r.set_transform(
+                g,
+                DMat4::from_scale_rotation_translation(
+                    DVec3::new(d.length(), 1.0, 1.0),
+                    rot,
+                    *a - eye,
+                )
+                .as_mat4(),
+            );
+            r.set_nodes(g, &self.cable_nodes);
+        }
         // Ships settle, sink and rock; wrecked vehicles sink a little and lean.
         let poses: Vec<(DVec3, DQuat)> = self
             .columns
@@ -1610,6 +1689,7 @@ impl Ground {
             .flat_map(|c| c.units.iter())
             .filter(|u| (u.pos - eye).length() <= 12_000.0)
             .filter_map(|u| u.gpu.as_ref())
+            .chain(self.cable_inst.iter().take(segments.len()))
             .collect()
     }
 }

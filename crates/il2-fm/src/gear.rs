@@ -115,6 +115,11 @@ fn lim(x: f64, m: f64) -> f64 {
 }
 
 impl GearState {
+    /// The caught wire (its index among the deck's wires) and where the hook holds it, world.
+    pub fn caught_wire(&self) -> Option<(usize, DVec3)> {
+        Some((self.towed?, self.prev_hook?))
+    }
+
     fn rand(&mut self, a: f64, b: f64) -> f64 {
         self.rng ^= self.rng << 13;
         self.rng ^= self.rng >> 7;

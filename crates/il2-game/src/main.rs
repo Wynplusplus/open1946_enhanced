@@ -1900,6 +1900,22 @@ impl Game {
             dt,
         ));
         let cockpit: Vec<&GpuMesh> = self.cockpit.iter().collect();
+        if let Some(g) = self.ground.as_mut() {
+            // Arrestor wires held by hooks: the player's and the AI's.
+            let hooked = std::iter::once(&self.sim).chain(
+                self.traffic
+                    .iter()
+                    .flat_map(|t| t.planes.iter().map(|p| &p.sim)),
+            );
+            let caught = hooked
+                .filter_map(|s| {
+                    let (w, hook) = s.gear.caught_wire()?;
+                    let (a, b, _) = *g.wires_near(s.pos).get(w)?;
+                    Some((a, b, hook))
+                })
+                .collect();
+            g.caught = caught;
+        }
         let mut outside: Vec<&GpuMesh> = self
             .traffic
             .as_mut()

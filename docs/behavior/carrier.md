@@ -9,7 +9,9 @@ In the ship's hierarchical mesh, in ship coordinates (x forward, y left, z up fr
   It sits at the forward end of the flight deck.
 - `_RWY_LDG`: landing frame (stern part, x axis pointing aft).
 - `_TOWnnA`, `_TOWnnB` (`nn` = 00, 01, …, lower or upper case): the two ends of arrestor wire `nn`.
-  The runtime draws a caught wire with `3DO/Arms/ArrestorCable/mono.sim` (not yet in OpenIL2).
+  The runtime draws every wire with `3DO/Arms/ArrestorCable/mono.sim`, a one-metre cable
+  along x, stretched from one end to the other (`TowStringMeshDraw`). A caught wire is drawn
+  as two pieces, from each end to the aircraft's hook (`_ClipAGear`).
 - `_ParkNN`: corners of the take-off parking area (stern part); `_LParkNN`: of the landing parking
   area.
 
@@ -90,4 +92,4 @@ OpenIL2 rocks the drawn ship, its collision hulls, deck, wires and take-off and 
 alike. The ship's turn rate is part of `ω`.
 
 Not yet in OpenIL2: deck parking after landing (the runtime removes landed AI after 25 s
-anyway) and the drawn wire.
+anyway).
