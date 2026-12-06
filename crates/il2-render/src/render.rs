@@ -185,10 +185,18 @@ pub enum BlendMode {
     Opaque,
     Alpha,
     Additive,
+    /// `tfBlendAdd` without `tfBlend`: `DST_COLOR, SRC_COLOR`, i.e. twice the product of the
+    /// layer and what is under it (mid-grey leaves it unchanged; the cockpits' grain).
+    Modulate2x,
 }
 
 impl BlendMode {
-    const ALL: [BlendMode; 3] = [BlendMode::Opaque, BlendMode::Alpha, BlendMode::Additive];
+    const ALL: [BlendMode; 4] = [
+        BlendMode::Opaque,
+        BlendMode::Alpha,
+        BlendMode::Additive,
+        BlendMode::Modulate2x,
+    ];
 
     fn index(self) -> usize {
         self as usize
@@ -480,6 +488,18 @@ impl Renderer {
                                 operation: wgpu::BlendOperation::Add,
                             },
                             alpha: wgpu::BlendComponent::OVER,
+                        }),
+                        BlendMode::Modulate2x => Some(wgpu::BlendState {
+                            color: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::Dst,
+                                dst_factor: wgpu::BlendFactor::Src,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                            alpha: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::Zero,
+                                dst_factor: wgpu::BlendFactor::One,
+                                operation: wgpu::BlendOperation::Add,
+                            },
                         }),
                     };
                     pipelines.push(device.create_render_pipeline(
@@ -1362,7 +1382,9 @@ impl Renderer {
                             continue;
                         }
                         pass.set_pipeline(
-                            &self.pipelines[6 + b.blend.index() * 2 + b.depth_offset as usize],
+                            &self.pipelines[BlendMode::ALL.len() * 2
+                                + b.blend.index() * 2
+                                + b.depth_offset as usize],
                         );
                         pass.set_bind_group(2, &m.materials[*mat], &[]);
                         pass.draw_indexed(b.first..b.first + b.count, 0, d.instances.clone());

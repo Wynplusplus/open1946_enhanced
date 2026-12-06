@@ -34,17 +34,20 @@ struct MatInfo {
     blend: BlendMode,
     depth_offset: bool,
     unlit: bool,
-    /// A second textured layer drawn over the first on the same faces (`[Layer1]`, e.g. the
-    /// bullet holes of damaged aircraft skins, the cockpits' grain): texture, alpha cutoff,
-    /// blending, texture coordinate transform.
-    overlay: Option<(usize, f32, BlendMode, [f32; 4])>,
+    /// Further textured layers drawn over the first on the same faces (`[Layer1]`,
+    /// `[Layer2]`: e.g. the bullet holes of damaged aircraft skins, the cockpits' grain):
+    /// texture, alpha cutoff, blending, texture coordinate transform.
+    overlay: [Option<(usize, f32, BlendMode, [f32; 4])>; 2],
     /// The first layer's texture coordinate transform (`TextureCoordScale`).
     uv: [f32; 4],
 }
 
+/// The runtime's blend for a layer's `tfBlend` / `tfBlendAdd` (`docs/formats/mat.md`).
 fn blend_of(l: &il2_formats::mat::Layer) -> BlendMode {
-    if l.blend_add {
+    if l.blend_add && l.blend {
         BlendMode::Additive
+    } else if l.blend_add {
+        BlendMode::Modulate2x
     } else if l.blend {
         BlendMode::Alpha
     } else {
@@ -257,24 +260,23 @@ impl<'a> Loader<'a> {
         } else {
             let chain: Vec<&MatFile> = files.iter().map(|(_, m)| m).collect();
             let mat = Material::resolve(&chain);
-            // The second layer, when it maps the texture 1:1 (layers with their own texture
-            // scale, like the cockpits' additive grain, are left out).
-            let overlay = mat.layers.get(1).and_then(|l| {
-                let t = l.texture.as_ref()?;
-                // Additive second layers (the cockpits' mid-grey grain) go through the
-                // runtime's texture combiners, whose mode is not known yet; a plain add
-                // would wash the surface out.
-                if l.blend_add {
-                    return None;
-                }
+            // The second and third layers, each with its own texture transform.
+            let mut overlay = [None; 2];
+            for (n, slot) in overlay.iter_mut().enumerate() {
+                let Some(l) = mat.layers.get(n + 1) else {
+                    break;
+                };
+                let Some(t) = l.texture.as_ref() else {
+                    continue;
+                };
                 let tex = self.texture(&format!("{}{t}", dir_of(&files[l.texture_from].0)));
                 let blend = match blend_of(l) {
-                    // An opaque second layer would hide the first: it is drawn as a blend.
+                    // An opaque upper layer would hide the first: it is drawn as a blend.
                     BlendMode::Opaque => BlendMode::Alpha,
                     b => b,
                 };
-                Some((tex, l.alpha_test.unwrap_or(0.0), blend, l.tex_coord_scale))
-            });
+                *slot = Some((tex, l.alpha_test.unwrap_or(0.0), blend, l.tex_coord_scale));
+            }
             // Textures are relative to the material that names them.
             mat.layers.first().map(|l| {
                 // Untextured layers (`tfNoTexture`) draw their `ColorScale` colour.
@@ -291,13 +293,7 @@ impl<'a> Loader<'a> {
                     texture,
                     clamp: l.clamp,
                     alpha_cutoff: l.alpha_test.unwrap_or(0.0),
-                    blend: if l.blend_add {
-                        BlendMode::Additive
-                    } else if l.blend {
-                        BlendMode::Alpha
-                    } else {
-                        BlendMode::Opaque
-                    },
+                    blend: blend_of(l),
                     depth_offset: l.depth_offset,
                     unlit: mat.ambient == 0.0 && mat.diffuse == 0.0,
                     overlay,
@@ -372,7 +368,7 @@ impl<'a> Loader<'a> {
             blend: BlendMode::Opaque,
             depth_offset: true,
             unlit: false,
-            overlay: None,
+            overlay: [None; 2],
             uv: crate::render::UV_IDENTITY,
         }
     }
@@ -439,7 +435,7 @@ impl<'a> Loader<'a> {
                         blend: BlendMode::Opaque,
                         depth_offset: false,
                         unlit: false,
-                        overlay: None,
+                        overlay: [None; 2],
                         uv: crate::render::UV_IDENTITY,
                     });
                 let first = out.indices.len() as u32;
@@ -458,7 +454,7 @@ impl<'a> Loader<'a> {
                     uv: info.uv,
                     lod: Some((group, level as u8)),
                 });
-                if let Some((texture, alpha_cutoff, blend, uv)) = info.overlay {
+                for (texture, alpha_cutoff, blend, uv) in info.overlay.into_iter().flatten() {
                     out.batches.push(Batch {
                         clamp: info.clamp,
                         first,

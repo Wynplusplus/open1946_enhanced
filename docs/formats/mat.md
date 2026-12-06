@@ -26,13 +26,14 @@ A section file read by the engine's native reader (case-insensitive keys).
   `TextureCoordScale`.
 - `TextureCoordScale u0 v0 su sv` maps a vertex's texture coordinates `(u, v)` to
   `(u0 + su·u, v0 + sv·v)`.
-- OpenIL2 draws the second layer as an extra blended pass over the same faces, with its own
-  texture transform. It draws an opaque second layer as a blend, since it would otherwise hide
-  the first.
-- Additive second layers are left out. The cockpit grain averages mid-grey, so the runtime
-  must combine it through its OpenGL texture combiners (`GL_EXT_texture_env_combine`, most
-  likely a signed add) rather than a plain add, which would wash the surface out. The exact
-  mode is not confirmed. Third layers are not drawn yet.
+- OpenIL2 draws the second and third layers as extra passes over the same faces, each with its
+  own texture transform and blend (below). It draws an opaque upper layer as a blend, since it
+  would otherwise hide the first. Third layers are rare: none turned up in a sample of 1,500
+  materials.
+- The cockpit grain (`Shum.tga`, mean ≈ 130/255) is a layer with `tfBlendAdd 1` but `tfBlend 0`.
+  The runtime draws that as `DST_COLOR, SRC_COLOR`: twice the product of layer and surface, so
+  mid-grey leaves the surface unchanged and the grain only adds texture. The layer is lit like
+  any `tfModulate` layer.
 
 ## Texture channels
 The engine chooses the GPU format from the image's bytes per pixel:
@@ -48,8 +49,13 @@ The engine chooses the GPU format from the image's bytes per pixel:
 So a black-on-white grayscale decal combined with `tfTestA` cuts out its black parts.
 
 ## Render state (inferred)
-- `tfBlend 1`: standard alpha blending (`src·a + dst·(1−a)`), drawn after opaque geometry.
-- `tfBlendAdd 1`: additive blending.
+- Blending, from the runtime's state setter (flag bits `tfBlend` 0x20, `tfBlendAdd` 0x40):
+  - `tfBlend 1` alone: standard alpha blending (`SRC_ALPHA, ONE_MINUS_SRC_ALPHA`), drawn after
+    opaque geometry;
+  - `tfBlend 1` with `tfBlendAdd 1`: additive (`SRC_ALPHA, ONE`), as fire and flash sprites use;
+  - `tfBlendAdd 1` alone: modulate ×2 (`DST_COLOR, SRC_COLOR`).
+- `tfModulate 1`: the texture is multiplied by the lit colour (`GL_MODULATE`), else applied as a
+  decal (`GL_DECAL`).
 - `tfTestA 1`: discard fragments with alpha below `AlphaTestVal` (default 0.5).
 - `tfDepthOffset 1`, in `[General]` or in a layer: polygon offset so decals win over the coplanar skin.
 - `tfNoTexture 1`: the layer ignores `TextureName` and draws its `ColorScale` colour, alpha included (cockpit `Mask`: zero alpha with `tfBlend 1`, so it's invisible).
