@@ -103,6 +103,10 @@ pub struct Traffic {
     light_t: f64,
     /// What the player's aircraft shows: smoke or fire, fire or gunfire, gunfire.
     pub player_look: (bool, bool, bool),
+    /// Enemies the player's gunners have picked up (`visCheckTurret`), and when they look
+    /// again.
+    player_gun_seen: Vec<usize>,
+    player_gun_look: f64,
     /// Per flight: `outNum` after a failed search, and where its pilots last saw each enemy
     /// (`convPoint`).
     out_num: HashMap<String, i32>,
@@ -245,6 +249,8 @@ impl Traffic {
             air_attack: Default::default(),
             hold: HashMap::new(),
             player_look: (false, false, false),
+            player_gun_seen: Vec::new(),
+            player_gun_look: 0.0,
             gtarg: HashMap::new(),
             landing_hold: HashMap::new(),
             takeoff_hold: HashMap::new(),
@@ -500,6 +506,8 @@ impl Traffic {
             air_attack: Default::default(),
             hold: HashMap::new(),
             player_look: (false, false, false),
+            player_gun_seen: Vec::new(),
+            player_gun_look: 0.0,
             gtarg: HashMap::new(),
             landing_hold: HashMap::new(),
             takeoff_hold: HashMap::new(),
@@ -2928,6 +2936,47 @@ fn spawn_on_deck(
 }
 
 impl Traffic {
+    /// The enemy aircraft the player's gunners see: position and velocity. They look about
+    /// once a second, as the AI's gunners do (`visCheckTurret`, veteran skill): a new enemy
+    /// within 6.8 km is picked up with a draw, one already held is kept while in view.
+    pub fn player_gunner_targets(
+        &mut self,
+        pos: DVec3,
+        army: u8,
+        dt: f64,
+        rng: &mut Rng,
+    ) -> Vec<(DVec3, DVec3)> {
+        self.player_gun_look -= dt;
+        if self.player_gun_look <= 0.0 {
+            self.player_gun_look += 1.0;
+            let known = self.player_wing.as_ref().and_then(|w| self.known.get(w));
+            let mut keep = Vec::new();
+            for (n, p) in self.planes.iter().enumerate() {
+                if p.removed
+                    || p.sim.structure.destroyed
+                    || p.army == army
+                    || (p.sim.pos - pos).length_squared() > 6822.0 * 6822.0
+                {
+                    continue;
+                }
+                let id = 1 + n;
+                let acquire = (!self.player_gun_seen.contains(&id))
+                    .then(|| (rng.uniform(), known.is_some_and(|k| k.contains(&p.wing))));
+                let bright = looks(&p.sim.systems, p.guns.iter().any(|g| g.firing)).1;
+                if crate::vis::gunner_sees(&self.light, pos, p.sim.pos, bright, 2.0, acquire) {
+                    keep.push(id);
+                }
+            }
+            self.player_gun_seen = keep;
+        }
+        self.player_gun_seen
+            .iter()
+            .filter_map(|&id| self.planes.get(id - 1))
+            .filter(|p| !p.sim.structure.destroyed && !p.removed)
+            .map(|p| (p.sim.pos, p.sim.vel))
+            .collect()
+    }
+
     /// `AirportStatic.setTakeoff`: everyone taking off from a runway stands on its centre line,
     /// in mission order; each newcomer takes the runway's start and moves those already there
     /// `2·radius + 20` m (its own radius) down the runway, so the first listed is in front.

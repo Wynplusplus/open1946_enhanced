@@ -263,7 +263,8 @@ clouds, "Seeing" below). About once a second they look at each enemy within 6822
   has not seen yet, and the skill adds 150 m a step.
 - One already held is kept while it stays within that range.
 
-The player's own gunners do not have this check yet.
+The player's own gunners use the same check, at veteran skill. Their flight's knowledge comes
+from the player's wing.
 
 ## Port of the runtime's AI (in progress)
 

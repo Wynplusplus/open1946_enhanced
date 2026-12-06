@@ -1612,12 +1612,20 @@ impl Game {
                         g.alert(u);
                     }
                 }
-                // The player's own gunners.
-                let enemies: Vec<(DVec3, DVec3)> = flying
-                    .iter()
-                    .filter(|c| c.2 != self.player_army)
-                    .map(|c| (c.0, c.1))
-                    .collect();
+                // The player's own gunners, on the enemies they have picked up.
+                let enemies: Vec<(DVec3, DVec3)> = match self.traffic.as_mut() {
+                    Some(t) => t.player_gunner_targets(
+                        self.sim.pos,
+                        self.player_army,
+                        TICK,
+                        &mut self.combat.rng,
+                    ),
+                    None => flying
+                        .iter()
+                        .filter(|c| c.2 != self.player_army)
+                        .map(|c| (c.0, c.1))
+                        .collect(),
+                };
                 if !self.sim.structure.destroyed {
                     gunners::fire(
                         &mut self.combat.guns,
