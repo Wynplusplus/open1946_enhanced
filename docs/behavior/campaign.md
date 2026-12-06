@@ -205,6 +205,17 @@ The rest is DGen's (`DGen.exe`):
 
   A fighter campaign is one where the player flies a fighter. The sortie counts either way, and
   killed or missing pilots leave the squadron.
+- Awards follow, at most one per pilot and flight; `MEDALS:` lists the award numbers in order
+  (1, 2, …). A pilot is due as many awards as thresholds passed:
+  - Not a fighter campaign: on ground kills / 2 + aircraft kills + sorties, thresholds 5, 10,
+    15, 45, 90, 120, 150 and 200.
+  - Fighter campaign: on ground kills / 10 + aircraft kills, thresholds 2, 5, 15, 30, 40, 50, 60
+    and 75.
+  - German fighter pilots: past 15 the count is 3 plus one for each yearly limit exceeded.
+    The limits are 30/60/100/150 in 1941, 60/90/150/200 in 1942, 90/120/180/250 in 1943,
+    120/150/200/300 in 1944, and 120/150/200/360 otherwise.
+  - Polish campaigns give one award at most, once the measure passes 4.
+  - The count is capped at 8 on the Soviet and German ladders and at 7 elsewhere.
 - Promotions follow, at most one rank each. Merit = ground kills / 3 (whole) + 3 × aircraft
   kills + sorties. A pilot is due one past merit 15, 50, 100, 200, 300 and 400 for ranks 0
   to 5.
@@ -226,4 +237,4 @@ The rest is DGen's (`DGen.exe`):
 
 OpenIL2 keeps each theater-and-side roster in `$XDG_DATA_HOME/openil2/dgen/<theater>_<red|blue>/`.
 The Roster screen lists it, with rank names from the country's `rank.properties`, and the pilots
-gone (`archive.dat`). Medals, hospital stays and DGen's multi-day pauses are not kept yet.
+gone (`archive.dat`). Hospital stays and DGen's multi-day pauses are not kept yet.

@@ -14,6 +14,8 @@ pub struct Pilot {
     pub sorties: u32,
     pub kills: f64,
     pub ground: u32,
+    /// Awards (`MEDALS:`), the award numbers in the order received.
+    pub medals: Vec<u32>,
     pub events: Vec<String>,
 }
 
@@ -49,6 +51,12 @@ pub fn parse(text: &str) -> Vec<Pilot> {
             "SORTIES" => p.sorties = v.parse().unwrap_or(0),
             "KILLS" => p.kills = v.parse().unwrap_or(0.0),
             "GROUND" => p.ground = v.parse().unwrap_or(0),
+            "MEDALS" => {
+                p.medals = v
+                    .split_whitespace()
+                    .filter_map(|x| x.parse().ok())
+                    .collect()
+            }
             "EVENT" => p.events.push(v.to_owned()),
             _ => {}
         }
@@ -63,8 +71,21 @@ pub fn write(pilots: &[Pilot]) -> String {
     for p in pilots {
         s += &format!(
             "FIRST NAME: {}\nLAST NAME: {}\nDATE OF BIRTH: {}\nPLACE OF BIRTH: {}\nPHOTO: \n\
-             RANK: {}\nSORTIES: {}\nKILLS: {}\nGROUND: {}\nNMEDALS: 0\n",
-            p.first, p.last, p.born, p.place, p.rank, p.sorties, p.kills, p.ground
+                          RANK: {}\nSORTIES: {}\nKILLS: {}\nGROUND: {}\nNMEDALS: {}\nMEDALS: {}\n",
+            p.first,
+            p.last,
+            p.born,
+            p.place,
+            p.rank,
+            p.sorties,
+            p.kills,
+            p.ground,
+            p.medals.len(),
+            p.medals
+                .iter()
+                .map(|m| m.to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
         );
         for e in &p.events {
             s += &format!("EVENT: {e}\n");
@@ -244,6 +265,45 @@ pub fn merit(p: &Pilot) -> i64 {
     p.ground as i64 / 3 + 3 * p.kills as i64 + p.sorties as i64
 }
 
+/// How many awards DGen gives for a record. `country`: the campaign's (`de` has its own
+/// table for fighter pilots by year, `pl` gives one award at most); `fighter`: a fighter
+/// pilot; `year`: the year (1941 → 1); `ladder8`: up to 8 awards (the Soviet and German
+/// ladders), else 7.
+pub fn awards_due(p: &Pilot, country: &str, fighter: bool, year: i32, ladder8: bool) -> u32 {
+    let most = if ladder8 { 8 } else { 7 };
+    let k = p.kills as i64;
+    let g = p.ground as i64;
+    let passed = |v: i64, t: &[i64]| t.iter().filter(|&&x| v >= x).count() as u32;
+    if country == "pl" {
+        let v = if fighter {
+            g / 10 + k
+        } else {
+            g / 2 + k + p.sorties as i64
+        };
+        return (v > 4) as u32;
+    }
+    if !fighter {
+        let v = g / 2 + k + p.sorties as i64;
+        return passed(v, &[5, 10, 15, 45, 90, 120, 150, 200]).min(most);
+    }
+    let v = g / 10 + k;
+    if country == "de" {
+        if v < 15 {
+            return passed(v, &[2, 5]);
+        }
+        // Past 15: three to seven, by the year's limits (`> limit` moves up one).
+        let limits: [i64; 4] = match year {
+            1 => [30, 60, 100, 150],
+            2 => [60, 90, 150, 200],
+            3 => [90, 120, 180, 250],
+            4 => [120, 150, 200, 300],
+            _ => [120, 150, 200, 360],
+        };
+        return 3 + limits.iter().filter(|&&l| v > l).count() as u32;
+    }
+    passed(v, &[2, 5, 15, 30, 40, 50, 60, 75]).min(most)
+}
+
 /// Whether DGen promotes a pilot of rank `rank` with `merit`: past 15, 50, 100, 200, 300 and
 /// 400 for ranks 0 to 5.
 pub fn promotion_due(rank: i32, merit: i64) -> bool {
@@ -291,8 +351,8 @@ pub fn stay_behind(p: &Pilot, r: i64, fighter: bool) -> (bool, bool, bool, bool)
 
 /// Applies a flight to the roster (`pilots[0]` is the player; the flight's other places are
 /// flown by the next pilots in roster order), then DGen's sorties of the pilots who stayed
-/// behind and its promotions. `fighter`: a fighter campaign; `ru_de`: the Soviet or German
-/// rank ladder. Returns the pilots gone, for `archive.dat`, and the events to show.
+/// behind, its awards and promotions. `fighter`: a fighter campaign; `ru_de`: the Soviet or
+/// German rank ladder; `country`: the campaign's two-letter country. Returns the pilots gone, for `archive.dat`, and the events to show.
 #[allow(clippy::too_many_arguments)]
 pub fn apply(
     pilots: &mut Vec<Pilot>,
@@ -302,6 +362,7 @@ pub fn apply(
     rng: &mut Rng,
     fighter: bool,
     ru_de: bool,
+    country: &str,
 ) -> (Vec<Pilot>, Vec<String>) {
     let mut gone = Vec::new();
     let mut news = Vec::new();
@@ -358,7 +419,23 @@ pub fn apply(
             lost_idx.push(i);
         }
     }
-    // Promotions, one rank at a time; with no room above, a pilot is transferred.
+    // Awards, one per flight, then promotions, one rank at a time; with no room above, a pilot
+    // is transferred.
+    let year = date
+        .get(..4)
+        .and_then(|y| y.parse::<i32>().ok())
+        .map_or(0, |y| y - 1940);
+    for (i, p) in pilots.iter_mut().enumerate() {
+        if lost_idx.contains(&i) {
+            continue;
+        }
+        if (p.medals.len() as u32) < awards_due(p, country, fighter, year, ru_de) {
+            let next = p.medals.len() as u32 + 1;
+            p.medals.push(next);
+            p.events.push(format!("{date} awarded"));
+            news.push(format!("{} {} awarded", p.first, p.last));
+        }
+    }
     for i in 0..pilots.len() {
         if lost_idx.contains(&i) || !promotion_due(pilots[i].rank, merit(&pilots[i])) {
             continue;
@@ -408,6 +485,7 @@ mod tests {
             sorties: 12,
             kills: 3.5,
             ground: 4,
+            medals: vec![1, 2],
             events: vec!["x".into()],
         };
         let q = parse(&write(&[p.clone(), p.clone()]));
@@ -425,11 +503,22 @@ mod tests {
         let report = "flight 0 0 0 0 1 0 player\nflight 1 1 1 0 0 0\nflight 2 1 0 1 0.5 2\n";
         let f = sorties(report);
         assert_eq!(f.len(), 3);
-                let second = pilots[2].clone();
+        let second = pilots[2].clone();
         let dead = pilots[1].clone();
-        let (gone, _) = apply(&mut pilots, &f, "1941-07-01", &r, &mut rng, true, true);
+        let (gone, _) = apply(
+            &mut pilots,
+            &f,
+            "1941-07-01",
+            &r,
+            &mut rng,
+            true,
+            true,
+            "ru",
+        );
         // The flight's dead pilot is gone (pilots who stayed behind may be lost too).
-        assert!(gone.iter().any(|g| g.first == dead.first && g.last == dead.last));
+        assert!(gone
+            .iter()
+            .any(|g| g.first == dead.first && g.last == dead.last));
         assert_eq!(pilots.len(), SIZE);
         assert_eq!(pilots[0].kills, 1.0);
         // The pilot who bailed out moved up into the dead one's place.
@@ -465,5 +554,27 @@ mod tests {
         assert!(!rank_room(2, &c, true));
         c[6] = 0;
         assert!(rank_room(2, &c, true));
+    }
+
+    #[test]
+    fn awards() {
+        let mut p = Pilot {
+            kills: 16.0,
+            ..Default::default()
+        };
+        assert_eq!(awards_due(&p, "ru", true, 2, true), 3);
+        assert_eq!(awards_due(&p, "de", true, 2, true), 3);
+        p.kills = 95.0;
+        assert_eq!(awards_due(&p, "de", true, 2, true), 5);
+        assert_eq!(awards_due(&p, "de", true, 4, true), 3);
+        assert_eq!(awards_due(&p, "ru", true, 2, false), 7);
+        assert_eq!(awards_due(&p, "pl", true, 2, false), 1);
+        let q = Pilot {
+            sorties: 12,
+            ground: 6,
+            ..Default::default()
+        };
+        // Not a fighter pilot: 6 / 2 + 12 = 15.
+        assert_eq!(awards_due(&q, "ru", false, 2, true), 3);
     }
 }

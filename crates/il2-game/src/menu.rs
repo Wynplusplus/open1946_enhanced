@@ -4643,6 +4643,7 @@ impl Menu {
             &mut rng,
             fighter,
             ru_de,
+            &cc[..cc.len().min(2)],
         );
         save_roster(
             &roster_dir(&theater, self.dynamic.red),
