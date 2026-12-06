@@ -297,10 +297,35 @@ the route. OpenIL2 writes all columns.
 
 ### Random flights
 After the operation's flights, DGen adds `RandomFlights` background flights, 2 by default.
-For each one it draws one of 11 kinds. One kind is a flight of the player's side from one of
-its airfields to another, by way of a point a third of the way between them; each further
-such flight is set 5 km further aside. Another adds enemy fighters, drawn from the classes
-the enemy has. The other kinds are not decoded. OpenIL2 adds no random flights yet.
+For each one it draws one of 11 kinds at random. A kind marked "first" is only possible for
+the first random flight; otherwise that flight is not added.
+
+Each side has the airfield it flies from in this sortie (see Airfields) and a second one, its
+other airfield nearest the first. A flight goes from its airfield to a destination, by way of a
+point a third of the way there. For each transfer before it, that point is moved 5 km aside.
+Then it turns back over the same point and lands at home, unless it is a transfer.
+
+| Draw | Side | Aircraft (DGen roles) | Destination |
+|---|---|---|---|
+| 0, 5 (first) | enemy | fighters | over the player's target |
+| 1 | player's | transport (transfer) | lands at its second field |
+| 2 | enemy | reconnaissance | over the player's airfield |
+| 3 | player's | reconnaissance | over the enemy's airfield |
+| 4 | player's | staff plane, alone | lands at its second field |
+| 6 (first, the player's side has fewer aircraft) | enemy | fighters | halfway between the two airfields |
+| 7 | player's | attack or bombers, with fighter escort | attack on the enemy's airfield |
+| 8 | enemy | light and dive bombers, with fighter escort | attack on the player's airfield |
+| 9, 10 | player's | attack or bombers | attack on the enemy's airfield |
+
+The classes are drawn among the side's aircraft in the theater with one of the roles in
+`EuroPlanes.txt` or `PacificPlanes.txt`; if there is none, the flight is not added. A flight
+has 2 to 4 aircraft (the staff plane 1), at 1000 to 3000 m in 500 m steps; an escort flies
+500 m higher.
+
+This is a simplified port. DGen also has two kinds drawn before the 11: when the player's side
+has fewer aircraft, half the time its fighters meet the nearest enemy flight; and in one of
+five sorties a kind not decoded. Both apply to the first random flight only. DGen's exact
+routes, and a theater flag that turns kinds 2 to 6 off, are not ported.
 
 ### Linked operations
 A theater's `.DB` may have a `[Links]` section. Its lines are

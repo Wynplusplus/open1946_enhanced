@@ -738,6 +738,211 @@ fn plane_roles(root: &Path, class: &str) -> u8 {
     }
 }
 
+/// Every class's DGen roles (`Fighter`, `Reconplane`, …) from the planes files, by lower-case
+/// class name without `air.`.
+fn dgen_roles(root: &Path) -> std::collections::HashMap<String, Vec<String>> {
+    let mut out: std::collections::HashMap<String, Vec<String>> = Default::default();
+    for f in ["PacificPlanes.txt", "EuroPlanes.txt"] {
+        let Ok(d) = std::fs::read(root.join("DGen").join(f)) else {
+            continue;
+        };
+        for l in latin1(&d).lines() {
+            let t: Vec<&str> = l.split_whitespace().collect();
+            if t.len() >= 4 {
+                out.entry(t[3].to_ascii_lowercase())
+                    .or_default()
+                    .push(t[2].to_owned());
+            }
+        }
+    }
+    out
+}
+
+/// What the random flights need from the sortie.
+struct RandomCtx<'a> {
+    me: usize,
+    pools: &'a [Vec<(String, bool, Option<String>)>; 2],
+    roles: &'a std::collections::HashMap<String, Vec<String>>,
+    fields: &'a [(f64, f64, f64)],
+    centre: [(f64, f64); 2],
+    /// Each side's airfield in this sortie.
+    base: [(f64, f64); 2],
+    target: (f64, f64),
+}
+
+const FIGHTERS: &[&str] = &[
+    "Fighter",
+    "Interceptor",
+    "CFighter",
+    "AFighter",
+    "FighterLR",
+];
+const RECON: &[&str] = &["Reconplane", "FRecon"];
+const STAFF: &[&str] = &["Staff"];
+const TRANSPORT: &[&str] = &["Transport", "Transfer", "Paradrop", "Staff"];
+const BOMBERS: &[&str] = &["LBomber", "DBomber"];
+const STRIKE: &[&str] = &[
+    "FBomber", "FBomberL", "FBomberM", "Attack", "LBomber", "DBomber",
+];
+
+/// DGen's background flights (`docs/behavior/campaign.md`, "Random flights"), added to `wings`.
+fn random_flights(wings: &mut Vec<(String, String)>, rng: &mut Rng, c: &RandomCtx) {
+    let me = c.me;
+    let enemy = 1 - me;
+    // A side's second airfield: its other field nearest the first.
+    let second = |side: usize| -> (f64, f64) {
+        let b = c.base[side];
+        c.fields
+            .iter()
+            .map(|f| (f.0, f.1))
+            .filter(|f| dist(*f, c.centre[side]) < dist(*f, c.centre[1 - side]))
+            .filter(|f| dist(*f, b) > 1000.0)
+            .min_by(|a, b2| dist(*a, b).total_cmp(&dist(*b2, b)))
+            .unwrap_or(b)
+    };
+    let planes_of = |side: usize, wings: &[(String, String)]| -> u32 {
+        let pre = ["r0", "g0"][side];
+        wings
+            .iter()
+            .filter(|(n, _)| n.starts_with(pre))
+            .filter_map(|(_, b)| {
+                b.lines()
+                    .find_map(|l| l.trim().strip_prefix("Planes "))
+                    .and_then(|v| v.trim().parse::<u32>().ok())
+            })
+            .sum()
+    };
+    let mut transfers = 0;
+    let mut serial = 0;
+    for i in 1..=2 {
+        let weaker_is_me = planes_of(me, wings) < planes_of(enemy, wings);
+        // (side, roles, from, to, lands at `to`, attack at `to`, escort roles)
+        let plan: Option<(
+            usize,
+            &[&str],
+            (f64, f64),
+            (f64, f64),
+            bool,
+            bool,
+            Option<&[&str]>,
+        )> = match rng.below(11) {
+            0 | 5 if i == 1 => Some((enemy, FIGHTERS, c.base[enemy], c.target, false, false, None)),
+            1 => {
+                transfers += 1;
+                Some((me, TRANSPORT, c.base[me], second(me), true, false, None))
+            }
+            2 => Some((enemy, RECON, c.base[enemy], c.base[me], false, false, None)),
+            3 => Some((me, RECON, c.base[me], c.base[enemy], false, false, None)),
+            4 => Some((me, STAFF, c.base[me], second(me), true, false, None)),
+            6 if i == 1 && weaker_is_me => {
+                let mid = (
+                    (c.base[0].0 + c.base[1].0) / 2.0,
+                    (c.base[0].1 + c.base[1].1) / 2.0,
+                );
+                Some((enemy, FIGHTERS, c.base[enemy], mid, false, false, None))
+            }
+            7 => Some((
+                me,
+                STRIKE,
+                c.base[me],
+                c.base[enemy],
+                false,
+                true,
+                Some(FIGHTERS),
+            )),
+            8 => Some((
+                enemy,
+                BOMBERS,
+                c.base[enemy],
+                c.base[me],
+                false,
+                true,
+                Some(FIGHTERS),
+            )),
+            9 | 10 => Some((me, STRIKE, c.base[me], c.base[enemy], false, true, None)),
+            _ => None,
+        };
+        let Some((side, roles, from, to, lands_there, attacks, escort)) = plan else {
+            continue;
+        };
+        if dist(from, to) < 5000.0 {
+            continue;
+        }
+        let Some(main) = pick_class(c, rng, side, roles) else {
+            continue;
+        };
+        let alt = 1000.0 + 500.0 * rng.below(5) as f64;
+        // The route goes by a point a third of the way, set aside 5 km per transfer before.
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let d = dx.hypot(dy);
+        let side_off = 5000.0 * transfers.max(1) as f64 - 5000.0;
+        let via = (
+            from.0 + dx / 3.0 - dy / d * side_off,
+            from.1 + dy / 3.0 + dx / d * side_off,
+        );
+        let mut flights = vec![(main, attacks)];
+        if let Some(e) = escort.and_then(|r| pick_class(c, rng, side, r)) {
+            flights.push((e, false));
+        }
+        for (k, ((class, bombs), attacking)) in flights.into_iter().enumerate() {
+            let name = format!("{}{}{}", ["r02", "g02"][side], serial / 4, serial % 4);
+            serial += 1;
+            let n = if k == 0 && roles == STAFF {
+                1
+            } else {
+                2 + rng.below(3)
+            };
+            let a = alt + 500.0 * k as f64;
+            let mut way = vec![
+                format!("TAKEOFF {:.2} {:.2} 0 0", from.0, from.1),
+                format!("NORMFLY {:.2} {:.2} {a:.0} 300", via.0, via.1),
+            ];
+            if lands_there {
+                way.push(format!("LANDING {:.2} {:.2} 0 0", to.0, to.1));
+            } else {
+                let kind = if attacking && bombs.is_some() {
+                    "GATTACK"
+                } else {
+                    "NORMFLY"
+                };
+                way.push(format!("{kind} {:.2} {:.2} {a:.0} 330", to.0, to.1));
+                way.push(format!("NORMFLY {:.2} {:.2} {a:.0} 330", via.0, via.1));
+                way.push(format!("LANDING {:.2} {:.2} 0 0", from.0, from.1));
+            }
+            let weapons = bombs
+                .filter(|_| attacking)
+                .unwrap_or_else(|| "default".into());
+            wings.push((
+                name.clone(),
+                format!(
+                    "[{name}]\n  Planes {n}\n  Skill {}\n  Class {class}\n  Fuel 100\n  weapons {weapons}\n[{name}_Way]\n{}\n",
+                    1 + rng.below(2),
+                    way.iter().map(|w| format!("  {w}")).collect::<Vec<_>>().join("\n")
+                ),
+            ));
+        }
+    }
+}
+
+/// A class of `side` with one of `roles`, at random.
+fn pick_class(
+    c: &RandomCtx,
+    rng: &mut Rng,
+    side: usize,
+    roles: &[&str],
+) -> Option<(String, Option<String>)> {
+    let fit: Vec<&(String, bool, Option<String>)> = c.pools[side]
+        .iter()
+        .filter(|p| {
+            c.roles
+                .get(&p.0.trim_start_matches("air.").to_ascii_lowercase())
+                .is_some_and(|r| r.iter().any(|x| roles.contains(&x.as_str())))
+        })
+        .collect();
+    let p = fit.get(rng.below(fit.len()))?;
+    Some((p.0.clone(), p.2.clone()))
+}
+
 /// The places where a Pacific operation is possible, one entry each, with its target: the
 /// nearest of the kind within 20 km (40 km for points of pilots in the water) of the place,
 /// belonging to the place's holder (any side for those points).
@@ -1507,6 +1712,19 @@ pub fn generate(
     if player_wing.is_empty() {
         return Err("the operation has no flight for the player".into());
     }
+    random_flights(
+        &mut wings,
+        &mut rng,
+        &RandomCtx {
+            me,
+            pools: &pools,
+            roles: &dgen_roles(w.root),
+            fields: &fields,
+            centre,
+            base: [base_for(0), base_for(1)].map(|b| (b.0, b.1)),
+            target,
+        },
+    );
     let hour = 7 + rng.below(10);
     let mut m = String::new();
     m += &format!("[MAIN]\n  MAP {}/load.ini\n  TIME {hour}.0\n  CloudType 1\n  CloudHeight 1500.0\n  army {}\n  playerNum 0\n  player {player_wing}\n", t.map, me + 1);
@@ -1788,6 +2006,49 @@ mod tests {
         assert_ne!(p[2].group, p[0].group);
         assert_eq!(p[0].window, Some((10622, 50814)));
         assert!(is_player(&p[0].sides[0][0].role) && !is_player(&p[0].sides[1][0].role));
+    }
+
+    #[test]
+    fn random_flights_fly_between_airfields() {
+        let pools = [
+            vec![
+                ("air.I16".to_owned(), true, None),
+                ("air.SB".to_owned(), false, Some("bombs".to_owned())),
+            ],
+            vec![("air.BF109".to_owned(), true, None)],
+        ];
+        let mut roles = std::collections::HashMap::new();
+        roles.insert("i16".to_owned(), vec!["Fighter".to_owned()]);
+        roles.insert("sb".to_owned(), vec!["LBomber".to_owned()]);
+        roles.insert("bf109".to_owned(), vec!["Fighter".to_owned()]);
+        let fields = [(0.0, 0.0, 0.0), (10_000.0, 0.0, 0.0), (100_000.0, 0.0, 0.0)];
+        let c = RandomCtx {
+            me: 0,
+            pools: &pools,
+            roles: &roles,
+            fields: &fields,
+            centre: [(0.0, 0.0), (100_000.0, 0.0)],
+            base: [(0.0, 0.0), (100_000.0, 0.0)],
+            target: (50_000.0, 0.0),
+        };
+        let mut added = 0;
+        for seed in 1..40 {
+            let mut wings = Vec::new();
+            random_flights(&mut wings, &mut Rng(seed), &c);
+            for (name, body) in &wings {
+                added += 1;
+                assert!(name.len() == 5 && (name.starts_with("r02") || name.starts_with("g02")));
+                assert!(body.contains("TAKEOFF") && body.contains("LANDING"));
+                // Red flies the fighter or the bomber, blue only the fighter.
+                if name.starts_with("g") {
+                    assert!(body.contains("air.BF109"));
+                }
+                if body.contains("GATTACK") {
+                    assert!(body.contains("air.SB") && body.contains("weapons bombs"));
+                }
+            }
+        }
+        assert!(added > 20);
     }
 
     fn ops_text_pacific() -> String {
