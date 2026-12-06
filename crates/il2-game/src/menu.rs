@@ -741,6 +741,20 @@ impl Menu {
         let h = self.hud.line_height() + 10.0;
         let (cx, cy) = self.cursor;
         let hover = cx >= x && cx <= x + w && cy >= y && cy <= y + h;
+        if self.classic() {
+            // The look-and-feel's text button (`bevelButtonUP`, pressed `bevelButtonDOWN`).
+            self.bevel(if hover { "button_down" } else { "button_up" }, x, y, w, h);
+            let tw = self.hud.text_width(label);
+            let d = if hover { 1.0 } else { 0.0 };
+            self.hud.text_sized(
+                x + (w - tw) * 0.5 + d,
+                y + 5.0 + d,
+                label,
+                1.0,
+                [0.0, 0.0, 0.0, 1.0],
+            );
+            return hover && self.clicked;
+        }
         self.hud.rect(
             x,
             y,
@@ -777,12 +791,45 @@ impl Menu {
             let s = self.scroll[slot] as i64 - self.wheel.signum() as i64 * 3;
             self.scroll[slot] = s.clamp(0, items.len().saturating_sub(rows) as i64) as usize;
         }
-        self.hud
-            .rect(x, y, x + w, y + lh * rows as f32, [0.08, 0.09, 0.08, 0.75]);
+        if self.classic() {
+            // A sunken field (`bevelComboDown`).
+            self.bevel(
+                "combo_down",
+                x - 3.0,
+                y - 3.0,
+                w + 6.0,
+                lh * rows as f32 + 6.0,
+            );
+        } else {
+            self.hud
+                .rect(x, y, x + w, y + lh * rows as f32, [0.08, 0.09, 0.08, 0.75]);
+        }
         let mut hit = None;
         for (k, item) in items.iter().enumerate().skip(self.scroll[slot]).take(rows) {
             let ry = y + lh * (k - self.scroll[slot]) as f32;
             let hover = inside && cy >= ry && cy < ry + lh;
+            if self.classic() {
+                // Black text on the light field; the chosen row black with white text.
+                if k == selected {
+                    self.hud.rect(x, ry, x + w, ry + lh, [0.0, 0.0, 0.0, 1.0]);
+                }
+                let mut text = item.clone();
+                while self.hud.text_width(&text) > w - 12.0 && text.chars().count() > 3 {
+                    text.pop();
+                }
+                let c = if k == selected {
+                    [1.0; 4]
+                } else if hover {
+                    [0.0, 0.1, 0.55, 1.0]
+                } else {
+                    [0.0, 0.0, 0.0, 1.0]
+                };
+                self.hud.text_sized(x + 6.0, ry + 2.0, &text, 1.0, c);
+                if hover && self.clicked {
+                    hit = Some(k);
+                }
+                continue;
+            }
             if k == selected {
                 self.hud
                     .rect(x, ry, x + w, ry + lh, [0.55, 0.42, 0.18, 0.9]);
@@ -1093,6 +1140,11 @@ impl Menu {
         }
     }
 
+    /// Whether the original look's art is loaded.
+    fn classic(&self) -> bool {
+        self.hud.has_image("basic")
+    }
+
     /// The background picture, stretched over the window (the wide one above 1.5:1).
     fn background(&mut self, w: f32, h: f32) {
         let bg = if w / h > 1.5 && self.hud.has_image("bg_wide") {
@@ -1166,6 +1218,9 @@ impl Menu {
         let (o, i) = match kind {
             "red" => ([64.0, 192.0, 32.0, 32.0], [69.0, 197.0, 22.0, 22.0]),
             "black" => ([32.0, 192.0, 32.0, 32.0], [41.0, 201.0, 14.0, 14.0]),
+            "button_up" => ([160.0, 160.0, 32.0, 32.0], [172.0, 172.0, 8.0, 8.0]),
+            "button_down" => ([192.0, 160.0, 32.0, 32.0], [204.0, 172.0, 8.0, 8.0]),
+            "combo_down" => ([32.0, 240.0, 16.0, 16.0], [35.0, 243.0, 10.0, 10.0]),
             _ => ([224.0, 192.0, 32.0, 32.0], [239.0, 207.0, 2.0, 2.0]),
         };
         let (l, t) = (i[0] - o[0], i[1] - o[1]);

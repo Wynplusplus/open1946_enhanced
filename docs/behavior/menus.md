@@ -30,6 +30,10 @@ only (48 grid pixels = `48·height/768`). The look-and-feel textures are in `GUI
   thick.
 - **Plates**: bevels of `basicelements`. Red is 64,192 32×32 / 69,197 22×22; black is
   32,192 32×32 / 41,201 14×14.
+- **Text buttons** (`bevelButtonUP` 160,160 32×32 / 172,172 8×8, pressed `bevelButtonDOWN`
+  192,160 / 204,172) carry black text, moved one pixel right and down while pressed.
+- **Lists and fields** sit in `bevelComboDown` (32,240 16×16 / 35,243 10×10), a light sunken
+  field. Items are black; the chosen item is a black bar with white text (`renderComboList`).
 - **Text**: the runtime draws Windows Arial 10 (`arial10`, bold `arialb10`) in the canvas colour,
   grey 207,208,208 on panels. OpenIL2 uses the install's Lucida Sans, scaled to match.
 
