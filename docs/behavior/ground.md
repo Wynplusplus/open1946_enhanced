@@ -21,8 +21,8 @@ Unit models:
   `.him`/`.sim` string constant).
 
 ## Movement and damage (OpenIL2's own design)
-The runtime's `ChiefGround` with road formations, bridges and collision avoidance is not ported
-yet. OpenIL2's columns:
+The runtime's `ChiefGround` formations, bridges and making way are ported (the sections
+below). The rest is OpenIL2's own:
 - The head moves along the route at the leg's speed (else the lead unit's `SpeedAverage`, ships
   `2·Speed/3.6`), waiting at points with a wait time. Units follow at `1.6·BestSpace` (at least
   12.8 m; ships 250 m; trains 18 m), on the terrain (ships at sea level), facing along the road.
@@ -50,6 +50,22 @@ It drives in one of two formations (`AutoChooseFormation`):
   - `roadWidth` is the narrowest route width over the column's length. Widths over 100 count
     as 60, and bridge points don't count.
   - With only one abreast, the column stays single file.
+
+- **Making way** (states 2 and 3, `CollisionOccured`, `reformForSHIFT`):
+  - **Trigger:** units of two columns run into each other, either friendly or one of them a
+    wreck. OpenIL2 takes footprint circles that overlap, and starts this only for columns not
+    already making way.
+  - **Both columns** go into state 2 for U(47, 72) s each and drive single file at a road edge.
+    Each unit is offset toward the edge, clamped to the half road width less its size.
+  - **Head on** (their road directions more than 90° apart): both keep right and carry on
+    afterwards.
+  - **Same way:** one keeps right, the other left. The one that keeps right is the one whose
+    rival waits less (`waitTime`), or, waiting alike, is faster, or, alike in that too, has
+    the lower name.
+    - Its state 2 ends U(18, 25) s before the other's.
+    - It then stops (state 3) for U(38, 65) s, still at the edge, and so lets the other by.
+    - Then it closes up into its normal formation.
+  - **No alerts:** a column making way doesn't spread out for enemies.
 
 Changing formation takes 10 s: OpenIL2 blends the units' places, where the runtime has each
 unit drive to its new slot.

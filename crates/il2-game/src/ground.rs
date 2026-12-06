@@ -186,10 +186,23 @@ pub struct Column {
     /// far the units have spread into it (0 single file … 1).
     alert: f64,
     spread: f64,
+    /// Making way for another column (`curState` 2): which edge of the road it keeps to, the
+    /// seconds left, and whether it then stops (`curState` 3) for the seconds in `halt`.
+    pass: Option<Pass>,
+    halt: f64,
+    /// How far the units have moved to a road edge: −1 right … 1 left.
+    edge: f64,
     /// Bridges on the road: road distance of the first and last bridge point, the bridge the
     /// road names and the points themselves; the map bridge it resolves to (`None` until known,
     /// `Some(None)` if no bridge lies there).
     bridges: Vec<RoadBridge>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Pass {
+    right: bool,
+    left: f64,
+    brake: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -393,6 +406,9 @@ impl Ground {
                 fixed: false,
                 alert: 0.0,
                 spread: 0.0,
+                pass: None,
+                halt: 0.0,
+                edge: 0.0,
                 bridges: road_bridges(&c.road),
             };
             // A column starts drawn out behind its first point; a ship starts on it
@@ -450,6 +466,9 @@ impl Ground {
                 fixed: true,
                 alert: 0.0,
                 spread: 0.0,
+                pass: None,
+                halt: 0.0,
+                edge: 0.0,
                 bridges: Vec::new(),
             });
         }
@@ -557,6 +576,17 @@ impl Ground {
                 }
                 let at = (col.s - back).max(0.0);
                 let (p0, dir) = point_at(&col.road, at);
+                // Making way: towards the road edge, short of it by the unit's size
+                // (`computePos_Fit`).
+                let side = if col.edge != 0.0 && !c.ship {
+                    let half = road_width(&col.road, at, at) / 2.0;
+                    side + col.edge
+                        * (half
+                            - Self::footprint(c).map_or(5.0, |(lo, hi)| (hi - lo).length() * 0.5))
+                        .max(0.0)
+                } else {
+                    side
+                };
                 let p = p0 + DVec2::new(-dir.y, dir.x) * side;
                 let mut z = if c.ship {
                     0.0
@@ -608,6 +638,10 @@ impl Ground {
                 .units
                 .iter()
                 .any(|u| u.alive && !self.classes[u.class].armed);
+            // A column making way for another keeps to it (`curState` 2 and 3).
+            if col.pass.is_some() || col.halt > 0.0 {
+                return;
+            }
             if col.alert > 0.0 || !with_preys {
                 if col.alert <= 0.0 && std::env::var_os("IL2_TRACE").is_some() {
                     eprintln!("column {} spreads out", col.name);
@@ -689,12 +723,44 @@ impl Ground {
 
     fn step_routes(&mut self, field: &HeightField, bridges: Option<&dyn Bridges>, dt: f64) {
         self.clock += dt;
-        // Formations: alerted columns spread out over 10 s, and close up again after.
+        // Formations: alerted columns spread out over 10 s, and close up again after. Columns
+        // making way keep single file at a road edge, then stop if they are to let the other
+        // by.
+        let mut rng = crate::weapons::Rng::new(self.clock.to_bits() ^ 0x9e37);
         for col in &mut self.columns {
             col.alert = (col.alert - dt).max(0.0);
-            let target = if col.alert > 0.0 { 1.0 } else { 0.0 };
+            if let Some(p) = &mut col.pass {
+                p.left -= dt;
+                if p.left <= 0.0 {
+                    if p.brake {
+                        col.halt = rng.range(38.0, 65.0);
+                    }
+                    col.pass = None;
+                }
+            } else if col.halt > 0.0 {
+                col.halt = (col.halt - dt).max(0.0);
+            }
+            let side = match col.pass {
+                Some(p) => {
+                    if p.right {
+                        -1.0
+                    } else {
+                        1.0
+                    }
+                }
+                None if col.halt > 0.0 => col.edge.signum(),
+                None => 0.0,
+            };
+            let shifted = side != 0.0;
+            let target = if col.alert > 0.0 && !shifted {
+                1.0
+            } else {
+                0.0
+            };
             col.spread += (target - col.spread).clamp(-0.1 * dt, 0.1 * dt);
+            col.edge += (side - col.edge).clamp(-0.1 * dt, 0.1 * dt);
         }
+        self.make_way(&mut rng);
         // Dead ships start going down (`computeSinkingParams` needs the sea depth).
         let mut rng = crate::weapons::Rng::new(self.clock.to_bits());
         for col in &mut self.columns {
@@ -711,6 +777,9 @@ impl Ground {
             }
             if col.wait_left > 0.0 {
                 col.wait_left -= dt;
+                continue;
+            }
+            if col.halt > 0.0 && col.pass.is_none() {
                 continue;
             }
             let len = road_length(&col.road);
@@ -792,6 +861,106 @@ impl Ground {
                     DVec3::ZERO
                 };
                 k += 1;
+            }
+        }
+    }
+
+    /// `ChiefGround.CollisionOccured`: units of two columns run into each other. Both make way
+    /// (`curState` 2) for U(47, 72) s. Meeting head on, both keep right. Going the same way,
+    /// one keeps right and then stops; the other keeps left and goes on. The one that stops is
+    /// the one whose rival waits less, or is faster, or, alike in both, has the lower name. Its
+    /// time runs out U(18, 25) s before the other's. Only friendly columns, or a column
+    /// meeting a wreck, do this; a column already making way doesn't start again.
+    fn make_way(&mut self, rng: &mut crate::weapons::Rng) {
+        let n = self.columns.len();
+        let moving = |c: &Column, cl: &[UnitClass]| {
+            !c.fixed && !c.units.is_empty() && !cl[c.units[0].class].ship
+        };
+        for i in 0..n {
+            for j in i + 1..n {
+                let (a, b) = (&self.columns[i], &self.columns[j]);
+                if !moving(a, &self.classes) || !moving(b, &self.classes) {
+                    continue;
+                }
+                if a.pass.is_some() || b.pass.is_some() {
+                    continue;
+                }
+                // Units that touch: friendly, or one of them a wreck.
+                let touch = a.units.iter().any(|ua| {
+                    b.units.iter().any(|ub| {
+                        (a.army == b.army || !ua.alive || !ub.alive || a.army == 0 || b.army == 0)
+                            && (ua.alive || ub.alive)
+                            && {
+                                let (ra, _) = self.unit_size(ua);
+                                let (rb, _) = self.unit_size(ub);
+                                (ua.pos - ub.pos).truncate().length() < ra + rb
+                            }
+                    })
+                });
+                if !touch {
+                    continue;
+                }
+                let speed = |c: &Column| {
+                    c.units
+                        .iter()
+                        .filter(|u| u.alive)
+                        .map(|u| self.classes[u.class].speed)
+                        .fold(f64::MAX, f64::min)
+                };
+                let (_, da) = point_at(&a.road, a.s);
+                let (_, db) = point_at(&b.road, b.s);
+                let head_on = da.dot(db) < 0.0;
+                // Whether `a` is the one to stop.
+                let a_stops = b.wait_left < a.wait_left
+                    || (b.wait_left == a.wait_left
+                        && (speed(b) > speed(a) || (speed(b) == speed(a) && b.name < a.name)));
+                let t1 = rng.range(47.0, 72.0);
+                let t2 = rng.range(47.0, 72.0);
+                let (pa, pb) = if head_on {
+                    (
+                        Pass {
+                            right: true,
+                            left: t1,
+                            brake: false,
+                        },
+                        Pass {
+                            right: true,
+                            left: t2,
+                            brake: false,
+                        },
+                    )
+                } else {
+                    let lag = rng.range(18.0, 25.0);
+                    let (ta, tb) = if a_stops {
+                        (t1 - lag, t1)
+                    } else {
+                        (t1, t1 - lag)
+                    };
+                    (
+                        Pass {
+                            right: a_stops,
+                            left: ta,
+                            brake: a_stops,
+                        },
+                        Pass {
+                            right: !a_stops,
+                            left: tb,
+                            brake: !a_stops,
+                        },
+                    )
+                };
+                if std::env::var_os("IL2_TRACE").is_some() {
+                    eprintln!(
+                        "columns {} and {} make way ({})",
+                        a.name,
+                        b.name,
+                        if head_on { "head on" } else { "overtaking" }
+                    );
+                }
+                self.columns[i].pass = Some(pa);
+                self.columns[i].halt = 0.0;
+                self.columns[j].pass = Some(pb);
+                self.columns[j].halt = 0.0;
             }
         }
     }
