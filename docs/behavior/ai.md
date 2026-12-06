@@ -634,9 +634,43 @@ the runtime's doubled wait over its own ground is left out.
 
   The bomb has no motor and no lift, so it must come from high: launched from 1.2 km, it
   falls 200 m short at 2.6 km; from 4.8 km it hits.
-- **Not ported**: the ToKG angled torpedo attack (73). As decompiled, the torpedo's gyro turn
-  rotates its velocity by the whole gyro angle every tick while the angle ramps up. That needs
-  checking in the original before porting.
+- **ToKG torpedo attack** (73, `groundAttackTorpedoToKG`).
+  - **Who flies it:** chosen by `AirGroup` when four things hold:
+    - the aircraft class implements `TypeHasToKG` (He 111 H-6 and H-11, the Ju 88 torpedo
+      bombers);
+    - the pilot's skill is at least 2;
+    - the target is a big ship that is not stationary;
+    - the ship's collision radius is over 45 m.
+
+    `Pilot`'s own check for it tests the pilot rather than the aircraft, so it never holds.
+  - **Flight:** at the torpedo's drop speed / 3.7 and its drop height + 10 m, with the plain
+    torpedo attack's height keeping. After 60 ticks it heads out 3 km to the target's beam,
+    on our side of it, at 80 m. Within 4 km of that point it turns at the target.
+  - **Drop window.** It drops when three things hold:
+    - it is more than 1.8 km from the target;
+    - it is closer than the torpedo's reach. The reach is `velocity·traveltime − 10`, at most
+      2.7 km. It shrinks by 8 m for every degree the attack aspect lies beyond 90° off the
+      target's bow, and by 100 m more at skill 2. The aspect is 180° less our heading off the
+      target's, wrapped to ±180°.
+    - the target is within 0.2 rad of our flight path.
+  - **Gyro setting:** at the drop the gyro is set (`ToKGUtils`) from the aspect `a`, the
+    torpedo's drop speed `vd`, drop height `h` and running speed `vr`, and the target's speed
+    `vt`.
+    - The target's speed is passed in knots as `1.95·speed·k`, with `k` = 1.1 at skill 0 and 1,
+      U(0.9, 1.3) at skill 2 and U(1.0, 1.2) at skill 3. It is turned back into m/s with
+      0.514444.
+    - The setting is `lead + asin(vt/vr·sin(lead + a))`, where
+      `lead = atan2(vt·tf·sin a, 2000 − (vd + vt·cos a)·tf)` and `tf = √(2h/g)`.
+    - It is stored as `AircraftState` stores it: clamped to ±50° in 65,535 steps. 0, or no
+      solution, means none.
+
+    A salvo crew also sets a spread angle. It has no effect (`weapons.md`, Torpedoes).
+  - **After the drop:** it moves on a waypoint and flies straight (8).
+  - **No drop:** if it gets within 1.5 km without dropping, it clears the gyro and flies the
+    plain torpedo attack (51).
+  - **Tried:** with skill-2 crews and the F5b torpedo (reach 1,986 m), the window was empty at
+    a 111° aspect, so they fell back on 51. With skill-3 crews and the LTW torpedo, they
+    dropped at 2.6 km with the gyro at −27° to −29°, and two of six torpedoes struck.
 - Never set by the runtime: 68, 75 and 94. Only the He Lerche III uses 69 and 70.
 
 ### Ported so far (`il2-game/src/maneuver.rs`)

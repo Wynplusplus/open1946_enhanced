@@ -53,9 +53,8 @@ What works today through OpenIL2's own designs, and would be replaced by ports o
   ground units the recording destroyed) and `*.TRK` batches play their tracks in turn
   (`formats/ntrk.md`); columns drive their recorded paths; still missing are ship part states and
   joining original servers;
-- AI: the ToKG angled torpedo attack (73), see `behavior/ai.md` "Special attacks"; ground
-  columns' collision handling (`ChiefGround` stepping aside when blocked); the rest of
-  `Maneuver` (with the Hs 293 and Fritz X attacks), `AirGroup`, `ChiefGround` formations and
-  bridges, armed vehicles and ships, and the ships' damage model are ported;
+- AI: ground columns' collision handling (`ChiefGround` stepping aside when blocked); the rest
+  of `Maneuver` (with the Hs 293, Fritz X and ToKG attacks), `AirGroup`, `ChiefGround`
+  formations and bridges, armed vehicles and ships, and the ships' damage model are ported;
 - DGen's own generator logic (front movement, squadron rosters, ranks, awards);
 - the original GUI screens; the ships' collision meshes and deck traffic (`carrier.md`).

@@ -343,6 +343,8 @@ pub struct Maneuver {
     wander_new: DVec3,
     /// Torpedo run: the side we come in from, and the aim's scatter.
     direc: bool,
+    /// The torpedo gyro angle set for the next drop (`AS.torpedoGyroAngle`, degrees, + right).
+    pub torpedo_gyro: f32,
     /// Control steps until the next rocket (`rocketsDelay`).
     rockets_delay: i32,
     /// Diving into the target (`kamikaze`).
@@ -484,6 +486,7 @@ impl Maneuver {
             wander: DVec3::ZERO,
             wander_new: DVec3::ZERO,
             direc: false,
+            torpedo_gyro: 0.0,
             rockets_delay: 0,
             kamikaze: false,
             index: 0,
@@ -803,6 +806,8 @@ fn rot_z(v: DVec3, a: f64) -> DVec3 {
 pub struct GroundTarget {
     pub pos: DVec3,
     pub vel: DVec3,
+    /// Heading, radians anticlockwise from east.
+    pub yaw: f64,
     pub radius: f64,
     pub ship: bool,
     pub fixed: bool,
@@ -1601,7 +1606,7 @@ impl Maneuver {
                     }
                 }
             }
-            43 | 46 | 47 | 50 | 51 | 52 | 71 | 72 => {
+            43 | 46 | 47 | 50 | 51 | 52 | 71 | 72 | 73 => {
                 let Some(gt) = world.ground_target else {
                     self.next_waypoint = true;
                     self.task = TASK_FLY_WAYPOINT;
@@ -1618,6 +1623,8 @@ impl Maneuver {
                     self.ground_attack_cassette(fm, world, gt, dt);
                 } else if self.maneuver == 51 {
                     self.ground_attack_torpedo(fm, world, gt, dt);
+                } else if self.maneuver == 73 {
+                    self.ground_attack_torpedo_tokg(fm, world, gt, dt);
                 } else if self.maneuver == 71 || self.maneuver == 72 {
                     self.ground_attack_guided(fm, world, gt, dt);
                 } else if self.maneuver == 50 {
@@ -3698,9 +3705,136 @@ impl Maneuver {
         self.turn_to_direction(fm, dt);
     }
 
-    /// `groundAttackHS293`: out to 3 km behind the target along its course and 500 m up, then
-    /// at it at 120 m/s, launching the guided bomb 2–6.5 km out with the target within 0.9 rad
-    /// of our flight path, and breaking off once past it.
+    /// `groundAttackTorpedoToKG` (73): a torpedo attack with the gyro angled
+    /// (`TypeHasToKG`). Out 3 km to the target's beam at 80 m, then in at the drop height. It
+    /// drops from beyond 1.8 km, within the torpedo's reach (at most 2.7 km) shortened by 8 m a
+    /// degree the attack is more than 90° off the target's bow (100 m more at skill 2), with the
+    /// target within 0.2 rad of our flight path. The gyro is set so the torpedo meets the target
+    /// (`ToKGUtils`). Closer than 1.5 km without dropping, it turns to the plain torpedo attack.
+    fn ground_attack_torpedo_tokg(
+        &mut self,
+        fm: &mut Fm,
+        world: &World,
+        gt: GroundTarget,
+        dt: f64,
+    ) {
+        let t = world.torpedo.clone();
+        self.max_g = 5.0;
+        self.max_aoa = 8.0;
+        self.set_speed_mode(4);
+        self.sm_const_speed = t.as_ref().map_or(100.0, |t| t.drop_speed / 3.7);
+        let drop_alt = t.as_ref().map_or(50.0, |t| t.drop_altitude + 10.0);
+        let rel = gt.pos - fm.s.pos;
+        if self.first {
+            self.vtarg = gt.pos;
+            self.submaneuver = 0;
+        }
+        if self.submaneuver == 1 && self.sub_man_count == 0 {
+            let mut along = gt.pos - self.vtarg;
+            if along.length() > 1.0e-4 {
+                along = along.normalize();
+            }
+            let mut side = DVec3::new(along.y * 3000.0, -along.x * 3000.0, 0.0);
+            self.direc = side.dot(rel) > 0.0;
+            if self.direc {
+                side = -side;
+            }
+            self.vtarg += side;
+            self.vtarg.z = 80.0;
+        }
+        if self.submaneuver == 2 {
+            self.vtarg = gt.pos;
+            self.vtarg.z = drop_alt;
+            if fm.s.pos.z < 30.0 {
+                self.vtarg.z += 3.0 * (30.0 - fm.s.pos.z);
+            }
+        }
+        let ve = self.vtarg - fm.s.pos;
+        let dist = ve.length();
+        if self.alt < drop_alt - 5.0 {
+            if fm.s.vel.z < 0.0 {
+                fm.s.vel.z += (drop_alt - self.alt) * 0.25;
+            }
+            if self.alt < 8.0 || (self.alt < 20.0 && dist < 75.0) {
+                self.set_maneuver(PULL_UP);
+            }
+        } else if self.alt > drop_alt + 5.0 && self.submaneuver == 1 && fm.s.vel.z > 0.0 {
+            fm.s.vel.z -= 1.0;
+        }
+        match self.submaneuver {
+            0 => {
+                self.sub_man_count += 1;
+                if self.sub_man_count > 60 {
+                    self.submaneuver += 1;
+                    self.sub_man_count = 0;
+                }
+            }
+            1 => {
+                self.set_speed_mode(4);
+                self.sub_man_count += 1;
+                if dist < 4000.0 {
+                    self.submaneuver += 1;
+                    self.sub_man_count = 0;
+                }
+            }
+            2 => {
+                self.set_speed_mode(4);
+                let off = ve.angle_between(fm.s.vel);
+                // The attack's angle off the target's bow: 180° less our heading off its.
+                let ours = fm.s.vel.y.atan2(fm.s.vel.x).to_degrees();
+                let mut aspect = 180.0 - (ours - gt.yaw.to_degrees());
+                if aspect < -180.0 {
+                    aspect += 360.0;
+                } else if aspect > 180.0 {
+                    aspect -= 360.0;
+                }
+                let (v, tt) = t
+                    .as_ref()
+                    .map_or((20.0, 100.0), |t| (t.velocity, t.travel_time));
+                let reach = (v * tt - 10.0).min(2700.0);
+                let mut short = ((aspect.abs() - 90.0) * 8.0).max(0.0);
+                if self.skill == 2 {
+                    short += 100.0;
+                }
+                if dist < reach - short && dist > 1800.0 && off < 0.2 {
+                    let mut k = 1.0;
+                    if self.skill == 2 {
+                        k = self.rnd.range(0.8, 1.2);
+                    } else if self.skill == 3 {
+                        k = self.rnd.range(0.9, 1.1);
+                    }
+                    k += 0.1;
+                    let knots = 1.95 * gt.vel.length() * k;
+                    self.torpedo_gyro = tokg_gyro_angle(t.as_ref(), aspect, knots);
+                    self.bombs_out = true;
+                    self.set_speed_mode(6);
+                    self.next_waypoint = true;
+                    self.push(8);
+                    self.submaneuver += 1;
+                    self.sub_man_count = 0;
+                } else if dist < 1500.0 {
+                    self.torpedo_gyro = 0.0;
+                    self.set_maneuver(51);
+                }
+            }
+            _ => {
+                // Away straight (8) at once.
+                self.set_speed_mode(9);
+                self.push(8);
+                self.pop();
+            }
+        }
+        let mut body = fm.to_body(ve);
+        if self.submaneuver == 3 {
+            body = DVec3::new(1.0, 0.09, if self.sub_man_count < 20 { 0.03 } else { 0.01 });
+            if !self.direc {
+                body.y = -body.y;
+            }
+        }
+        self.ve = body.normalize_or_zero();
+        self.turn_to_direction(fm, dt);
+    }
+
     /// `groundAttackHS293` (71) and `groundAttackFritzX` (72): a run in from 3 km behind the
     /// target and 500 m above it, then the launch from the target's quarter while no earlier
     /// bomb is still being guided.
@@ -5895,5 +6029,40 @@ impl Maneuver {
         if self.subman_delay > 0 {
             self.subman_delay -= 1;
         }
+    }
+}
+
+/// `ToKGUtils.setTorpedoGyroAngle`: the gyro angle (degrees) that brings a torpedo dropped at
+/// `aspect` degrees off the target's bow onto a target making `knots`, from the torpedo's drop
+/// speed and height, its running speed and a 2 km run; then stored as the aircraft state
+/// stores it (`AircraftState.setGyroAngle`: ±50° in 65535 steps; 0 or no solution is none).
+pub fn tokg_gyro_angle(t: Option<&crate::weapons::TorpedoSpec>, aspect: f64, knots: f64) -> f32 {
+    let a = aspect.to_radians();
+    let vt = knots * 0.514444;
+    let (vd, h, vr) = t.map_or((200.0 / 3.6, 40.0, 21.0), |t| {
+        (t.drop_speed / 3.6, t.drop_altitude, t.velocity)
+    });
+    let fall = (2.0 * h / 9.80665).sqrt();
+    let lead = (vt * fall * a.sin()).atan2(2000.0 - (vd + vt * a.cos()) * fall);
+    let turn = (vt / vr * (lead + a).sin()).asin();
+    let g = ((turn + lead).to_degrees()) as f32;
+    if g == 0.0 || g.is_nan() {
+        return 0.0;
+    }
+    let q = (1.0 + 65534.0 * (g.clamp(-50.0, 50.0) + 50.0) / 100.0) as i32;
+    -50.0 + 100.0 * (q - 1) as f32 / 65534.0
+}
+
+#[cfg(test)]
+mod tokg_tests {
+    use super::tokg_gyro_angle;
+
+    #[test]
+    fn gyro_leads_a_moving_ship() {
+        // Beam on (90° off the bow) against a 15 kn ship: the torpedo is aimed ahead of it.
+        let g = tokg_gyro_angle(None, 90.0, 15.0);
+        assert!(g > 10.0 && g < 30.0, "{g}");
+        // Still target: no gyro.
+        assert!(tokg_gyro_angle(None, 90.0, 0.0).abs() < 0.01);
     }
 }

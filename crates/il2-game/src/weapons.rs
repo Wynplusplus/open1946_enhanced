@@ -505,6 +505,20 @@ pub struct TorpedoSpec {
     /// km/h and m.
     pub drop_speed: f64,
     pub drop_altitude: f64,
+    /// Gyro turn rate on entering the water, degrees per runtime tick (0.03 s).
+    pub turn_speed: f32,
+    /// The circling torpedoes (`BombParaTorp`, `BombTorpFFF`): the speed they settle to on
+    /// entering the water, how much the turn rate drops a tick and its floor, and the way
+    /// they turn (−1 left of their run, +1 right).
+    pub circling: Option<Circling>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Circling {
+    pub entry_speed: f64,
+    pub decay: f32,
+    pub min_turn: f32,
+    pub dir: f32,
 }
 
 /// A bomb rack or rocket rail with its remaining rounds.
@@ -533,6 +547,11 @@ pub struct Projectile {
     running: Option<f64>,
     /// Guided rocket bombs steered by an AI aircraft.
     pub guide: Option<Guide>,
+    /// Torpedoes: the gyro angle set on the aircraft that dropped it (`TypeHasToKG`, degrees,
+    /// + right), and the gyro's angle and turn rate now.
+    pub gyro_set: f32,
+    gyro: f32,
+    turn: f32,
 }
 
 impl Projectile {
@@ -573,6 +592,31 @@ pub fn ordnance(classes: &il2_data::Classes, gun: &str) -> Option<OrdnanceSpec> 
             arming_time: num(&p, "armingTime", 1.0).trunc(),
             drop_speed: num(&p, "dropSpeed", 370.0),
             drop_altitude: num(&p, "dropAltitude", 50.0),
+            turn_speed: 0.1,
+            circling: None,
+        })
+        .map(|mut t| {
+            // `Torpedo.surface` and `interpolateTick`.
+            let line = classes.lineage(round);
+            let is = |c: &str| line.iter().any(|l| l == c);
+            if is("BombTorpFFF1") {
+                t.turn_speed = 0.12;
+                t.circling = Some(Circling {
+                    entry_speed: 5.2,
+                    decay: 7.8e-6,
+                    min_turn: 0.0084,
+                    dir: -1.0,
+                });
+            } else if is("BombParaTorp") {
+                t.turn_speed = if is("BombTorpFFF") { 0.1 } else { 0.08 };
+                t.circling = Some(Circling {
+                    entry_speed: 5.0,
+                    decay: 1.0e-5,
+                    min_turn: 0.05,
+                    dir: if is("BombTorp45_36AV_A1") { -1.0 } else { 1.0 },
+                });
+            }
+            t
         });
     let guided = classes.lineage(round).iter().any(|c| c == "RocketBomb");
     let fritz = classes.lineage(round).iter().any(|c| c == "RocketFritzX");
@@ -698,6 +742,9 @@ pub fn release(
                 t: 0.0,
                 running: None,
                 guide: None,
+                gyro_set: 0.0,
+                gyro: 0.0,
+                turn: 0.0,
             });
         } else if sp.rocket {
             // Launch along the aircraft axis at 200 m/s more, a third of the vertical speed kept.
@@ -721,6 +768,9 @@ pub fn release(
                 t: 0.0,
                 running: None,
                 guide: None,
+                gyro_set: 0.0,
+                gyro: 0.0,
+                turn: 0.0,
             });
         } else {
             let k = 0.04;
@@ -756,6 +806,9 @@ pub fn release(
                 t: 0.0,
                 running: None,
                 guide: None,
+                gyro_set: 0.0,
+                gyro: 0.0,
+                turn: 0.0,
             });
         }
     }
@@ -880,6 +933,12 @@ pub fn fly(
                 p.pos = at;
                 p.vel.z = 0.0;
                 p.running = Some(p.t);
+                if let Some(t) = &sp.torpedo {
+                    p.turn = t.turn_speed;
+                    if let Some(c) = t.circling {
+                        p.vel = p.vel.normalize_or_zero() * c.entry_speed;
+                    }
+                }
                 i += 1;
             } else {
                 projectiles.swap_remove(i);
@@ -946,7 +1005,36 @@ pub fn run_torpedoes(
         } else if speed < t.velocity {
             p.vel *= 1.01f64.powf(k);
         }
-        p.pos += p.vel * dt;
+        // The gyro (`Torpedo.interpolateTick`): it turns towards its setting by the turn rate
+        // a tick, or for ever one way on a circling torpedo, and the torpedo runs that far off
+        // its course; its velocity itself is left as it was. At no setting it runs straight.
+        let ticks = (dt / 0.03).round().max(1.0) as i32;
+        let mut step = DVec3::ZERO;
+        for _ in 0..ticks {
+            let mut want = p.gyro_set - p.gyro;
+            if let Some(c) = t.circling {
+                p.turn = (p.turn - c.decay).max(c.min_turn);
+                want = c.dir;
+            }
+            let run = if want != 0.0 {
+                if want < 0.0 {
+                    p.gyro -= p.turn;
+                } else {
+                    p.gyro += p.turn;
+                }
+                let a = -(p.gyro as f64).to_radians();
+                let (sin, cos) = a.sin_cos();
+                DVec3::new(
+                    p.vel.x * cos - p.vel.y * sin,
+                    p.vel.x * sin + p.vel.y * cos,
+                    0.0,
+                )
+            } else {
+                p.vel
+            };
+            step += run * (dt / ticks as f64);
+        }
+        p.pos += step;
         let armed = p.t - since >= t.arming_time;
         let hit = ship_at(p.pos).or_else(|| objects.hit(p.prev, p.pos).map(|(_, at)| at));
         let end = p.t > t.travel_time || !field.is_water(p.pos.x, p.pos.y);

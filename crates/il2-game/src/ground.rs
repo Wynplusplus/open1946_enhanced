@@ -927,6 +927,7 @@ impl Ground {
         Some(crate::maneuver::GroundTarget {
             pos: u.pos,
             vel: u.vel,
+            yaw: u.yaw,
             radius,
             ship,
             fixed: col.fixed,

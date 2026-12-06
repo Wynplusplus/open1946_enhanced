@@ -122,5 +122,27 @@ seconds), `startingspeed` (added along the nose on release), and `dropSpeed` (km
 - It explodes on a ship's hull (the ship's mesh boxes seen from above, 2 m wider) or a map
   object, if it has been in the water for its arming time. Before that it breaks up. It also
   explodes, harmlessly, when its travel time ends or it leaves the water.
-- Not modelled: the `FragileTorps` difficulty checks on entry speed and angle, gyro angles and
-  salvo spread (`TypeHasToKG`), and parachute torpedoes circling.
+- **Gyro** (`interpolateTick`). In the water the torpedo has a gyro angle that moves toward
+  its setting by a turn rate each runtime tick (0.03 s):
+  - The setting comes from the aircraft that dropped it (`TypeHasToKG`, see `ai.md` maneuver
+    73) and is otherwise 0.
+  - Each tick the torpedo moves along its velocity turned by the whole gyro angle (positive is
+    to the right). The velocity itself is never turned.
+  - Once the angle equals its setting exactly, as a 32-bit float, the torpedo moves along its
+    velocity unturned. This is always the case at setting 0. Otherwise the angle goes on
+    stepping across the setting, so the course stays turned.
+  - The turn rate is 0.1° a tick.
+  - Salvo spread (half the spread angle times the round class's `spreadDirection`) changes
+    nothing: no torpedo class sets `spreadDirection`.
+- **Circling torpedoes.** These slow to an entry speed in the water, and their turn rate drops
+  each tick to a floor. They ignore any setting and turn one way for ever, so they run in
+  circles:
+
+  | Class | Entry speed | Turn rate (°/tick) | Drop a tick | Floor | Way |
+  |---|---|---|---|---|---|
+  | `BombTorpFFF1` | 5.2 m/s | 0.12 | 7.8·10⁻⁶ | 0.0084 | left |
+  | `BombTorpFFF` | 5 m/s | 0.1 | 10⁻⁵ | 0.05 | right |
+  | other `BombParaTorp` | 5 m/s | 0.08 | 10⁻⁵ | 0.05 | right; left for `BombTorp45_36AV_A1` |
+
+  As above, each tick moves the torpedo along its velocity turned by the gyro angle.
+- Not modelled: the `FragileTorps` difficulty checks on entry speed and angle.

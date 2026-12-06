@@ -60,6 +60,8 @@ pub struct AiPlane {
     parked_t: f64,
     /// An F4U (`ground_attack_kind`: Tiny Tim attacks).
     f4u: bool,
+    /// The class can angle its torpedoes' gyros (`TypeHasToKG`).
+    tokg: bool,
     /// Left its flight to go home (`setReadyToReturn`: a flight of its own).
     alone: bool,
     /// Control runs seen cut (aileron, elevator, rudder), for the one-off damage rolls.
@@ -396,6 +398,10 @@ impl Traffic {
                     parked_t: 0.0,
                     alone: false,
                     f4u: classes_db.lineage(&wing.class).iter().any(|c| c == "F4U"),
+                    tokg: classes_db
+                        .interfaces(&wing.class)
+                        .iter()
+                        .any(|i| i == "TypeHasToKG"),
                     cut_seen: [false; 3],
                     dead_stick: None,
                     gun_seen: Vec::new(),
@@ -531,6 +537,7 @@ impl Traffic {
                 parked_t: 0.0,
                 alone: false,
                 f4u: false,
+                tokg: false,
                 cut_seen: [false; 3],
                 dead_stick: None,
                 gun_seen: Vec::new(),
@@ -1480,9 +1487,17 @@ impl Traffic {
                             Some((id, gt)) => {
                                 let last =
                                     p.pilot.cur + 1 >= p.pilot.way.len() && gattack.is_some();
+                                // `AirGroup`: a skilled ToKG crew angles its torpedo at a
+                                // big ship under way.
+                                let tokg = p.tokg
+                                    && p.man.skill >= 2
+                                    && gt.ship
+                                    && !gt.fixed
+                                    && gt.radius > 45.0;
                                 match ground_attack_kind(
                                     p,
                                     gt.ship,
+                                    tokg,
                                     gd.armoured(id),
                                     last,
                                     p.sim.pos.z - g,
@@ -1912,6 +1927,16 @@ impl Traffic {
                 );
                 // Guided bombs it launched are steered from here on.
                 for q in &mut projectiles[before..] {
+                    // A torpedo takes the gyro angle the crew set (`TypeHasToKG`).
+                    if q.spec.torpedo.is_some() && p.tokg {
+                        q.gyro_set = p.man.torpedo_gyro;
+                        if std::env::var_os("IL2_TRACE").is_some() {
+                            eprintln!(
+                                "torpedo dropped at {:.0?} with gyro {:.1}°",
+                                p.sim.pos, q.gyro_set
+                            );
+                        }
+                    }
                     if q.spec.guided {
                         if std::env::var_os("IL2_TRACE").is_some() {
                             let t = p
@@ -2348,6 +2373,7 @@ enum GroundOrder {
 fn ground_attack_kind(
     p: &AiPlane,
     ship: bool,
+    tokg: bool,
     armoured: bool,
     last: bool,
     agl: f64,
@@ -2385,7 +2411,9 @@ fn ground_attack_kind(
             return GroundOrder::Attack(if b.spec.fritz { 72 } else { 71 });
         }
         return GroundOrder::Attack(if b.spec.torpedo.is_some() {
-            if ship {
+            if tokg {
+                73
+            } else if ship {
                 51
             } else {
                 43
