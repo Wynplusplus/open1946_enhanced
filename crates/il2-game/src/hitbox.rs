@@ -21,6 +21,8 @@ pub struct Target {
     /// Owner id the bullets carry: 0 the player, 1 + n the AI aircraft n.
     pub id: usize,
     pub pos: DVec3,
+    /// Body to world.
+    pub ori: DQuat,
     pub radius: f64,
     /// World to body.
     inv: DMat4,
@@ -54,6 +56,7 @@ impl Target {
         Target {
             id,
             pos,
+            ori,
             radius,
             inv: DMat4::from_rotation_translation(ori, pos).inverse(),
             chunks,
@@ -65,6 +68,34 @@ impl Target {
     /// from 0.1 m before the impact to 48.9 m beyond (fractions of those 50 m).
     pub fn shot_trace(&self, at: DVec3, dir: DVec3) -> Vec<PartHit> {
         self.trace(at - dir * 0.1, at + dir * 48.9)
+    }
+
+    /// Sample points of the visible chunks, body coordinates: each box's centre and its
+    /// corners pulled 40 % towards it (`collide.rs`).
+    pub fn probes(&self) -> Vec<(usize, DVec3)> {
+        let mut out = Vec::new();
+        for (node, inv, lo, hi) in &self.chunks {
+            let m = inv.inverse();
+            let c = (*lo + *hi) * 0.5;
+            out.push((*node, m.transform_point3(c).as_dvec3()));
+            for k in 0..8 {
+                let corner = Vec3::new(
+                    if k & 1 == 0 { lo.x } else { hi.x },
+                    if k & 2 == 0 { lo.y } else { hi.y },
+                    if k & 4 == 0 { lo.z } else { hi.z },
+                );
+                out.push((*node, m.transform_point3(c.lerp(corner, 0.6)).as_dvec3()));
+            }
+        }
+        out
+    }
+
+    /// Where a visible chunk's node sits, body coordinates.
+    pub fn node_origin(&self, node: usize) -> Option<DVec3> {
+        self.chunks
+            .iter()
+            .find(|c| c.0 == node)
+            .map(|c| c.1.inverse().w_axis.truncate().as_dvec3())
     }
 
     /// Uses the model's collision hulls for the nodes that have any.

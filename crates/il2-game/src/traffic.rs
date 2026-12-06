@@ -737,6 +737,24 @@ impl Traffic {
         }
     }
 
+    /// Whether AI aircraft `n` is on the ground (or a deck).
+    pub fn grounded(&self, n: usize) -> bool {
+        self.planes.get(n).is_some_and(|p| p.sim.on_ground)
+    }
+
+    /// AI aircraft `n`'s node names.
+    pub fn node_names(&self, n: usize) -> Option<&[String]> {
+        let p = self.planes.get(n).filter(|p| !p.removed)?;
+        Some(&self.classes[p.class].assets.rig.names)
+    }
+
+    /// AI aircraft `n` struck something with chunk `name` at `at` (`collide.rs`).
+    pub fn struck(&mut self, n: usize, name: &str, at: DVec3) {
+        if let Some(p) = self.planes.get_mut(n) {
+            crate::collide::struck(&mut p.airframe, &mut p.sim, name, at);
+        }
+    }
+
     /// Damage to AI aircraft `n` (its index) in chunk `node`.
     pub fn shot(&mut self, n: usize, node: usize, tnt: f64) {
         let Some(p) = self.planes.get_mut(n) else {

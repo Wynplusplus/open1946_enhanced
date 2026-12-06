@@ -26,6 +26,8 @@ struct UnitClass {
     gpu: Option<GpuMesh>,
     nodes: Vec<Mat4>,
     boxes: Vec<Option<(Vec3, Vec3)>>,
+    /// Ships: the collision hulls per node (`CollisionObject`), for aircraft striking them.
+    hulls: std::sync::Arc<Vec<Vec<crate::world::Hull>>>,
     /// Typical speed, m/s, and spacing in the column, m.
     speed: f64,
     spacing: f64,
@@ -167,6 +169,8 @@ pub struct Unit {
     pub yaw: f64,
     /// World velocity over the last step, m/s.
     pub vel: DVec3,
+    /// Turn rate over the last step, rad/s (counter-clockwise).
+    pub yaw_rate: f64,
     gpu: Option<GpuMesh>,
     ship: ShipState,
 }
@@ -383,6 +387,7 @@ impl Ground {
                         pos: DVec3::ZERO,
                         yaw: 0.0,
                         vel: DVec3::ZERO,
+                        yaw_rate: 0.0,
                         gpu: None,
                         ship: ShipState::default(),
                     });
@@ -460,6 +465,7 @@ impl Ground {
                     pos: DVec3::new(st.x, st.y, 0.0),
                     yaw,
                     vel: DVec3::ZERO,
+                    yaw_rate: 0.0,
                     gpu: None,
                     ship: ShipState::default(),
                 }],
@@ -846,19 +852,23 @@ impl Ground {
                 }
             }
         }
-        let before: Vec<DVec3> = self
+        let before: Vec<(DVec3, f64)> = self
             .columns
             .iter()
-            .flat_map(|c| c.units.iter().map(|u| u.pos))
+            .flat_map(|c| c.units.iter().map(|u| (u.pos, u.yaw)))
             .collect();
         self.place_all(field, bridges);
         let mut k = 0;
         for col in &mut self.columns {
             for u in &mut col.units {
-                u.vel = if dt > 0.0 {
-                    (u.pos - before[k]) / dt
+                let (pos, yaw) = before[k];
+                (u.vel, u.yaw_rate) = if dt > 0.0 {
+                    let turn = (u.yaw - yaw + std::f64::consts::PI)
+                        .rem_euclid(std::f64::consts::TAU)
+                        - std::f64::consts::PI;
+                    ((u.pos - pos) / dt, turn / dt)
                 } else {
-                    DVec3::ZERO
+                    (DVec3::ZERO, 0.0)
                 };
                 k += 1;
             }
@@ -965,7 +975,8 @@ impl Ground {
         }
     }
 
-    /// The carrier deck under `p` (within 20 m below it): its height and velocity.
+    /// The carrier deck under `p` (within 20 m below it): its height and velocity there
+    /// (the ship's, plus its turn).
     pub fn deck_at(&self, p: DVec3) -> Option<(f64, DVec3)> {
         let mut best: Option<(f64, DVec3)> = None;
         for col in &self.columns {
@@ -981,7 +992,9 @@ impl Ground {
                 if let Some(h) = deck.surface(local.x as f32, local.y as f32, local.z as f32) {
                     let z = u.pos.z + h as f64;
                     if best.is_none_or(|(b, _)| z > b) {
-                        best = Some((z, u.vel));
+                        // The deck turns with the ship.
+                        let spin = DVec3::new(-rel.y, rel.x, 0.0) * u.yaw_rate;
+                        best = Some((z, u.vel + spin));
                     }
                 }
             }
@@ -1227,6 +1240,35 @@ impl Ground {
                 id += 1;
             }
         }
+    }
+
+    /// Collision bodies for the ships (ids as in `targets`): their hulls, posed.
+    pub fn ship_bodies(&self) -> Vec<crate::hitbox::Target> {
+        let mut out = Vec::new();
+        let mut id = ID_BASE;
+        for col in &self.columns {
+            for u in &col.units {
+                let c = &self.classes[u.class];
+                if c.ship && !c.hulls.is_empty() {
+                    let b = current_body(&u.ship, self.clock);
+                    let rot = DQuat::from_rotation_z(u.yaw)
+                        * DQuat::from_rotation_y(b.pitch.to_radians())
+                        * DQuat::from_rotation_x(b.roll.to_radians());
+                    out.push(
+                        crate::hitbox::Target::new(
+                            id,
+                            u.pos - DVec3::new(0.0, 0.0, b.depth),
+                            rot,
+                            &c.nodes,
+                            &c.boxes,
+                        )
+                        .with_hulls(&c.hulls),
+                    );
+                }
+                id += 1;
+            }
+        }
+        out
     }
 
     /// The guns of every ship: (unit id, part, army, gun).
@@ -1645,6 +1687,17 @@ fn unit_class(
         armoured = false;
         (mesh, 40.0 / 3.6, 18.0, false, 0.008)
     };
+    let hulls = std::sync::Arc::new(if ship {
+        crate::world::load_hulls(vfs, &him)
+    } else {
+        Vec::new()
+    });
+    if ship && std::env::var_os("IL2_TRACE").is_some() {
+        eprintln!(
+            "ship {short}: {} collision hulls",
+            hulls.iter().map(Vec::len).sum::<usize>()
+        );
+    }
     let mut loader = Loader::new(vfs);
     let mut mesh = loader.load_hier(&him, false).ok()?;
     mesh.textures = loader.take_images();
@@ -1768,6 +1821,7 @@ fn unit_class(
         gpu: None,
         nodes,
         boxes,
+        hulls,
         speed,
         spacing,
         ship,

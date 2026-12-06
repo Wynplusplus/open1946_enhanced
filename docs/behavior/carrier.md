@@ -25,6 +25,9 @@ OpenIL2: the deck is rasterised once per carrier class from the LOD-0 render mes
 normal is within `acos 0.7` of vertical adds its height to the 1 m cells it covers. The surface under an
 aircraft is the highest such height at most 20 m below its origin and not above it; the ground plane
 there is level. An aircraft standing still on the deck (static friction holding it) moves with the ship.
+The deck's velocity under the aircraft includes the ship's turn (yaw rate × arm). An aircraft
+whose tail the wind over the deck lifts is not held, so it creeps aft under drag at about
+0.15 m/s through the wheel friction.
 
 ## Take-off
 Flights whose first waypoint is `TAKEOFF … <N>_Chief <unit>` start on that ship. The runtime packs
@@ -34,7 +37,8 @@ their aircraft into the `_Park` area's cells (`CellAirField`), at the deck heigh
 
 OpenIL2's layout: per carrier, every aircraft of every flight starting there takes the next slot in
 mission order (the player's flight included). Slots fill rows across the park area from its forward
-edge aft: `span + 1` m apart sideways, `length + 2` m fore and aft. AI aircraft wait 3 + 15 s per slot,
+edge aft: `span + 1` m apart sideways, `length + 2` m fore and aft. A slot needs deck under the
+aircraft's nose, middle and tail. AI aircraft wait 3 + 15 s per slot,
 then take off along the deck.
 
 ## Arrestor wires
@@ -71,5 +75,7 @@ the deck and the hook stops it) and holds the centre line tighter close in (`0.0
 metre of offset). `--test` on a carrier mission also flies this: the AI F4F-3 and SBD-3 trap on the
 CVE-55 and park on the deck.
 
-Not yet in OpenIL2: the landing pattern (`landWay`), deck parking after landing, the drawn wire, ship
-rocking and the collision mesh.
+Aircraft strike the ship's collision hulls (`damage.md`, "Collisions").
+
+Not yet in OpenIL2: deck parking after landing (the runtime removes landed AI after 25 s
+anyway), the drawn wire and ship rocking.

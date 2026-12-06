@@ -171,7 +171,12 @@ impl Deck {
             return None;
         }
         let y = (col as f32 - 0.5 * (per_row as f32 - 1.0)) * dy;
-        let z = self.surface(x, y, f.w_axis.z + 1.0).unwrap_or(f.w_axis.z);
+        // Deck under its nose, middle and tail, or no slot.
+        let top = f.w_axis.z + 1.0;
+        let z = self.surface(x, y, top)?;
+        for dx in [-0.5 * length, 0.5 * length] {
+            self.surface(x + dx, y, top)?;
+        }
         Some((Vec3::new(x, y, z), heading))
     }
 

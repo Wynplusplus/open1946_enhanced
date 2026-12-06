@@ -57,4 +57,4 @@ What works today through OpenIL2's own designs, and would be replaced by ports o
   formations, bridges and making way, armed vehicles and ships, and the ships' damage model
   are ported;
 - DGen's own generator logic (front movement, squadron rosters, ranks, awards);
-- the original GUI screens; the ships' collision meshes and deck traffic (`carrier.md`).
+- the original GUI screens; the drawn arrestor wire and ship rocking (`carrier.md`).

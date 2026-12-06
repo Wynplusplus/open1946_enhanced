@@ -3,6 +3,7 @@ mod airframe;
 mod audio;
 mod blast;
 mod cockpit;
+mod collide;
 mod damage;
 mod deck;
 mod defence_table;
@@ -800,6 +801,7 @@ struct Game {
     view: view::WorldView,
     env: il2_render::Environment,
     combat: Combat,
+    collisions: collide::Collisions,
     vfs: Arc<il2_vfs::Vfs>,
     audio: audio::Audio,
     hud: hud::Hud,
@@ -1571,6 +1573,66 @@ impl Game {
             );
             self.combat
                 .step(&mut self.sim, &triggers, field, &mut self.view, &targets);
+            // Aircraft striking aircraft and ships (not while replaying a track).
+            if self.playback.is_none() {
+                let ships = self
+                    .ground
+                    .as_ref()
+                    .map(|g| g.ship_bodies())
+                    .unwrap_or_default();
+                let traffic = self.traffic.as_ref();
+                let names = |id: usize| -> Option<&[String]> {
+                    if id == 0 {
+                        Some(&self.assets.rig.names)
+                    } else {
+                        traffic.and_then(|t| t.node_names(id - 1))
+                    }
+                };
+                let bodies: Vec<collide::Collider> = targets
+                    .iter()
+                    .filter(|t| t.id < ground::ID_BASE && t.hulls.is_some())
+                    .filter_map(|t| {
+                        Some(collide::Collider {
+                            target: t,
+                            names: Some(names(t.id)?),
+                            // On the ground, or settling onto a deck.
+                            grounded: (if t.id == 0 {
+                                self.sim.on_ground
+                            } else {
+                                traffic.is_some_and(|tr| tr.grounded(t.id - 1))
+                            }) || self
+                                .ground
+                                .as_ref()
+                                .and_then(|g| g.deck_at(t.pos))
+                                .is_some_and(|(h, _)| t.pos.z - h < 4.0),
+                        })
+                    })
+                    .chain(ships.iter().map(|t| collide::Collider {
+                        target: t,
+                        names: None,
+                        grounded: false,
+                    }))
+                    .collect();
+                let strikes: Vec<(usize, String, DVec3)> = self
+                    .collisions
+                    .step(&bodies)
+                    .into_iter()
+                    .filter_map(|s| {
+                        let t = targets.iter().find(|t| t.id == s.id)?;
+                        let at = t.node_origin(s.node).unwrap_or(DVec3::ZERO);
+                        let name = names(s.id)?.get(s.node)?.clone();
+                        Some((s.id, name, at))
+                    })
+                    .collect();
+                drop(bodies);
+                for (id, name, at) in strikes {
+                    if id == 0 {
+                        collide::struck(&mut self.airframe, &mut self.sim, &name, at);
+                    } else if let Some(t) = self.traffic.as_mut() {
+                        t.struck(id - 1, &name, at);
+                    }
+                }
+            }
             // Torpedoes run in the water against the ships.
             let ships = self.ground.as_ref();
             let booms = weapons::run_torpedoes(
@@ -3395,6 +3457,7 @@ fn main() {
         view,
         env,
         combat: Combat::new(guns.clone(), stores.clone()),
+        collisions: Default::default(),
         audio: audio::Audio::start(),
         hud: hud::Hud::new(&args.root.join("lib/fonts/LucidaSansRegular.ttf")),
         vfs: Arc::new(vfs),

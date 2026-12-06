@@ -102,6 +102,31 @@ belongs to the first entry of the runtime's part list its name starts with: `Aro
 - A hard **collision** (`msgCollision`) applies four damage levels at once. Structural failure
   and ground strikes use it.
 
+### Collisions
+**Verified** (the response) from the runtime's aircraft collision handling; the detection is
+OpenIL2's own.
+
+When an aircraft's chunk strikes another aircraft or a ship (`Aircraft.msgCollision`):
+- a `PilotN` or `HeadN` chunk kills crew member N;
+- any other chunk takes four damage levels;
+- the blow turns the aircraft: `p × (−v̂·2000/mass)` is added to its rotation rate, where `p`
+  is the chunk's position and `v̂` the direction of flight, both in body axes.
+
+Both aircraft of a mid-air collision take this, each on its own chunk.
+
+The runtime tests the two meshes against each other natively. OpenIL2 does it this way:
+- **Probes.** Each tick it takes sample points of every visible chunk of each aircraft: the
+  chunk box's centre, and its corners pulled 40 % inward.
+- **Trace.** It traces each point's motion over the tick, relative to the other body, through
+  that body's collision hulls (`formats/msh.md`). Chunks without hulls don't count.
+- **Exceptions:**
+  - two aircraft both on the ground don't collide, because OpenIL2's deck park is tighter
+    than the runtime's;
+  - an aircraft on (or within 4 m above) a deck doesn't strike its ship, because the deck
+    surface comes from the drawn mesh;
+  - the gear never strikes a ship;
+  - nothing collides while a track replays.
+
 ### Bullet hits
 **Verified** from the runtime's aircraft shot handling.
 - A round's energy is `½·m·v²` with `v` its speed relative to the aircraft; high-explosive rounds
