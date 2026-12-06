@@ -404,9 +404,40 @@ at a random member of each enemy flight it hasn't seen (`commonCheck`):
   - the target is within the light's range (below);
   - the own airframe doesn't hide it (below).
 
-A sighting is shared with friendly flights within 12 km, and flights beyond 20 km are dropped.
-Fighters attack the nearest aircraft of a flight they know (in the runtime `AirGroup` picks
-target groups and assigns targets per aircraft; that part is still to port).
+A sighting is shared (`informOtherGroupsNearBy`):
+- Our escorts take the enemy as their target flight, without an opening attack.
+- Other friendly flights within 12 km just learn of it.
+
+The flight that saw it gets a fresh opening attack (`bInitAttack`). Flights beyond 20 km are
+dropped. Each change works out the flight's `enemyFighters` and `outNum` again
+(`setEnemyFighters`): the first known enemy fighter flight, in the order they became known, and
+its size minus ours.
+
+### The flight's air attack (`AirGroup.update`, `setTaskAndManeuver` task 3)
+
+- **Who attacks:**
+  - fighters with guns, carrying no more than 220 kg of stores and ammunition
+    (`getWeaponMass`);
+  - attack aircraft without bombs, only at flights that aren't fighters;
+  - bombers only defend.
+- **Target** (`setAAttackObject`). A pilot keeps its target while it flies and is within 4 km.
+  Otherwise the flight gives it one: a random aircraft of its target flight (`targetGroup`: a
+  waypoint's named flight, or the one an escorted flight saw). Without one, the nearest known
+  enemy flight with an aircraft still fit to fight (`chooseTargetGroup`, by leader position).
+  OpenIL2 draws only among the fit aircraft.
+- **Corridor** (`inCorridor`). Outside 25 km of the current route leg the flight keeps to the
+  route; towards a landing waypoint the limit is 3 km. A target more than 2.5 km off towards a
+  landing is left alone too.
+- **Starting the attack:** stores are released (`bombsOut`).
+  - The leader's first attack on fighters is the opening attack (`groupLove`).
+  - Otherwise against fighters: an energy attack (62) when our `VmaxH·0.94` beats theirs and
+    we are over 1 km away or 10 m/s faster; else a dogfight (27).
+  - Attack aircraft and bombers are attacked with the bomber passes.
+- **Ending:** the attack ends when nobody in the flight can fight on (`somebodyAttacks`: a
+  leader or lone pilot, fit, with gun ammunition). The flight then holds off a new attack for
+  90 group updates (`timeOutForTaskSwitch`). The runtime updates one flight per tick, so that
+  is 90·(flights + 2) ticks. The runtime's push of maneuver 57 on the wingmen at that moment
+  is left out.
 
 **Light** (`Sun`). Each source's log brightness `zLight(z)`, for its direction's height `z`:
 - above −0.104: `12.9364 − 1.43485/(z + 0.22759545)`;

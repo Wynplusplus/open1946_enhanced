@@ -165,8 +165,9 @@ pub struct Other {
     pub conspicuous: bool,
     pub bright: bool,
     pub firing: bool,
-    /// Load factor (g).
+    /// Load factor (g), and top speed at the best height (`VmaxH`, m/s).
     pub overload: f64,
+    pub vmax_h: f64,
 }
 
 /// What the world offers a pilot this tick.

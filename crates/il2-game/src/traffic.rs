@@ -105,6 +105,15 @@ pub struct Traffic {
     /// (`convPoint`).
     out_num: HashMap<String, i32>,
     conv: HashMap<String, HashMap<usize, (DVec3, usize, u64)>>,
+    /// Per flight: its enemy flights in the order they became known (`enemies`), whether the
+    /// first fighter flight among them is set (`enemyFighters`), the flight it was sent
+    /// after (`targetGroup`), whether it is in an air attack (task 3), and how long it holds
+    /// off a new one (`timeOutForTaskSwitch`, s).
+    enemy_order: HashMap<String, Vec<String>>,
+    enemy_fighters: std::collections::HashSet<String>,
+    target_group: HashMap<String, String>,
+    air_attack: std::collections::HashSet<String>,
+    hold: HashMap<String, f64>,
     /// Flights in a ground attack (`AirGroup` task `ATTACK_GROUND`) and how they find targets.
     gtarg: HashMap<String, GTarg>,
     /// Airfields holding their runway for an aircraft cleared to land (`landingRequest`,
@@ -227,6 +236,11 @@ impl Traffic {
             light_t: 0.0,
             out_num: HashMap::new(),
             conv: HashMap::new(),
+            enemy_order: HashMap::new(),
+            enemy_fighters: Default::default(),
+            target_group: HashMap::new(),
+            air_attack: Default::default(),
+            hold: HashMap::new(),
             player_look: (false, false, false),
             gtarg: HashMap::new(),
             landing_hold: HashMap::new(),
@@ -473,6 +487,11 @@ impl Traffic {
             light_t: 0.0,
             out_num: HashMap::new(),
             conv: HashMap::new(),
+            enemy_order: HashMap::new(),
+            enemy_fighters: Default::default(),
+            target_group: HashMap::new(),
+            air_attack: Default::default(),
+            hold: HashMap::new(),
             player_look: (false, false, false),
             gtarg: HashMap::new(),
             landing_hold: HashMap::new(),
@@ -587,6 +606,45 @@ impl Traffic {
     }
 
     /// Position, velocity and army of every AI aircraft still flying.
+    /// `AirGroup.update`, air task: the attack ends once nobody in the flight can fight on
+    /// (`somebodyAttacks`: a leader or lone pilot, fit, with ammunition), and the flight then
+    /// holds off a new attack for 90 group updates (one flight is updated per tick).
+    fn air_attack_end(&mut self, others: &[crate::maneuver::Other], flights: f64, dt: f64) {
+        for h in self.hold.values_mut() {
+            *h -= dt;
+        }
+        let wings: Vec<String> = self.air_attack.iter().cloned().collect();
+        for w in wings {
+            let mates: Vec<(usize, &AiPlane)> = self
+                .planes
+                .iter()
+                .enumerate()
+                .filter(|(_, q)| q.wing == w && !q.removed)
+                .collect();
+            let fighting = mates
+                .iter()
+                .any(|(_, q)| q.man.task == crate::maneuver::TASK_ATTACK_AIR);
+            let wingman = |q: &AiPlane| {
+                q.slot % 2 == 1
+                    && self.enemy_fighters.contains(&w)
+                    && mates
+                        .iter()
+                        .any(|(_, l)| l.slot + 1 == q.slot && !l.sim.structure.destroyed)
+            };
+            let able = mates.iter().any(|&(k, q)| {
+                !wingman(q)
+                    && others.iter().any(|o| o.id == 1 + k && o.ok)
+                    && q.guns.iter().any(|g| g.trigger < 2 && g.ammo > 0)
+            });
+            if !able {
+                self.hold.insert(w.clone(), 90.0 * (flights + 2.0) * dt);
+                self.air_attack.remove(&w);
+            } else if !fighting {
+                self.air_attack.remove(&w);
+            }
+        }
+    }
+
     /// `AirGroup.update`, ground task: the attack ends when nobody is at it any more, someone
     /// has made 7 passes or the targets are all gone; the flight returns to its route past the
     /// attack waypoint.
@@ -726,6 +784,62 @@ impl Traffic {
         }
     }
 
+    /// `AirGroupList.addAirGroup(enemies)` and `setEnemyFighters`.
+    fn know(&mut self, mine: &str, theirs: &str, others: &[crate::maneuver::Other]) {
+        if self
+            .known
+            .entry(mine.to_owned())
+            .or_default()
+            .insert(theirs.to_owned())
+        {
+            self.enemy_order
+                .entry(mine.to_owned())
+                .or_default()
+                .push(theirs.to_owned());
+        }
+        self.set_enemy_fighters(mine, others);
+    }
+
+    /// `AirGroupList.delAirGroup(enemies)` and `setEnemyFighters`.
+    fn forget(&mut self, mine: &str, theirs: &str, others: &[crate::maneuver::Other]) {
+        if let Some(k) = self.known.get_mut(mine) {
+            k.remove(theirs);
+        }
+        if let Some(o) = self.enemy_order.get_mut(mine) {
+            o.retain(|w| w != theirs);
+        }
+        if self.target_group.get(mine).is_some_and(|w| w == theirs) {
+            self.target_group.remove(mine);
+        }
+        self.set_enemy_fighters(mine, others);
+    }
+
+    /// `AirGroup.setEnemyFighters`: the first known enemy flight of fighters, and how many
+    /// more they are than we (`outNum`).
+    fn set_enemy_fighters(&mut self, mine: &str, others: &[crate::maneuver::Other]) {
+        let size = |w: &str| others.iter().filter(|o| o.wing == w && o.ok).count() as i32;
+        let first = self.enemy_order.get(mine).and_then(|ws| {
+            ws.iter()
+                .find(|w| {
+                    others
+                        .iter()
+                        .find(|o| &o.wing == *w && o.ok)
+                        .is_some_and(|o| o.fighter)
+                })
+                .cloned()
+        });
+        match first {
+            Some(w) => {
+                self.out_num.insert(mine.to_owned(), size(&w) - size(mine));
+                self.enemy_fighters.insert(mine.to_owned());
+            }
+            None => {
+                self.out_num.insert(mine.to_owned(), 0);
+                self.enemy_fighters.remove(mine);
+            }
+        }
+    }
+
     /// The map's latitude (`WORLDPOS DECLIN`), for the sun and moon.
     pub fn set_latitude(&mut self, lat: f64) {
         self.sky.2 = lat;
@@ -823,10 +937,18 @@ impl Traffic {
                 .map(|o| o.pos)
         };
         let wings: HashSet<&str> = others.iter().map(|o| o.wing.as_str()).collect();
-        for (w, set) in self.known.iter_mut() {
+        let mut drop = Vec::new();
+        for (w, set) in self.known.iter() {
             if let Some(me) = lead_pos(w) {
-                set.retain(|e| lead_pos(e).is_some_and(|p| (p - me).length_squared() < 4.0e8));
+                for e in set {
+                    if !lead_pos(e).is_some_and(|p| (p - me).length_squared() < 4.0e8) {
+                        drop.push((w.clone(), e.clone()));
+                    }
+                }
             }
+        }
+        for (w, e) in drop {
+            self.forget(&w, &e, others);
         }
         let mut seen: Vec<(String, String)> = Vec::new();
         let mut candidates: Vec<(usize, crate::maneuver::Other, String)> = Vec::new();
@@ -879,25 +1001,39 @@ impl Traffic {
             }
         }
         for (mine, enemy) in seen {
+            if self.known.get(&mine).is_some_and(|k| k.contains(&enemy)) {
+                continue;
+            }
             let me = lead_pos(&mine);
             let army = others.iter().find(|o| o.wing == mine).map(|o| o.army);
-            self.known
-                .entry(mine.clone())
-                .or_default()
-                .insert(enemy.clone());
-            for o in others {
-                if Some(o.army) != army || o.wing == mine {
-                    continue;
-                }
-                if let (Some(a), Some(b)) = (me, lead_pos(&o.wing)) {
-                    if (b - a).length_squared() < 1.44e8 {
-                        self.known
-                            .entry(o.wing.clone())
-                            .or_default()
-                            .insert(enemy.clone());
-                    }
+            // `informOtherGroupsNearBy`: our escorts are sent after it without an opening
+            // attack; other friendly flights within 12 km learn of it.
+            let mut friends: Vec<String> = others
+                .iter()
+                .filter(|o| Some(o.army) == army && o.wing != mine)
+                .map(|o| o.wing.clone())
+                .collect();
+            friends.sort();
+            friends.dedup();
+            for f in friends {
+                let escort = self.planes.iter().any(|q| {
+                    q.wing == f
+                        && q.man
+                            .air_client
+                            .is_some_and(|c| others.iter().any(|o| o.id == c && o.wing == mine))
+                });
+                let near = matches!((me, lead_pos(&f)), (Some(a), Some(b)) if (b - a).length_squared() < 1.44e8);
+                if escort {
+                    self.know(&f, &enemy, others);
+                    self.target_group.insert(f.clone(), enemy.clone());
+                    self.opened.insert(f);
+                } else if near {
+                    self.know(&f, &enemy, others);
                 }
             }
+            self.know(&mine, &enemy, others);
+            // `bInitAttack`: a new sighting brings a fresh opening attack.
+            self.opened.remove(&mine);
         }
     }
 
@@ -1011,6 +1147,7 @@ impl Traffic {
                 bright: self.player_look.1,
                 firing: self.player_look.2,
                 overload: 1.0,
+                vmax_h: 160.0,
             });
         }
         for (n, p) in self.planes.iter().enumerate() {
@@ -1047,6 +1184,7 @@ impl Traffic {
                 bright: looks(&p.sim.systems, p.guns.iter().any(|g| g.firing)).1,
                 firing: p.guns.iter().any(|g| g.firing && g.trigger < 2),
                 overload: p.sim.overload,
+                vmax_h: p.sim.ac.vmax_h,
             });
         }
         self.update_light();
@@ -1108,6 +1246,8 @@ impl Traffic {
         if player.3 {
             friends.push((0, player.0, player.2));
         }
+        let mut know_later: Vec<(String, String)> = Vec::new();
+        let flights_n = members.len().max(1) as f64;
         for (n, p) in self.planes.iter_mut().enumerate() {
             if p.removed {
                 continue;
@@ -1201,10 +1341,9 @@ impl Traffic {
                             if (o.pos - p.sim.pos).length_squared() < 1.44e8 {
                                 if o.army != p.army {
                                     if fighter || p.stormovik {
-                                        self.known
-                                            .entry(p.wing.clone())
-                                            .or_default()
-                                            .insert(wing.clone());
+                                        let mine = p.wing.clone();
+                                        self.target_group.insert(mine.clone(), wing.clone());
+                                        know_later.push((mine, wing.clone()));
                                     }
                                 } else if fighter
                                     && !p.stores.iter().any(|s| s.count > 0)
@@ -1341,7 +1480,17 @@ impl Traffic {
                 }
                 let known = self.known.get(&p.wing).cloned().unwrap_or_default();
                 let before = p.man.target;
-                decide(p, fighter, bullet_speed.is_some(), &others, &known);
+                let ctx = AttackCtx {
+                    order: self.enemy_order.get(&p.wing).cloned().unwrap_or_default(),
+                    target_group: self.target_group.get(&p.wing).cloned(),
+                    hold: self.hold.get(&p.wing).is_some_and(|&h| h > 0.0),
+                    opening: !self.opened.contains(&p.wing),
+                    enemy_fighters: self.enemy_fighters.contains(&p.wing),
+                };
+                decide(p, fighter, bullet_speed.is_some(), &others, &known, &ctx);
+                if p.man.task == crate::maneuver::TASK_ATTACK_AIR {
+                    self.air_attack.insert(p.wing.clone());
+                }
                 // `AirGroup.setTaskAndManeuver`, first attack on fighters (`bInitAttack`): the
                 // leader's opening move and the flight's cover come from `groupLove`.
                 if let (Some(net), Some(t)) = (self.love.as_deref(), p.man.target) {
@@ -1395,7 +1544,11 @@ impl Traffic {
                     torpedo: torpedo.clone(),
                     over_water: field.is_water(p.sim.pos.x, p.sim.pos.y),
                     cloud_height: self.clouds.1,
-                    attack_object: attack_object(p, &others, &self.known),
+                    attack_object: {
+                        let order = self.enemy_order.get(&p.wing).cloned().unwrap_or_default();
+                        let tg = self.target_group.get(&p.wing).cloned();
+                        attack_object(p, &others, &order, tg.as_ref())
+                    },
                     has_bombs,
                     small_bombs,
                     has_rockets,
@@ -1737,6 +1890,10 @@ impl Traffic {
                 }
             }
         }
+        for (mine, theirs) in know_later {
+            self.know(&mine, &theirs, &others);
+        }
+        self.air_attack_end(&others, flights_n, dt);
         self.ground_attack_end(group_end);
         // The flights' cover orders (`coverClose` …), applied to the other aircraft in place
         // order.
@@ -1782,39 +1939,14 @@ impl Traffic {
                     }
                 }
                 crate::maneuver::Message::LostFlight { me, target } if me >= 1 => {
-                    let Some(mine) = self.planes.get(me - 1).map(|p| p.wing.clone()) else {
-                        continue;
-                    };
-                    if let Some(theirs) = others
+                    let mine = self.planes.get(me - 1).map(|p| p.wing.clone());
+                    let theirs = others
                         .iter()
                         .find(|o| o.id == target)
-                        .map(|o| o.wing.clone())
-                    {
-                        if let Some(k) = self.known.get_mut(&mine) {
-                            k.remove(&theirs);
-                        }
+                        .map(|o| o.wing.clone());
+                    if let (Some(m), Some(t)) = (mine, theirs) {
+                        self.forget(&m, &t, &others);
                     }
-                    // `setEnemyFighters`: the first known enemy flight of fighters, and how
-                    // many more they are than we.
-                    let size =
-                        |w: &str| others.iter().filter(|o| o.wing == w && o.ok).count() as i32;
-                    let out = self
-                        .known
-                        .get(&mine)
-                        .and_then(|k| {
-                            let mut ws: Vec<&String> = k.iter().collect();
-                            ws.sort();
-                            ws.into_iter()
-                                .find(|w| {
-                                    others
-                                        .iter()
-                                        .find(|o| &o.wing == *w && o.ok)
-                                        .is_some_and(|o| o.fighter)
-                                })
-                                .cloned()
-                        })
-                        .map_or(0, |w| size(&w) - size(&mine));
-                    self.out_num.insert(mine, out);
                 }
                 crate::maneuver::Message::ShotAt { target, from } if target >= 1 => {
                     let army_from = if from == 0 {
@@ -1866,12 +1998,24 @@ impl Traffic {
 /// The task layer (`Pilot.setPriorities` / `setManeuverByTask`), until `AirGroup` and the
 /// native defence tables are ported: defend when the danger felt passes the skill threshold,
 /// fighters with ammunition attack the nearest enemy they see, otherwise fly the route.
+/// The flight's side of an aircraft's air-attack decision (`AirGroup`).
+struct AttackCtx {
+    order: Vec<String>,
+    target_group: Option<String>,
+    /// `timeOutForTaskSwitch` running: no new attack.
+    hold: bool,
+    /// `bInitAttack`: the opening attack is still to come.
+    opening: bool,
+    enemy_fighters: bool,
+}
+
 fn decide(
     p: &mut AiPlane,
     fighter: bool,
     has_guns: bool,
     others: &[crate::maneuver::Other],
     known: &std::collections::HashSet<String>,
+    ctx: &AttackCtx,
 ) {
     use crate::maneuver::*;
     let n = p.man.task;
@@ -1990,23 +2134,40 @@ fn decide(
         // A maneuver under way finishes before the next task.
         return;
     }
-    // A fighter group goes for the flights it has seen (`AirGroup` attack task): the nearest
-    // aircraft of a known enemy flight, kept while it flies.
+    // `AirGroup.update`, route task: fighters fit to fight and not loaded over 220 kg go for
+    // the flights they know; attack aircraft without bombs go for flights other than fighters;
+    // bombers don't. A pilot keeps its target while it flies and is within 4 km, else the
+    // flight hands out another (`setAAttackObject`).
+    let has_bombs = p.stores.iter().any(|s| s.trigger == 3 && s.count > 0);
+    let wants = if fighter {
+        has_guns && weapon_mass(p) <= 220.0
+    } else {
+        p.stormovik && has_guns && !has_bombs
+    };
     let keep = p.man.target.filter(|t| {
-        others
-            .iter()
-            .any(|o| o.id == *t && o.ok && known.contains(&o.wing))
+        others.iter().any(|o| {
+            o.id == *t && o.ok && known.contains(&o.wing) && (o.pos - p.sim.pos).length() <= 4000.0
+        })
     });
-    let pick = keep.map(|t| (t, true)).or_else(|| {
-        others
+    let pick = if !wants || ctx.hold {
+        None
+    } else {
+        keep.or_else(|| attack_object(p, others, &ctx.order, ctx.target_group.as_ref()))
+            .map(|t| (t, true))
+    };
+    // Out of the route's corridor (or far off it towards a landing) the flight keeps to the
+    // route.
+    let pick = pick.filter(|&(t, _)| {
+        let far = others
             .iter()
-            .filter(|o| o.ok && o.army != p.army && known.contains(&o.wing))
-            .min_by(|a, b| {
-                (a.pos - p.sim.pos)
-                    .length_squared()
-                    .total_cmp(&(b.pos - p.sim.pos).length_squared())
-            })
-            .map(|o| (o.id, true))
+            .find(|o| o.id == t)
+            .is_some_and(|o| (o.pos - p.sim.pos).length() > 2500.0);
+        in_corridor(p)
+            && !(far
+                && p.pilot
+                    .way
+                    .get(p.pilot.cur)
+                    .is_some_and(|w| w.kind == "LANDING"))
     });
     match pick {
         // `AirGroup.isWingman`: an odd-numbered aircraft whose leader just ahead still flies
@@ -2018,9 +2179,7 @@ fn decide(
                 && p.man
                     .leader
                     .is_some_and(|l| others.iter().any(|o| o.id == l && o.ok))
-                && others
-                    .iter()
-                    .any(|o| o.ok && o.fighter && o.army != p.army && known.contains(&o.wing)) =>
+                && ctx.enemy_fighters =>
         {
             if !matches!(p.man.get_maneuver(), 65 | 74 | 76 | 53) {
                 p.man.set_task(TASK_DEFENDING);
@@ -2028,7 +2187,8 @@ fn decide(
                 p.man.wingman_attacks();
             }
         }
-        Some((id, _)) if fighter && has_guns => {
+        Some((id, _)) => {
+            p.man.bombs_out = true;
             p.man.target = Some(id);
             p.man.set_task(TASK_ATTACK_AIR);
             p.man.clear_stack();
@@ -2054,6 +2214,16 @@ fn decide(
                     } else {
                         p.man.attack_bombers(&t, cannon, speed);
                     }
+                }
+                // The opening attack on fighters is the leader's (`groupLove`, below); after
+                // it a faster fighter with room to spare (or the speed) goes for an energy
+                // attack (62), else a dogfight.
+                Some(t) if !(p.slot == 0 && ctx.opening) => {
+                    let d = (t.pos - p.sim.pos).length();
+                    let energy = p.sim.ac.vmax_h * 0.94 > t.vmax_h
+                        && (d > 1000.0 || p.sim.vel.length() > t.vel.length() + 10.0);
+                    p.man
+                        .set_maneuver(if energy { ENERGY_ATTACK } else { ATTACK });
                 }
                 _ => p.man.set_maneuver(ATTACK),
             }
@@ -2182,23 +2352,77 @@ fn wait_group(p: &mut AiPlane, mates: &[(usize, usize, i32, bool)]) -> bool {
     }
 }
 
-/// `AirGroup.setAAttackObject`, as OpenIL2 has it: the nearest aircraft of an enemy flight
-/// we have seen.
+/// `AirGroup.setAAttackObject`: the flight's target flight (`targetGroup`), else the nearest
+/// known enemy flight with an aircraft still fit to fight (`chooseTargetGroup`, preference "any";
+/// stormoviks only take non-fighters), then a random aircraft of it (`chooseTarget`).
 fn attack_object(
-    p: &AiPlane,
+    p: &mut AiPlane,
     others: &[crate::maneuver::Other],
-    known: &HashMap<String, std::collections::HashSet<String>>,
+    order: &[String],
+    target_group: Option<&String>,
 ) -> Option<usize> {
-    let seen = known.get(&p.wing)?;
-    others
+    let alive = |w: &str| {
+        others
+            .iter()
+            .any(|o| o.wing == w && o.ok && o.army != p.army)
+    };
+    let fighters = |w: &str| others.iter().any(|o| o.wing == w && o.fighter);
+    let group = target_group.filter(|w| alive(w)).cloned().or_else(|| {
+        order
+            .iter()
+            .filter(|w| alive(w) && !(p.stormovik && !p.man.fighter && fighters(w)))
+            .min_by(|a, b| {
+                let d = |w: &str| {
+                    others
+                        .iter()
+                        .filter(|o| o.wing == w)
+                        .min_by_key(|o| o.id)
+                        .map_or(f64::MAX, |o| (o.pos - p.sim.pos).length_squared())
+                };
+                d(a).total_cmp(&d(b))
+            })
+            .cloned()
+    })?;
+    let members: Vec<usize> = others
         .iter()
-        .filter(|o| o.ok && o.army != p.army && seen.contains(&o.wing))
-        .min_by(|a, b| {
-            (a.pos - p.sim.pos)
-                .length_squared()
-                .total_cmp(&(b.pos - p.sim.pos).length_squared())
-        })
+        .filter(|o| o.wing == group && o.ok)
         .map(|o| o.id)
+        .collect();
+    let k = p.man.rnd.int(0, members.len() as i32 - 1) as usize;
+    members.get(k).copied()
+}
+
+/// `AirGroup.inCorridor`: within 25 km (3 km towards a landing) of the current route leg.
+fn in_corridor(p: &AiPlane) -> bool {
+    let cur = p.pilot.cur;
+    if cur == 0 || cur >= p.pilot.way.len() {
+        return true;
+    }
+    let (a, b) = (&p.pilot.way[cur - 1], &p.pilot.way[cur]);
+    let r = if b.kind == "LANDING" { 3000.0 } else { 25000.0 };
+    let (pa, pb) = (glam::DVec2::new(a.x, a.y), glam::DVec2::new(b.x, b.y));
+    let d = (pb - pa).try_normalize().unwrap_or(glam::DVec2::X);
+    let me = p.sim.pos.truncate();
+    let rel = me - pa;
+    if d.dot(rel) < -r {
+        return false;
+    }
+    let side = glam::DVec2::new(-d.y, d.x).dot(rel);
+    side.abs() <= r && d.dot(me - pb) <= r
+}
+
+/// `CT.getWeaponMass`: what is left on the racks and in the guns, kg.
+fn weapon_mass(p: &AiPlane) -> f64 {
+    p.stores
+        .iter()
+        .filter(|s| s.count != 0)
+        .map(|s| s.spec.mass * s.count.max(1) as f64)
+        .sum::<f64>()
+        + p.guns
+            .iter()
+            .filter(|g| g.ammo > 0)
+            .map(|g| g.spec.bullets.first().map_or(0.0, |b| b.mass) * g.ammo as f64)
+            .sum::<f64>()
 }
 
 /// The leader's opening move on enemy fighter `t` (`groupLove`). Returns what the flight's
