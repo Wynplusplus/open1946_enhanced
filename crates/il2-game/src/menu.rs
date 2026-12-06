@@ -246,6 +246,76 @@ struct Dynamic {
     sorties: u32,
     won: u32,
     last: String,
+    /// The squadron roster of the theater and side shown (`roster`), its key, the date of the
+    /// last sortie generated, and the news from the last flight.
+    roster: Vec<crate::roster::Pilot>,
+    roster_key: String,
+    date: String,
+    news: Vec<String>,
+}
+
+/// Where a dynamic campaign's roster is kept: `<data>/dgen/<theater>_<red|blue>/`.
+fn roster_dir(theater: &str, red: bool) -> PathBuf {
+    data_dir()
+        .join("dgen")
+        .join(format!("{theater}_{}", if red { "red" } else { "blue" }))
+}
+
+/// The country of a theater's side: the prefix of the first `DGen/campaigns<Cc>…dat` that lists
+/// the theater (first word of a line) for a country of that side.
+fn roster_country(root: &Path, theater: &str, red: bool) -> String {
+    const RED: [&str; 8] = ["ru", "gb", "ra", "rz", "rn", "us", "um", "un"];
+    const MORE_RED: [&str; 3] = ["fr", "du", "pl"];
+    let dir = root.join("DGen");
+    let mut files: Vec<(String, PathBuf)> = std::fs::read_dir(&dir)
+        .map(|r| {
+            r.flatten()
+                .filter_map(|e| {
+                    let n = e.file_name().to_string_lossy().to_ascii_lowercase();
+                    let cc = n
+                        .strip_prefix("campaigns")?
+                        .strip_suffix(".dat")?
+                        .to_owned();
+                    (!cc.contains('_')).then_some((cc, e.path()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    for (cc, path) in files {
+        let is_red = RED.iter().chain(&MORE_RED).any(|p| cc.starts_with(p));
+        if is_red != red {
+            continue;
+        }
+        let text: String = std::fs::read(&path)
+            .unwrap_or_default()
+            .iter()
+            .map(|&b| b as char)
+            .collect();
+        if text.lines().any(|l| {
+            l.split_whitespace()
+                .next()
+                .is_some_and(|w| w.eq_ignore_ascii_case(theater))
+        }) {
+            return cc;
+        }
+    }
+    if red { "ru" } else { "de" }.to_owned()
+}
+
+/// Writes `squadron.dat` and appends the pilots lost to `archive.dat`.
+fn save_roster(dir: &Path, pilots: &[crate::roster::Pilot], gone: &[crate::roster::Pilot]) {
+    let _ = std::fs::create_dir_all(dir);
+    let bytes = |s: String| s.chars().map(|c| c as u32 as u8).collect::<Vec<u8>>();
+    let _ = std::fs::write(
+        dir.join("squadron.dat"),
+        bytes(crate::roster::write(pilots)),
+    );
+    if !gone.is_empty() {
+        let mut old = std::fs::read(dir.join("archive.dat")).unwrap_or_default();
+        old.extend(bytes(crate::roster::write(gone)));
+        let _ = std::fs::write(dir.join("archive.dat"), old);
+    }
 }
 
 fn dgen_path() -> PathBuf {
@@ -919,6 +989,55 @@ impl Menu {
         }
     }
 
+    /// Loads (or starts) the roster of `theater` on the side shown.
+    fn load_roster(&mut self, theater: &str) {
+        let key = format!("{theater}_{}", self.dynamic.red);
+        if self.dynamic.roster_key == key {
+            return;
+        }
+        let dir = roster_dir(theater, self.dynamic.red);
+        let mut pilots = std::fs::read(dir.join("squadron.dat"))
+            .map(|d| crate::roster::parse(&d.iter().map(|&b| b as char).collect::<String>()))
+            .unwrap_or_default();
+        if pilots.is_empty() {
+            let country = roster_country(&self.root, theater, self.dynamic.red);
+            let rec = crate::roster::Recruiter::new(&self.root.join("DGen"), &country);
+            let mut rng = crate::roster::Rng(
+                theater
+                    .bytes()
+                    .fold(0x9E37_79B9u64, |h, b| h.rotate_left(5) ^ b as u64)
+                    | 1,
+            );
+            while pilots.len() < crate::roster::SIZE {
+                let p = rec.recruit(&mut rng, &pilots);
+                pilots.push(p);
+            }
+            save_roster(&dir, &pilots, &[]);
+        }
+        self.dynamic.roster = pilots;
+        self.dynamic.roster_key = key;
+        self.dynamic.news.clear();
+    }
+
+    /// The rank names of a theater's side (`rank.properties` of the country folder).
+    fn roster_ranks(&self, theater: &str) -> HashMap<String, String> {
+        let cc = roster_country(&self.root, theater, self.dynamic.red);
+        let branch: String = cc.chars().take(2).collect();
+        let base = self.root.join("Missions/Campaign");
+        let folder = std::fs::read_dir(&base).ok().and_then(|r| {
+            r.flatten()
+                .find(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case(&branch)
+                })
+                .map(|e| e.path())
+        });
+        folder
+            .map(|f| properties_file(&f.join("rank"), &language()))
+            .unwrap_or_default()
+    }
+
     /// The career's rank, score, kills and awards (names from the country folder's
     /// `rank.properties` and `award.properties`, awards from the campaign's `awardsClass`).
     fn career_lines(&mut self, dir: &str) -> Vec<String> {
@@ -1086,6 +1205,7 @@ impl Menu {
             .loaded
             .as_ref()
             .map_or(String::new(), |t| t.map.clone());
+        self.load_roster(&name);
         let lines = [
             format!("Map: {map}"),
             format!(
@@ -1098,6 +1218,26 @@ impl Menu {
         for l in lines {
             self.hud.text(x + 440.0, y, &l, [0.9, 0.9, 0.82, 1.0]);
             y += self.hud.line_height() * 1.4;
+        }
+        for l in self.dynamic.news.clone() {
+            self.hud.text(x + 440.0, y, &l, [0.95, 0.8, 0.45, 1.0]);
+            y += self.hud.line_height();
+        }
+        y += self.hud.line_height() * 0.5;
+        // The squadron: rank, name, sorties, kills (the player first).
+        let ranks = self.roster_ranks(&name);
+        let room = ((h - 100.0 - y) / self.hud.line_height()).max(0.0) as usize;
+        for p in self.dynamic.roster.iter().take(room) {
+            let rank = ranks
+                .get(&p.rank.to_string())
+                .map(|r| r.trim().to_owned())
+                .unwrap_or_default();
+            let l = format!(
+                "{rank} {} {}   {} sorties, {} kills, {} ground",
+                p.first, p.last, p.sorties, p.kills, p.ground
+            );
+            self.hud.text(x + 440.0, y, &l, [0.9, 0.9, 0.82, 1.0]);
+            y += self.hud.line_height();
         }
         let by = h - 80.0;
         if self.button(24.0, by, 200.0, &self.s("quick.BAC", "Back")) {
@@ -1128,6 +1268,17 @@ impl Menu {
             let t = self.dynamic.loaded.as_ref().expect("loaded");
             match crate::dgen::generate(&world, t, army, &class, self.dynamic.sorties, seed) {
                 Ok((text, summary)) => {
+                    let field = |k: &str| {
+                        text.lines()
+                            .find_map(|l| l.trim().strip_prefix(k).map(|v| v.trim().to_owned()))
+                            .unwrap_or_default()
+                    };
+                    self.dynamic.date = format!(
+                        "{}-{:0>2}-{:0>2}",
+                        field("Year "),
+                        field("Month "),
+                        field("Day ")
+                    );
                     let path = std::env::temp_dir().join("openil2_dynamic.mis");
                     let bytes: Vec<u8> = text.chars().map(|c| c as u32 as u8).collect();
                     match std::fs::write(&path, bytes) {
@@ -1544,6 +1695,7 @@ impl Menu {
             self.s("single.Failed", "Mission Failed")
         };
         if self.screen == Screen::Dynamic {
+            self.update_roster(&text);
             self.dynamic.sorties += 1;
             self.dynamic.won += success as u32;
             let _ = std::fs::create_dir_all(data_dir());
@@ -1587,6 +1739,35 @@ impl Menu {
             }
             save_career(&self.career);
         }
+    }
+
+    /// Applies the flight to the roster shown and saves it (`roster`).
+    fn update_roster(&mut self, report: &str) {
+        let flight = crate::roster::sorties(report);
+        if flight.is_empty() || self.dynamic.roster.is_empty() {
+            return;
+        }
+        let Some((theater, _)) = self.dynamic.roster_key.rsplit_once('_') else {
+            return;
+        };
+        let theater = theater.to_owned();
+        let country = roster_country(&self.root, &theater, self.dynamic.red);
+        let rec = crate::roster::Recruiter::new(&self.root.join("DGen"), &country);
+        let mut rng = crate::roster::Rng(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(11, |d| d.as_nanos() as u64)
+                | 1,
+        );
+        let date = self.dynamic.date.clone();
+        let (gone, news) =
+            crate::roster::apply(&mut self.dynamic.roster, &flight, &date, &rec, &mut rng);
+        save_roster(
+            &roster_dir(&theater, self.dynamic.red),
+            &self.dynamic.roster,
+            &gone,
+        );
+        self.dynamic.news = news;
     }
 
     fn request(&self) {
@@ -1707,5 +1888,24 @@ mod career_tests {
         c.mission_complete(15000, 0.0, 0, 0);
         assert_eq!((c.rank, c.score_award), (6, 20000));
         assert_eq!((c.air, c.ground), (1.5, 2));
+    }
+}
+
+#[cfg(test)]
+mod roster_tests {
+    /// The install's DGen data names the side's country and recruits from its lists.
+    #[test]
+    fn install_country_and_names() {
+        let Ok(root) = std::env::var("IL2_ROOT") else {
+            return;
+        };
+        let root = std::path::PathBuf::from(root);
+        assert!(super::roster_country(&root, "Barbarossa", true).starts_with("ru"));
+        assert!(super::roster_country(&root, "Barbarossa", false).starts_with("de"));
+        let rec = crate::roster::Recruiter::new(&root.join("DGen"), "de");
+        let mut rng = crate::roster::Rng(3);
+        let p = rec.recruit(&mut rng, &[]);
+        assert!(!p.first.is_empty() && !p.last.is_empty() && !p.place.is_empty());
+        eprintln!("{p:?}");
     }
 }

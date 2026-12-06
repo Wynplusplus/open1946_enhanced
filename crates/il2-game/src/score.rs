@@ -43,6 +43,9 @@ pub struct Tally {
     pub enemy: Vec<(i32, f64, bool)>,
     /// Friends destroyed: points lost.
     pub friend: Vec<f64>,
+    /// Enemy aircraft and ground units destroyed by each AI aircraft (by index), for the
+    /// dynamic campaign's roster.
+    pub by_ai: HashMap<usize, (f64, u32)>,
 }
 
 impl Tally {
@@ -56,6 +59,14 @@ impl Tally {
         assist: Option<usize>,
     ) {
         let Some((kind, e, f)) = entry else { return };
+        if let (true, Some(k)) = (enemy, killer.filter(|&k| k >= 1 && k != usize::MAX)) {
+            let c = self.by_ai.entry(k - 1).or_default();
+            if kind == 0 {
+                c.0 += 1.0;
+            } else {
+                c.1 += 1;
+            }
+        }
         let mine = killer == Some(0);
         if !mine && assist != Some(0) {
             return;

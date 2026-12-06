@@ -750,6 +750,33 @@ impl Traffic {
         }
     }
 
+    /// The player's flight mates: AI index, place in the flight, lost, pilot dead, bailed out.
+    pub fn player_flight(&self) -> Vec<(usize, usize, bool, bool, bool)> {
+        let Some(wing) = self.player_wing.as_deref() else {
+            return Vec::new();
+        };
+        self.planes
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.wing == wing)
+            .map(|(n, p)| {
+                let s = &p.sim.systems;
+                (
+                    n,
+                    p.slot,
+                    p.sim.structure.destroyed || p.removed && s.bailing_out,
+                    s.crew.first().is_some_and(|&w| w >= 100),
+                    s.bailing_out,
+                )
+            })
+            .collect()
+    }
+
+    /// The player's place in the flight.
+    pub fn player_slot(&self) -> Option<usize> {
+        self.player_slot
+    }
+
     /// AI aircraft `n` was damaged by `owner` (0 the player, 1 + m AI aircraft m).
     pub fn hit_by(&mut self, n: usize, owner: usize) {
         let Some(p) = self.planes.get_mut(n) else {

@@ -117,3 +117,40 @@ A sortie (own design):
 
 The menu's Dynamic Campaign screen lists the theaters, side and aircraft, and counts sorties flown
 and won in `$XDG_DATA_HOME/openil2/dynamic.ini`.
+
+## Roster (dynamic campaigns)
+DGen keeps the player's squadron of 16 pilots in the campaign folder's `squadron.dat`, and the
+pilots who left it in `archive.dat`. The game's roster screen reads both files: per pilot, lines
+`FIRST NAME:`, `LAST NAME:`, `DATE OF BIRTH:`, `PLACE OF BIRTH:`, `PHOTO:`, `RANK:` (0–6),
+`SORTIES:`, `KILLS:` (decimal, shared kills count half), `GROUND:`, `NMEDALS:`, `MEDALS:`
+(award indices) and any number of `EVENT:` lines, ended by a line starting with eight dashes. The
+player is the first pilot. A block without both names is skipped. The texts are 8-bit.
+
+The names come from the DGen folder's lists:
+- people files (`Russians.dat`, `Germans.dat`, `British.dat`, `Americans.dat`, `Japanese.dat`,
+  `Finns.dat`, `Hungarians.dat`, `Romanians.dat`, `slovaks.dat`, `French.dat`, `Dutch.dat`,
+  `PolesWP.dat`): a weight and `Last,First` per line;
+- birthplace files (`USSR.dat`, `Germany.dat`, `England.dat`, `USA.dat`, `Japan.dat`, …):
+  weights, then the place.
+
+A theater's country for a side is the first `campaigns<Cc>…dat` listing the theater (first word
+of a line) whose country prefix belongs to that side (`Ru`, `GB`, `RA`, `RZ`, `RN`, `US`, `UM`,
+`UN`, `Fr`, `DU`, `Pl`: red; the rest blue).
+
+DGen itself decides losses from the flight's event log. Its debrief report lists killed,
+wounded and missing pilots (`repKIA`, `repWIA`, `repMIA`), promotions and awards, and sends the
+wounded to hospital. OpenIL2 uses its own rules:
+- `openil2 --result` writes one line per member of the player's flight:
+  `flight <place> <lost> <dead> <bailed> <aircraft kills> <ground kills>`, the player's marked
+  `player`. AI aircraft are credited with their own kills, without shared kills.
+- The player flies as roster pilot 0. The flight's other places go to the next pilots in roster
+  order.
+- Each member gets a sortie and its kills. A pilot whose aircraft was lost without bailing out,
+  or who was killed, is killed in action: they move to `archive.dat`, and a new rank-0 pilot from
+  the lists joins. One who bailed out returns.
+- Promotion: one rank (up to 6) when sorties + 2 × aircraft kills reaches 8 × (rank + 1).
+- Each change adds an `EVENT:` line with the sortie's date.
+
+OpenIL2 keeps each theater-and-side roster in `$XDG_DATA_HOME/openil2/dgen/<theater>_<red|blue>/`.
+The Dynamic Campaign screen lists it (rank names from the country's `rank.properties`) with the
+last flight's news. Medals and hospital stays are not kept yet.

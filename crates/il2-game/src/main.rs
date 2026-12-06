@@ -28,6 +28,7 @@ mod objectives;
 mod objects;
 mod particles;
 mod roads;
+mod roster;
 mod score;
 mod sky;
 mod smoke;
@@ -462,6 +463,33 @@ fn credit_deaths(
             tally.credit(entry, a != army && a != 0, killer, None);
         }
     }
+}
+
+/// The flight report's lines on the player's flight (`docs/behavior/campaign.md`, "Roster"):
+/// `flight <place> <lost> <dead> <bailed> <aircraft kills> <ground kills>`, the player's own
+/// line marked `player`.
+fn flight_report(traffic: Option<&traffic::Traffic>, tally: &score::Tally, sim: &Sim) -> String {
+    let Some(t) = traffic else {
+        return String::new();
+    };
+    let mut out = String::new();
+    if let Some(slot) = t.player_slot() {
+        let (air, ground) = tally.kills();
+        out += &format!(
+            "flight {slot} {} {} {} {air} {ground} player\n",
+            sim.structure.destroyed as u8,
+            sim.systems.crew.first().is_some_and(|&w| w >= 100) as u8,
+            sim.systems.bailing_out as u8
+        );
+    }
+    for (n, slot, lost, dead, bailed) in t.player_flight() {
+        let (air, ground) = tally.by_ai.get(&n).copied().unwrap_or_default();
+        out += &format!(
+            "flight {slot} {} {} {} {air} {ground}\n",
+            lost as u8, dead as u8, bailed as u8
+        );
+    }
+    out
 }
 
 /// Gunfire and blasts on ground units; destroyed ones burst into flames.
@@ -3322,7 +3350,8 @@ fn main() {
             let _ = std::fs::write(
                 path,
                 objectives::report(&tracker, &met, sim.structure.destroyed)
-                    + &objectives::score_report(&tracker, &met, &combat.tally, &sim),
+                    + &objectives::score_report(&tracker, &met, &combat.tally, &sim)
+                    + &flight_report(traffic.as_ref(), &combat.tally, &sim),
             );
         }
         if let (Some(t), true) = (traffic.as_ref(), std::env::var_os("IL2_TRACE").is_some()) {
@@ -3617,7 +3646,8 @@ fn main() {
             &game.view.objects,
         );
         let report = objectives::report(&game.objectives, &met, game.sim.structure.destroyed)
-            + &objectives::score_report(&game.objectives, &met, &game.combat.tally, &game.sim);
+            + &objectives::score_report(&game.objectives, &met, &game.combat.tally, &game.sim)
+            + &flight_report(game.traffic.as_ref(), &game.combat.tally, &game.sim);
         if let Err(e) = std::fs::write(path, report) {
             eprintln!("result {}: {e}", path.display());
         }
