@@ -195,6 +195,8 @@ pub struct World<'a> {
     /// Bombs left on the racks, and whether they are small (under 10 kg: cassette bombs).
     pub has_bombs: bool,
     pub small_bombs: bool,
+    /// A guided bomb of ours is in flight (`typeGuidedBombCgetIsGuiding`).
+    pub guiding: bool,
     /// Rockets left.
     pub has_rockets: bool,
     /// The current waypoint is a bombing point without a particular target, and the
@@ -1599,7 +1601,7 @@ impl Maneuver {
                     }
                 }
             }
-            43 | 46 | 47 | 50 | 51 | 52 => {
+            43 | 46 | 47 | 50 | 51 | 52 | 71 => {
                 let Some(gt) = world.ground_target else {
                     self.next_waypoint = true;
                     self.task = TASK_FLY_WAYPOINT;
@@ -1616,6 +1618,8 @@ impl Maneuver {
                     self.ground_attack_cassette(fm, world, gt, dt);
                 } else if self.maneuver == 51 {
                     self.ground_attack_torpedo(fm, world, gt, dt);
+                } else if self.maneuver == 71 {
+                    self.ground_attack_hs293(fm, world, gt, dt);
                 } else if self.maneuver == 50 {
                     self.ground_attack_dive_bomber(fm, world, tp, tv, dt);
                     if self.mn_time > 120.0 {
@@ -3692,6 +3696,64 @@ impl Maneuver {
         }
         self.ve = body.normalize_or_zero();
         self.turn_to_direction(fm, dt);
+    }
+
+    /// `groundAttackHS293`: out to 3 km behind the target along its course and 500 m up, then
+    /// at it at 120 m/s, launching the guided bomb 2–6.5 km out with the target within 0.9 rad
+    /// of our flight path, and breaking off once past it.
+    fn ground_attack_hs293(&mut self, fm: &mut Fm, world: &World, gt: GroundTarget, dt: f64) {
+        self.max_g = 5.0;
+        self.max_aoa = 8.0;
+        self.set_speed_mode(4);
+        self.sm_const_speed = 120.0;
+        match self.submaneuver {
+            0 => {
+                if self.sub_man_count == 0 {
+                    let mut along = gt.vel;
+                    if along.length() < 0.5 {
+                        along = gt.pos - fm.s.pos;
+                    }
+                    let along = along.normalize_or_zero();
+                    self.vtarg = gt.pos - DVec3::new(along.x, along.y, 0.0) * 3000.0
+                        + DVec3::new(0.0, 0.0, 500.0);
+                }
+                let ve = self.vtarg - fm.s.pos;
+                self.sub_man_count += 1;
+                if ve.length() < 10000.0 {
+                    self.submaneuver += 1;
+                    self.sub_man_count = 0;
+                }
+                self.ve = fm.to_body(ve).normalize_or_zero();
+                self.far_turn_to_direction(fm, 1.0);
+            }
+            1 => {
+                self.vtarg = gt.pos + DVec3::new(0.0, 0.0, 2000.0);
+                let mut ve = self.vtarg - fm.s.pos;
+                let angle = ve.angle_between(fm.s.vel);
+                ve.z = 0.0;
+                let dist = ve.length();
+                let body = fm.to_body(ve);
+                self.sub_man_count += 1;
+                if dist > 2000.0 && dist < 6500.0 && angle < 0.9 && !world.guiding {
+                    self.triggers[3] = true;
+                    self.push(NONE);
+                    self.push(10);
+                    self.pop();
+                    self.dont_switch = true;
+                }
+                if dist < 500.0 && body.x < 0.0 {
+                    self.push(NONE);
+                    self.push(10);
+                    self.pop();
+                }
+                self.ve = body.normalize_or_zero();
+                self.turn_to_direction(fm, dt);
+            }
+            _ => {
+                self.submaneuver = 0;
+                self.sub_man_count = 0;
+            }
+        }
     }
 
     /// `groundAttackShallowDive`: a fighter-bomber's glide onto the target from 250 m above,

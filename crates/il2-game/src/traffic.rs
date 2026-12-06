@@ -1083,6 +1083,12 @@ impl Traffic {
         projectiles: &mut Vec<Projectile>,
     ) {
         let ground = |x: f64, y: f64| field.height_at(x, y);
+        // Guided bombs lose their link unless their owner is still there to steer.
+        for q in projectiles.iter_mut() {
+            if let Some(g) = &mut q.guide {
+                g.owner_ok = false;
+            }
+        }
         // Everyone the pilots can see: id, position, velocity, army.
         let mut contacts: Vec<(usize, DVec3, DVec3, u8)> = Vec::new();
         if player.3 {
@@ -1551,11 +1557,27 @@ impl Traffic {
                     },
                     has_bombs,
                     small_bombs,
+                    guiding: projectiles.iter().any(|q| q.guided_by(1 + n)),
                     has_rockets,
                     bomb_point,
                 };
                 // The maneuvers run always (bomb release on the route, timers); their controls
                 // fly only when the autopilot doesn't.
+                // Steer our guided bombs at the target (`RocketHS_293`): only while the pilot
+                // is fit to fly and fight. The dead band narrows with skill and health
+                // (10 m at none … 2 m at 3).
+                let fit = p.sim.systems.crew[0] < 100
+                    && !p.sim.systems.bailing_out
+                    && !p.man.ready_to_die
+                    && !p.sim.structure.destroyed;
+                let health = 1.0 - p.sim.systems.crew[0] as f64 / 100.0;
+                let sh = (p.man.skill as f64 * health).clamp(0.0, 3.0);
+                for q in projectiles.iter_mut().filter(|q| q.guided_by(1 + n)) {
+                    let g = q.guide.as_mut().expect("guided");
+                    g.owner_ok = fit;
+                    g.target = g.unit.and_then(|id| ships?.target(id)).map(|t| t.pos);
+                    g.dead_band = 10.0 - 8.0 * sh / 3.0;
+                }
                 let mut ct = p.pilot.ct;
                 messages.extend(p.man.update(&mut p.sim, &mut ct, &world, dt));
                 if std::mem::take(&mut p.man.bail_out) {
@@ -1840,6 +1862,7 @@ impl Traffic {
                 // the target.
                 // Bombs go when the maneuvers release them (`bombsOut`).
                 let bomb = man_fire[3];
+                let before = projectiles.len();
                 weapons::release(
                     &mut p.stores,
                     &[false, false, man_fire[2], bomb],
@@ -1850,6 +1873,17 @@ impl Traffic {
                     rng,
                     projectiles,
                 );
+                // Guided bombs it launched are steered from here on.
+                for q in &mut projectiles[before..] {
+                    if q.spec.guided {
+                        q.guide = Some(weapons::Guide {
+                            owner: 1 + n,
+                            unit: p.ground_unit,
+                            owner_ok: true,
+                            ..Default::default()
+                        });
+                    }
+                }
                 let t = [fire, fire, false, false];
                 let recoil = weapons::fire(
                     &mut p.guns,
@@ -2297,6 +2331,10 @@ fn ground_attack_kind(
         }
     }
     if let Some(b) = stores().find(|s| s.trigger == 3) {
+        // A guided-bomb carrier with the Hs 293 (`TypeGuidedBombCarrier`).
+        if b.spec.guided {
+            return GroundOrder::Attack(71);
+        }
         return GroundOrder::Attack(if b.spec.torpedo.is_some() {
             if ship {
                 51

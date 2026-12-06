@@ -604,8 +604,18 @@ the runtime's doubled wait over its own ground is left out.
   and 500 m up, then in at 80 m over it at 120 m/s. It fires within 1.5 km once the target
   sits within 40 m sideways and 30 m up or down, then pulls away. The game data installed
   here has no such rocket, so this is untried.
-- **Not ported**: the Hs 293 and Fritz X glide bombs (71, 72: they need the guided weapons
-  themselves) and the ToKG angled torpedo attack (73). As decompiled, the torpedo's gyro turn
+- **Hs 293** (71, `groundAttackHS293`), flown by guided-bomb carriers (`TypeGuidedBombCarrier`:
+  the He 111 H-12, the only carrier with it here) when the bomb store holds the Hs 293.
+  - At 120 m/s (speed mode 4), max 5 g and 8° angle of attack.
+  - Out to 3 km behind the target along its course (or our line to it if it is still), 500 m
+    up, until within 10 km.
+  - Then at the target, aiming 2 km above it. With no guided bomb of ours in flight, it
+    launches when 2–6.5 km out over the ground with the target within 0.9 rad of the flight
+    path. It then flies straight on (10) and leaves the attack, and breaks off once past the
+    target within 500 m.
+  - The bomb's steering and flight are in `weapons.md`, "Guided rocket bombs".
+- **Not ported**: the Fritz X (72): no aircraft carries it in the installed data, and its own
+  flight (`RocketFritzX`) differs. Also the ToKG angled torpedo attack (73). As decompiled, the torpedo's gyro turn
   rotates its velocity by the whole gyro angle every tick while the angle ramps up; that
   needs checking in the original before porting.
 - Never set by the runtime: 68, 75 and 94. Only the He Lerche III uses 69 and 70.

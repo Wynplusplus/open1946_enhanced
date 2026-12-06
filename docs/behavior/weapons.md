@@ -66,6 +66,39 @@ gunnery"; without it there is neither drag nor gravity). A round lives `timeLife
 - **Impact.** Rounds explode on the ground, on an object, or (rockets) at the end of their life; fuze delays:
   TODO.
 
+## Guided rocket bombs (`RocketBomb`, `RocketHS_293`)
+A round class descending from `RocketBomb` (the Hs 293) is a guided rocket bomb.
+
+**Release and life**
+- It drops away with the aircraft's velocity, 3.5 m/s down in the aircraft's frame.
+- It lives 30 s (`RocketGunHS_293`'s own life), then bursts in the air. With radius 0 the burst
+  takes 150 m.
+
+**Each step**
+- **Mass:** falls from `massa` to `massaEnd` over `timeFire` (12 s).
+- **Steering** (by an AI owner). The target is the ground unit the owner was attacking at
+  launch, aimed 2.5 m above it. The rocket's frame has its nose along its flight and wings
+  level.
+  - With the target no more than 10 m behind the nose, each axis gets a nudge of 0.002 rad per
+    runtime tick (0.03 s) where the target lies more than the dead band off. The dead band is
+    `10 − 8·skill·health/3` m (skill 0–3, health 0–1).
+  - A nudge sideways or up/down adds `speed·0.002` across its flight per tick and costs 0.08 %
+    of its speed.
+- **Lift:** the wings hold up `0.0018·speed·g·dt·massa/mass`. While the motor burns (until
+  `timeFire`), another `0.032·g·dt·massa/mass`.
+- **Speed kept:** after steering and lift, the speed is put back to what it was (less the
+  steering loss).
+- **Flight** (`updateRocketBomb`):
+  - motor thrust 17.5 kN from 1 s after release until `timeFire`;
+  - drag `0.2·S·1.225·kd(z)·v²/2` below 330 m/s, else as for rockets, where `S` comes from
+    `kalibr`;
+  - gravity;
+  - the nose follows the velocity.
+- **Owner lost:** a bomb whose owner dies, bails out, loses its pilot or gives up the fight
+  bursts in the air (`doExplosionAir`).
+
+Bombs dropped by the player fly unsteered: OpenIL2 has no controls for steering them.
+
 ## Torpedoes
 
 A bomb whose round class descends from `Torpedo` is a torpedo. Its class properties are:

@@ -473,6 +473,20 @@ pub struct OrdnanceSpec {
     pub shot_step: f64,
     /// Torpedoes run in the water once they enter it.
     pub torpedo: Option<TorpedoSpec>,
+    /// A guided rocket bomb (`RocketBomb`): the Hs 293.
+    pub guided: bool,
+}
+
+/// A guided rocket bomb's link to the aircraft steering it (`RocketHS_293`): the owner's id, the
+/// point it steers for, its dead band (m) and whether the owner can still steer.
+#[derive(Clone, Debug, Default)]
+pub struct Guide {
+    pub owner: usize,
+    /// The ground unit it was launched at (`doStart` takes the owner's target then).
+    pub unit: Option<usize>,
+    pub target: Option<DVec3>,
+    pub dead_band: f64,
+    pub owner_ok: bool,
 }
 
 /// A torpedo's run (`Torpedo`): speed, how long it runs, the push it gets on release, the time
@@ -512,6 +526,15 @@ pub struct Projectile {
     t: f64,
     /// Running in the water (torpedoes), and since when.
     running: Option<f64>,
+    /// Guided rocket bombs steered by an AI aircraft.
+    pub guide: Option<Guide>,
+}
+
+impl Projectile {
+    /// Whether this is a guided rocket bomb steered by aircraft `owner`.
+    pub fn guided_by(&self, owner: usize) -> bool {
+        self.guide.as_ref().is_some_and(|g| g.owner == owner)
+    }
 }
 
 fn num(p: &HashMap<String, Value>, k: &str, d: f64) -> f64 {
@@ -546,7 +569,9 @@ pub fn ordnance(classes: &il2_data::Classes, gun: &str) -> Option<OrdnanceSpec> 
             drop_speed: num(&p, "dropSpeed", 370.0),
             drop_altitude: num(&p, "dropAltitude", 50.0),
         });
+    let guided = classes.lineage(round).iter().any(|c| c == "RocketBomb");
     Some(OrdnanceSpec {
+        guided,
         name: gun.to_owned(),
         rocket,
         mesh: match p.get("mesh") {
@@ -561,7 +586,12 @@ pub fn ordnance(classes: &il2_data::Classes, gun: &str) -> Option<OrdnanceSpec> 
         radius: num(&p, "radius", if rocket { 0.0 } else { 7.07 * mass.sqrt() }),
         force: num(&p, "force", 500.0),
         time_fire: num(&p, "timeFire", 4.0),
-        time_life: num(&p, "timeLife", if rocket { 45.0 } else { 120.0 }),
+        // `RocketGunHS_293` gives its rocket 30 s.
+        time_life: if guided {
+            30.0
+        } else {
+            num(&p, "timeLife", if rocket { 45.0 } else { 120.0 })
+        },
         shot_step: 1.0 / num(&gp, "shotFreq", 1.0).max(0.001),
         torpedo,
     })
@@ -639,7 +669,30 @@ pub fn release(
                 -v
             }
         };
-        if sp.rocket {
+        if sp.guided {
+            // A rocket bomb drops away with the aircraft's speed, 3.5 m/s down
+            // (`RocketBomb.start`); its motor lights after a second.
+            let mut v_body = ori.inverse() * vel;
+            v_body.z -= 3.5;
+            let v = ori * v_body;
+            out.push(Projectile {
+                spec: sp.clone(),
+                pos: at,
+                prev: at,
+                vel: v,
+                dir: v.normalize_or(fwd),
+                rot_axis: DVec3::ZERO,
+                mass: sp.mass,
+                dm: if sp.time_fire > 0.0 {
+                    (sp.mass - sp.mass_end) / sp.time_fire
+                } else {
+                    0.0
+                },
+                t: 0.0,
+                running: None,
+                guide: None,
+            });
+        } else if sp.rocket {
             // Launch along the aircraft axis at 200 m/s more, a third of the vertical speed kept.
             let mut v_body = ori.inverse() * vel;
             v_body.z /= 3.0;
@@ -660,6 +713,7 @@ pub fn release(
                 dm,
                 t: 0.0,
                 running: None,
+                guide: None,
             });
         } else {
             let k = 0.04;
@@ -694,6 +748,7 @@ pub fn release(
                 dm: 0.0,
                 t: 0.0,
                 running: None,
+                guide: None,
             });
         }
     }
@@ -730,7 +785,27 @@ pub fn fly(
         let sp = p.spec.clone();
         let s = std::f64::consts::PI * sp.kalibr * sp.kalibr / 4.0;
         let speed = p.vel.length();
-        if sp.rocket {
+        if sp.guided {
+            // Its owner gone, or its life over: it bursts in the air (`doExplosionAir`).
+            let lost = p.guide.as_ref().is_some_and(|g| !g.owner_ok);
+            if lost || p.t > sp.time_life {
+                let at = p.pos;
+                booms.push((at, sp.power, 0));
+                if let Some(b) = blasts.as_deref_mut() {
+                    b.push(crate::blast::Blast {
+                        at,
+                        power: sp.power,
+                        power_type: sp.power_type,
+                        radius: if sp.radius > 0.0 { sp.radius } else { 150.0 },
+                        mass: p.mass,
+                        direct: None,
+                    });
+                }
+                projectiles.swap_remove(i);
+                continue;
+            }
+            rocket_bomb_step(p, s, dt);
+        } else if sp.rocket {
             let thrust = if p.t < sp.time_fire {
                 p.mass -= p.dm;
                 sp.force
@@ -805,6 +880,12 @@ pub fn fly(
             continue;
         }
         if let Some(at) = at {
+            if sp.guided && std::env::var_os("IL2_TRACE").is_some() {
+                eprintln!(
+                    "guided bomb impact at {at:.0?}, steering for {:.0?}",
+                    p.guide.as_ref().and_then(|g| g.target)
+                );
+            }
             if sp.power > 0.0 {
                 let killed = objects.explode(at, sp.power, sp.radius.max(1.0), rng);
                 booms.push((at, sp.power, killed));
@@ -881,4 +962,72 @@ pub fn run_torpedoes(
         i += 1;
     }
     booms
+}
+
+/// One step of a guided rocket bomb (`RocketHS_293.interpolateStep`, `updateRocketBomb`).
+///
+/// Steering: the owner nudges it 0.002 rad per runtime tick (0.03 s) towards the target once
+/// the target is off its nose by more than the dead band, sideways and up or down; each nudge
+/// costs 0.08 % of its speed. Its wings hold up 0.18 % of its weight per unit speed and the motor
+/// another 3.2 %, both scaled by launch mass over mass. Its speed after steering stays what it
+/// was. Then the motor (17.5 kN from 1 s until the burn ends), drag (0.2 coefficient below
+/// 330 m/s) and gravity.
+fn rocket_bomb_step(p: &mut Projectile, s: f64, dt: f64) {
+    const G: f64 = 9.80665;
+    let sp = p.spec.clone();
+    let ticks = dt / 0.03;
+    let thrusting = p.t < sp.time_fire;
+    if thrusting {
+        p.mass = (p.mass - p.dm * dt).max(sp.mass_end);
+    }
+    let mut v = p.vel.length();
+    let fwd = p.vel.normalize_or(p.dir);
+    // The rocket's frame: nose along its flight, wings level.
+    let left = DVec3::Z.cross(fwd).normalize_or(DVec3::Y);
+    let up = fwd.cross(left);
+    let (mut d_az, mut d_tg) = (0.0, 0.0);
+    if let Some(g) = &p.guide {
+        if let (Some(t), true) = (g.target, g.owner_ok) {
+            let rel = t + DVec3::new(0.0, 0.0, 2.5) - p.pos;
+            let (x, y, z) = (rel.dot(fwd), rel.dot(left), rel.dot(up));
+            if x > -10.0 {
+                if y > g.dead_band {
+                    d_az = -0.002;
+                }
+                if y < -g.dead_band {
+                    d_az = 0.002;
+                }
+                if z < -g.dead_band {
+                    d_tg = -0.002;
+                }
+                if z > g.dead_band {
+                    d_tg = 0.002;
+                }
+            }
+        }
+    }
+    let mut w = left * (-v * d_az * ticks) + up * (v * d_tg * ticks);
+    if d_az != 0.0 || d_tg != 0.0 {
+        v *= 0.9992f64.powf(ticks);
+    }
+    let lift = sp.mass / p.mass * G * dt;
+    w.z += v * 0.0018 * lift;
+    if thrusting {
+        w.z += 0.032 * lift;
+    }
+    let steered = p.vel + w;
+    p.vel = steered.normalize_or(fwd) * v;
+    // `Ballistics.updateRocketBomb`.
+    let speed = p.vel.length();
+    let force = if p.t > 1.0 && thrusting { 17500.0 } else { 0.0 };
+    let drag = if speed > 330.0 {
+        kf(speed) * kd(p.pos.z) * s
+    } else {
+        0.2 * s * 1.225 * kd(p.pos.z) * speed * speed / 2.0
+    };
+    let nose = p.vel.normalize_or(p.dir);
+    p.vel += nose * ((force - drag) / p.mass * dt);
+    p.vel.z -= G * dt;
+    p.pos += p.vel * dt;
+    p.dir = p.vel.normalize_or(p.dir);
 }
