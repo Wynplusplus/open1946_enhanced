@@ -881,7 +881,14 @@ within 12 km of that flight's lead:
 ### Ground attack
 
 **Finding targets** (`AirGroup`, `setGTargMode`, `setGAttackObject`). Within 5 km of a
-`GATTACK` waypoint the leader looks for a target:
+`GATTACK` waypoint the leader looks for a target when the waypoint names one, or the flight
+is one of these:
+- fighters;
+- attack aircraft (`TypeStormovik`), except those that are also bombers and fly at 2.5 km or
+  higher;
+- the D3A, Ju 87 or MXY-7.
+
+Other bombers bomb the waypoint itself on the route. The leader looks for:
 - a column or ship named by the waypoint: each pilot takes a random live unit of it;
 - a named stationary vehicle or gun: one of the (up to 32) nearest enemy units within 200 m of
   it, at random;

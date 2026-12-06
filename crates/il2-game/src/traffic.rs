@@ -58,6 +58,9 @@ pub struct AiPlane {
     parked_t: f64,
     /// An F4U (`ground_attack_kind`: Tiny Tim attacks).
     f4u: bool,
+    /// A D3A, Ju 87 or MXY-7: classes that look for ground targets at a `GATTACK` waypoint
+    /// whatever they carry.
+    ga_class: bool,
     /// The class can angle its torpedoes' gyros (`TypeHasToKG`).
     tokg: bool,
     /// A boom-and-zoom fighter (`TypeBNZFighter`).
@@ -403,6 +406,10 @@ impl Traffic {
                     parked_t: 0.0,
                     alone: false,
                     f4u: classes_db.lineage(&wing.class).iter().any(|c| c == "F4U"),
+                    ga_class: classes_db
+                        .lineage(&wing.class)
+                        .iter()
+                        .any(|c| matches!(c.as_str(), "D3A" | "JU_87" | "MXY_7")),
                     tokg: classes_db
                         .interfaces(&wing.class)
                         .iter()
@@ -547,6 +554,7 @@ impl Traffic {
                 parked_t: 0.0,
                 alone: false,
                 f4u: false,
+                ga_class: false,
                 tokg: false,
                 bnz: false,
                 cut_seen: [false; 3],
@@ -1420,11 +1428,19 @@ impl Traffic {
                     }
                 }
                 // `AirGroup.update`, route task at a `GATTACK` waypoint: within 5 km the leader
-                // looks for the target; found, the flight goes over to the ground attack.
+                // looks for the target; found, the flight goes over to the ground attack. Only
+                // for a named target, fighters, attack aircraft (bombers among them below
+                // 2.5 km), and the D3A, Ju 87 and MXY-7; other bombers bomb the waypoint.
+                let seeks = gattack.is_some_and(|w| {
+                    w.target.is_some()
+                        || fighter
+                        || (p.stormovik && (!p.bomber || p.sim.pos.z < 2500.0))
+                        || p.ga_class
+                });
                 if let (Some(w), Some(gd), true) = (
                     gattack,
                     ships,
-                    p.slot == 0 && p.man.leader.is_none() && !in_gattack,
+                    seeks && p.slot == 0 && p.man.leader.is_none() && !in_gattack,
                 ) {
                     let wp = DVec3::new(w.x, w.y, field.height_at(w.x, w.y));
                     let wd = (wp - p.sim.pos).truncate().length();
