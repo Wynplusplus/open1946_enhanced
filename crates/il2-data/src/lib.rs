@@ -423,6 +423,19 @@ impl<'a> Classes<'a> {
         self.chain(&full)
     }
 
+    /// Whether the class or a superclass sets `cockpitClass` (`Property.containsValue`): a
+    /// player can fly it.
+    pub fn has_cockpit(&self, class: &str) -> bool {
+        let full = if class.starts_with("com.") {
+            class.to_owned()
+        } else {
+            format!("com.maddox.il2.objects.{class}")
+        };
+        self.chain(&full)
+            .iter()
+            .any(|c| c.strings().any(|s| s == "cockpitClass"))
+    }
+
     pub fn lineage(&self, class: &str) -> Vec<String> {
         let full = if class.starts_with("com.") {
             class.to_owned()

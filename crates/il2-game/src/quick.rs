@@ -1,0 +1,510 @@
+//! The Quick Mission Builder (`docs/behavior/menus.md`, "Quick Mission Builder"): the runtime's
+//! `GUIQuick` choices and how it turns a `Missions/Quick` template into the mission flown.
+
+use std::path::Path;
+
+/// Target kinds, as they appear in template names.
+pub const TARGETS: [&str; 5] = ["None", "Armor", "Bridge", "Airbase", "Scramble"];
+/// The level suffixes of the `None` target (`=`, `+`, `-`).
+pub const LEVELS: [&str; 3] = ["N", "A", "D"];
+pub const ALTITUDES: [u32; 20] = [
+    100, 150, 200, 250, 300, 400, 500, 750, 1000, 1500, 2000, 3000, 4000, 5000, 6000, 7000, 7500,
+    8000, 9000, 10000,
+];
+pub const DIFFS: [u32; 8] = [0, 100, 250, 500, 750, 1000, 2000, 3000];
+pub const CLOUDS: [u32; 11] = [
+    500, 750, 1000, 1250, 1500, 1750, 2000, 2250, 2500, 2750, 3000,
+];
+
+/// One of the 16 flights.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wing {
+    pub planes: u32,
+    pub skill: u8,
+    /// The `air.ini` key of the aircraft.
+    pub plane: String,
+    /// The loadout (weapon set name).
+    pub weapon: String,
+}
+
+/// Everything the builder's two pages set.
+#[derive(Clone, Debug)]
+pub struct Setup {
+    /// The player flies for the Allies (red).
+    pub red: bool,
+    pub map: String,
+    pub target: usize,
+    pub level: usize,
+    pub defence: usize,
+    pub altitude: usize,
+    pub situation: usize,
+    pub diff: usize,
+    pub hour: u32,
+    pub mins: u32,
+    pub weather: usize,
+    pub cloud: usize,
+    pub pos_in_flight: usize,
+    pub wings: Vec<Wing>,
+}
+
+impl Setup {
+    /// `setDefaultValues`, with every flight on `plane` / `ai_plane` and its first loadout.
+    pub fn new(plane: &str, ai_plane: &str) -> Self {
+        Setup {
+            red: true,
+            map: String::new(),
+            target: 0,
+            level: 0,
+            defence: 1,
+            altitude: 8,
+            situation: 0,
+            diff: 0,
+            hour: 12,
+            mins: 0,
+            weather: 0,
+            cloud: 6,
+            pos_in_flight: 0,
+            wings: (0..16)
+                .map(|i| Wing {
+                    planes: u32::from(i == 0),
+                    skill: 1,
+                    plane: if i == 0 { plane } else { ai_plane }.to_owned(),
+                    weapon: "default".into(),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// An `air.ini` entry the builder offers.
+#[derive(Clone, Debug)]
+pub struct Air {
+    pub key: String,
+    pub class: String,
+}
+
+/// `air.ini` entries in file order, without those marked `NOQUICK`.
+pub fn air_list(air_ini: &il2_formats::SectFile) -> Vec<Air> {
+    let mut out = Vec::new();
+    for s in &air_ini.sections {
+        for (key, v) in &s.entries {
+            let mut t = v.split_whitespace();
+            let Some(class) = t.next() else { continue };
+            if t.any(|w| w == "NOQUICK") {
+                continue;
+            }
+            out.push(Air {
+                key: key.clone(),
+                class: class.to_owned(),
+            });
+        }
+    }
+    out
+}
+
+fn army(red: bool) -> &'static str {
+    if red {
+        "Red"
+    } else {
+        "Blue"
+    }
+}
+
+fn files(root: &Path, map: &str) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(root.join("Missions/Quick").join(map))
+        .map(|r| {
+            r.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// The templates of `map` whose names start with `prefix` (`getAvailableMissionsS`).
+pub fn templates(root: &Path, map: &str, prefix: &str) -> Vec<String> {
+    files(root, map)
+        .into_iter()
+        .filter(|f| f.starts_with(prefix) && f.ends_with(".mis"))
+        .collect()
+}
+
+/// The maps with a template for the side.
+pub fn maps(root: &Path, red: bool) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(root.join("Missions/Quick"))
+        .map(|r| {
+            r.flatten()
+                .filter(|e| e.path().is_dir())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v.retain(|m| !templates(root, m, &format!("{m}{}", army(red))).is_empty());
+    v
+}
+
+/// The template name prefix of a setup.
+pub fn prefix(s: &Setup) -> String {
+    let mut p = format!("{}{}{}", s.map, army(s.red), TARGETS[s.target]);
+    if s.target == 0 {
+        p += LEVELS[s.level];
+    }
+    p
+}
+
+/// Which targets, and which levels of `None`, have templates.
+pub fn available(root: &Path, map: &str, red: bool) -> ([bool; 5], [bool; 3]) {
+    let base = format!("{map}{}", army(red));
+    let t =
+        std::array::from_fn(|i| !templates(root, map, &format!("{base}{}", TARGETS[i])).is_empty());
+    let l = std::array::from_fn(|i| {
+        !templates(root, map, &format!("{base}None{}", LEVELS[i])).is_empty()
+    });
+    (t, l)
+}
+
+/// A mission file as `SectFile` keeps it: sections in order, each with its trimmed lines.
+pub struct Mis {
+    pub sections: Vec<(String, Vec<String>)>,
+}
+
+impl Mis {
+    pub fn parse(text: &str) -> Mis {
+        let mut sections: Vec<(String, Vec<String>)> = Vec::new();
+        for line in text.lines() {
+            let t = line.trim();
+            if t.starts_with('[') && t.ends_with(']') {
+                sections.push((t[1..t.len() - 1].to_owned(), Vec::new()));
+            } else if !t.is_empty() {
+                if let Some(s) = sections.last_mut() {
+                    s.1.push(t.to_owned());
+                }
+            }
+        }
+        Mis { sections }
+    }
+
+    pub fn write(&self) -> String {
+        let mut out = String::new();
+        for (name, lines) in &self.sections {
+            out += &format!("[{name}]\n");
+            for l in lines {
+                out += &format!("  {l}\n");
+            }
+        }
+        out
+    }
+
+    fn index(&self, name: &str) -> Option<usize> {
+        self.sections.iter().position(|s| s.0 == name)
+    }
+
+    pub fn lines(&self, name: &str) -> &[String] {
+        self.index(name)
+            .map(|i| self.sections[i].1.as_slice())
+            .unwrap_or_default()
+    }
+
+    fn lines_mut(&mut self, name: &str) -> &mut Vec<String> {
+        let i = self.index(name).unwrap_or_else(|| {
+            self.sections.push((name.to_owned(), Vec::new()));
+            self.sections.len() - 1
+        });
+        &mut self.sections[i].1
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn get(&self, section: &str, key: &str) -> Option<&str> {
+        self.lines(section).iter().find_map(|l| {
+            let (k, v) = l.split_once(char::is_whitespace).unwrap_or((l, ""));
+            (k == key).then(|| v.trim())
+        })
+    }
+
+    /// `SectFile.set`: replaces the key's line, or adds one.
+    pub fn set(&mut self, section: &str, key: &str, value: &str) {
+        let line = format!("{key} {value}");
+        let lines = self.lines_mut(section);
+        match lines
+            .iter()
+            .position(|l| l.split_whitespace().next() == Some(key))
+        {
+            Some(i) => lines[i] = line,
+            None => lines.push(line),
+        }
+    }
+
+    fn remove(&mut self, name: &str) {
+        self.sections.retain(|s| s.0 != name);
+    }
+}
+
+/// What the builder needs to know of a flight's aircraft.
+pub struct WingAir {
+    pub class: String,
+    /// `[Params] Vmin` and `VmaxH` of its flight model, km/h (200 and 500 without one).
+    pub vmin: f64,
+    pub vmax: f64,
+    pub transport: bool,
+}
+
+/// Java's `Float.toString` for the values a waypoint speed takes.
+fn jfloat(v: f32) -> String {
+    let s = format!("{v}");
+    if s.contains(['.', 'e', 'E']) {
+        s
+    } else {
+        format!("{s}.0")
+    }
+}
+
+/// `startQuickMission`: the template rewritten for the setup. `air` gives each flight with
+/// aircraft its class data. `aaa` says whether a ground class is an anti-aircraft gun (`None`
+/// when the class is unknown: the runtime then drops the object).
+pub fn build(
+    template: &str,
+    s: &Setup,
+    air: &[Option<WingAir>],
+    aaa: &dyn Fn(&str) -> Option<bool>,
+) -> Result<String, String> {
+    let mut m = Mis::parse(template);
+    let (r01, g01) = if m.index("r0100").is_some() {
+        ("r01", "g01")
+    } else {
+        ("usa01", "ja01")
+    };
+    m.set("MAIN", "TIME", &format!("{:02}.{}", s.hour, s.mins * 25));
+    m.set("MAIN", "playerNum", &s.pos_in_flight.to_string());
+    for (reg, side) in [(r01, "Red"), (g01, "Blue")] {
+        for i in 0..8 {
+            let w = format!("{reg}{}{}", if i < 4 { 0 } else { 1 }, i % 4);
+            if !m.lines("Wing").contains(&w) {
+                return Err(format!("Section {side} {w} not found"));
+            }
+        }
+    }
+    m.set("MAIN", "CloudType", &s.weather.to_string());
+    m.set("MAIN", "CloudHeight", &CLOUDS[s.cloud].to_string());
+    let (ours, theirs) = if s.red { (r01, g01) } else { (g01, r01) };
+    // `var33`: the names the runtime matches waypoint targets against (only 0–3 are right).
+    let names: Vec<String> = (0..16)
+        .map(|i| {
+            if i < 8 {
+                format!("{ours}{}{i}", if i < 4 { 0 } else { 1 })
+            } else {
+                format!("{theirs}{}{i}", if i < 12 { 0 } else { 1 })
+            }
+        })
+        .collect();
+    let mut wing_names: Vec<Option<String>> = Vec::new();
+    for (i, w) in s.wings.iter().enumerate() {
+        let reg = if i < 8 { ours } else { theirs };
+        let name = format!("{reg}{}{}", if i % 8 < 4 { 0 } else { 1 }, i % 4);
+        let a = air.get(i).and_then(|a| a.as_ref());
+        if w.planes == 0 || a.is_none() {
+            m.lines_mut("Wing").retain(|l| *l != name);
+            m.remove(&name);
+            m.remove(&format!("{name}_Way"));
+            wing_names.push(None);
+            continue;
+        }
+        let a = a.unwrap();
+        let lines = m.lines_mut(&name);
+        lines.clear();
+        lines.push(format!("Planes {}", w.planes));
+        lines.push(format!("Skill {}", w.skill));
+        lines.push(format!("Class {}", a.class));
+        lines.push("Fuel 100".into());
+        lines.push(format!("weapons {}", w.weapon));
+        wing_names.push(Some(name));
+    }
+    let player = wing_names[0].clone().unwrap_or_else(|| names[0].clone());
+    m.set("MAIN", "player", &player);
+    for (i, name) in wing_names.iter().enumerate() {
+        let (Some(name), Some(Some(a))) = (name, air.get(i)) else {
+            continue;
+        };
+        let way = format!("{name}_Way");
+        let lines = m.lines(&way).to_vec();
+        let mut out = Vec::new();
+        for l in lines {
+            let t: Vec<&str> = l.split_whitespace().collect();
+            let tok = |k: usize| t.get(k).copied().unwrap_or("");
+            if tok(0).starts_with("TRIGGERS") {
+                out.push(format!(
+                    "{} {} {} {} {}",
+                    tok(0),
+                    tok(1),
+                    tok(2),
+                    tok(3),
+                    tok(4)
+                ));
+                continue;
+            }
+            let mut alt = ALTITUDES[s.altitude].to_string();
+            if s.situation != 0 {
+                let base = ALTITUDES[s.altitude];
+                let up = (s.situation == 1 && i <= 7) || (s.situation == 2 && i > 7);
+                alt = (base + if up { DIFFS[s.diff] } else { 0 }).to_string();
+            }
+            let avg = (a.vmin + a.vmax) / 2.0;
+            let mut speed = t
+                .get(4)
+                .and_then(|v| v.parse::<f64>().ok())
+                .map_or(avg, |v| v.clamp(a.vmin, a.vmax)) as f32;
+            if tok(0).starts_with("TAKEOFF") || tok(0).starts_with("LANDING") {
+                alt = "0".into();
+                speed = 0.0;
+            }
+            let mut target = t.get(5).map(|v| v.to_string());
+            let extra = t.get(6);
+            if a.transport {
+                target = None;
+            }
+            if let Some(tg) = target.clone() {
+                if let Some(k) = (0..8).find(|&k| names[k] == tg) {
+                    target = wing_names[k].clone();
+                }
+            }
+            let head = format!("{} {} {} {alt} {}", tok(0), tok(1), tok(2), jfloat(speed));
+            out.push(match (target, extra) {
+                (Some(tg), Some(x)) => format!("{head} {tg} {x}"),
+                (Some(tg), None) => format!("{head} {tg}"),
+                _ => head,
+            });
+        }
+        *m.lines_mut(&way) = out;
+    }
+    if s.defence == 0 {
+        let our_army = if s.red { 1 } else { 2 };
+        for named in [false, true] {
+            let sec = if named { "NStationary" } else { "Stationary" };
+            if m.index(sec).is_none() {
+                continue;
+            }
+            let old = m.lines(sec).to_vec();
+            let mut out = Vec::new();
+            for l in old {
+                let t: Vec<&str> = l.split_whitespace().collect();
+                let skip = usize::from(named);
+                let class = t.get(skip).copied().unwrap_or("");
+                let side: i32 = t.get(skip + 1).and_then(|v| v.parse().ok()).unwrap_or(0);
+                if side == 0 || side == our_army {
+                    out.push(l);
+                    continue;
+                }
+                match aaa(class) {
+                    Some(false) if class.starts_with("ships.") => {
+                        let tok = |k: usize| t.get(skip + 1 + k).copied().unwrap_or("");
+                        let body = format!(
+                            "{class} {} {} {} {} {} 5940 {}",
+                            tok(0),
+                            tok(1),
+                            tok(2),
+                            tok(3),
+                            tok(4),
+                            tok(6)
+                        );
+                        out.push(if named {
+                            format!("{} {body}", t[0])
+                        } else {
+                            body
+                        });
+                    }
+                    Some(false) => out.push(l),
+                    _ => {}
+                }
+            }
+            // `sectionRename` + `sectionAdd`: the rewritten section moves to the end.
+            m.remove(sec);
+            m.sections.push((sec.to_owned(), out));
+        }
+        if m.index("Chiefs").is_some() {
+            let old = m.lines("Chiefs").to_vec();
+            let mut out = Vec::new();
+            for l in old {
+                let t: Vec<&str> = l.split_whitespace().collect();
+                let tok = |k: usize| t.get(k).copied().unwrap_or("");
+                if !tok(1).starts_with("Ships.") {
+                    out.push(l);
+                    continue;
+                }
+                let side: i32 = tok(2).parse().unwrap_or(0);
+                if side == 0 || side == our_army {
+                    out.push(l);
+                } else {
+                    out.push(format!("{} {} {side} 5940 {}", tok(0), tok(1), tok(4)));
+                }
+            }
+            m.remove("Chiefs");
+            m.sections.push(("Chiefs".into(), out));
+        }
+    }
+    Ok(m.write())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEMPLATE: &str = "[MAIN]\n  MAP Test/load.ini\n  TIME 9.0\n[Wing]\n  r0100\n  r0101\n  r0102\n  r0103\n  r0110\n  r0111\n  r0112\n  r0113\n  g0100\n  g0101\n  g0102\n  g0103\n  g0110\n  g0111\n  g0112\n  g0113\n[r0100]\n  Planes 2\n[r0100_Way]\n  NORMFLY 10.0 20.0 500.00 900.00 g0100 1\n  TAKEOFF 1 2 0 0\n[r0101]\n  Planes 1\n[r0101_Way]\n  NORMFLY 1 2 3 100 r0100 0\n[g0100]\n  Planes 1\n[g0100_Way]\n  GATTACK 5 6 7 250 r0101 2\n[Stationary]\n  vehicles.artillery.Artillery$Flak 2 1 1 0\n  vehicles.artillery.Artillery$Tank 2 1 1 0\n  ships.Ship$Boat 2 1 1 0 0 0 0 1\n  vehicles.artillery.Artillery$Flak 1 1 1 0\n[Chiefs]\n  0_Chief Ships.Destroyer 2 0 2 1\n  1_Chief Armor.Tanks 2\n";
+
+    #[test]
+    fn rewrites_flights_and_waypoints() {
+        let mut s = Setup::new("p", "q");
+        s.wings[0].planes = 2;
+        s.wings[8].planes = 1;
+        s.situation = 1;
+        s.diff = 3;
+        s.defence = 0;
+        s.mins = 1;
+        let fighter = || {
+            Some(WingAir {
+                class: "air.X".into(),
+                vmin: 200.0,
+                vmax: 600.0,
+                transport: false,
+            })
+        };
+        let mut air: Vec<Option<WingAir>> = (0..16).map(|_| None).collect();
+        air[0] = fighter();
+        air[8] = fighter();
+        let aaa = |c: &str| Some(c.contains("Flak"));
+        let out = build(TEMPLATE, &s, &air, &aaa).unwrap();
+        let m = Mis::parse(&out);
+        assert_eq!(m.get("MAIN", "TIME"), Some("12.25"));
+        assert_eq!(m.get("MAIN", "player"), Some("r0100"));
+        assert_eq!(m.lines("Wing"), ["r0100", "g0100"]);
+        assert_eq!(
+            m.lines("r0100"),
+            [
+                "Planes 2",
+                "Skill 1",
+                "Class air.X",
+                "Fuel 100",
+                "weapons default"
+            ]
+        );
+        // Advantage: our flight 500 m higher; speed clamped; enemy target kept.
+        assert_eq!(
+            m.lines("r0100_Way"),
+            ["NORMFLY 10.0 20.0 1500 600.0 g0100 1", "TAKEOFF 1 2 0 0.0"]
+        );
+        // The enemy's target (our flight 1) is gone with that flight.
+        assert_eq!(m.lines("g0100_Way"), ["GATTACK 5 6 1000 250.0"]);
+        assert_eq!(
+            m.lines("Stationary"),
+            [
+                "vehicles.artillery.Artillery$Tank 2 1 1 0",
+                "ships.Ship$Boat 2 1 1 0 0 5940 0",
+                "vehicles.artillery.Artillery$Flak 1 1 1 0",
+            ]
+        );
+        assert_eq!(
+            m.lines("Chiefs"),
+            ["0_Chief Ships.Destroyer 2 5940 2", "1_Chief Armor.Tanks 2"]
+        );
+    }
+}

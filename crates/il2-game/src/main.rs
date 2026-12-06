@@ -27,6 +27,7 @@ mod ntrk_play;
 mod objectives;
 mod objects;
 mod particles;
+mod quick;
 mod roads;
 mod roster;
 mod score;

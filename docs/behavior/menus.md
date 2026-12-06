@@ -4,7 +4,7 @@
 `i18n/gui.properties`, or `gui_<lang>.properties` for the language in `IL2_LANG` or `LANG`
 (`de`, `fr`, `pl`, …). Text uses `lib/fonts/LucidaSansRegular.ttf` with Latin-1 and Latin
 Extended-A. A chosen flight runs as a child process (`openil2 --mission …`); the menu window hides
-until it ends. The main menu reproduces the original's (below). The other screens are OpenIL2's
+until it ends. The main menu, Single Missions and the Quick Mission Builder reproduce the original's (below). The other screens are OpenIL2's
 own layout, set on the original background and panel.
 
 ## Original look
@@ -59,8 +59,8 @@ Separators at 432,546 (384 wide) and 416,32 (608 high). The red lamp at 56,616 w
 (104,592) goes back; the green lamp at 792,616 with Brief right-aligned to 744 goes on. The
 original goes on to the briefing screen; OpenIL2 starts the mission.
 
-OpenIL2's own screens answer Single Missions, Pilot Career, Quick Mission Builder, Play Track and
-Quit. The other entries are drawn dimmed and do nothing. Dynamic campaigns are reached from the
+The main menu's Single Missions, Pilot Career, Quick Mission Builder, Play Track and Quit
+work. The other entries are drawn dimmed and do nothing. Dynamic campaigns are reached from the
 Pilot Career screen, as the original lists DGen campaigns among the careers. A lamp shows its
 pressed picture while the pointer is over it.
 
@@ -70,19 +70,85 @@ mission's `<name>.properties` (or `<name>_<lang>.properties`, Java properties in
 gives `Name`, `Short` and `Description`. The description is shown as the briefing.
 
 ## Quick Mission Builder
-Templates are `Missions/Quick/<Map>/<Map><Red|Blue><Situation><nn>.mis` (for example
-`KubanBlueAirbase00.mis`). The runtime's QMB keeps the template's ground objects and routes and
-rewrites the flights:
+The runtime's `GUIQuick`, ported.
 
-- flights `r010n`/`r011n` (red) and `g010n`/`g011n` (blue): up to four own and four additional
-  flights per side. Unused ones are removed from `[Wing]` together with their sections;
-- a used flight's section becomes `Planes`, `Skill`, `Class`, `Fuel`, `weapons` (plus skins);
-- waypoint heights become the chosen altitude, except `TAKEOFF` and `LANDING` (0). In the
-  "situation" variants one side gets the position difference added.
+**Choices.**
+- Side: Allies (red) or Axis (blue).
+- Map: each directory of `Missions/Quick` with a template for the side, shown by its
+  `i18n/maps` name.
+- Target: None, Armor, Bridge, Airbase or Scramble. Only targets with a template are offered;
+  None also takes a level, `=`, `+` or `-` (templates suffixed `N`, `A`, `D`).
+- Defence: None or AAA (the default).
+- Altitude: 100 to 10000 m (default 1000).
+- Situation: None, Advantage or Disadvantage, with a height difference of 0 to 3000 m.
+- Time: hour 00–23 (default 12) and minutes 00/15/30/45.
+- Page two: weather (Clear, Good, Hazy, Poor, Blind, Rain/Snow, Thunder), cloud height 500 to
+  3000 m (default 2000), the player's position in the flight (up to the flight's size), and the
+  aircraft list order.
+- 16 flights, each with count, skill (Rookie, Average, Veteran, Ace; default Average),
+  aircraft and loadout:
+  - flight 0 is the player's (1–4 aircraft, default 1);
+  - flights 1–3 friendly and 8–11 hostile on page one;
+  - flights 4–7 and 12–15 on page two (0–4 aircraft, default 0).
+- Aircraft lists come from `air.ini` in file order, or sorted by name. Entries marked `NOQUICK`
+  are left out, and the player's list only has classes with a `cockpitClass`. Loadouts are the
+  class's registered weapon sets, shown by `i18n/weapons` `<air.ini key>.<set>`.
 
-OpenIL2's QMB: side, map, situation (the templates for that map and side), the player's aircraft,
-count (1–4) and skill, one hostile flight's aircraft, count (0–4) and skill, altitude and time of
-day. The player flies `r0100` or `g0100`, the hostiles are `g0100` or `r0100`; all other flights
-are removed. The mission is written to the system's temporary directory as `openil2_quick.mis`.
-Aircraft lists come from `air.ini` (the number after the class is the side) with names from
-`i18n/plane.properties`.
+**Template.** A random file of `Missions/Quick/<Map>/` whose name starts with
+`<Map><Red|Blue><Target>` (plus the level letter for None) and ends in `.mis`. If the template
+has a `[r0100]` section, the regiments are `r01`/`g01`, else `usa01`/`ja01`. Flight `i` of
+16 is wing `<regiment><0|1><i mod 4>`:
+- flights 0–7 use the player's side's regiment, with `0` for 0–3 and `1` for 4–7;
+- flights 8–15 use the other side's regiment, with `0` for 8–11 and `1` for 12–15.
+
+**Writing the mission.**
+1. `[MAIN]`:
+   - `TIME <hour>.<minutes index × 25>`, `playerNum <position>`;
+   - `CloudType <weather>`, `CloudHeight <height>`;
+   - `player <flight 0's wing>`.
+2. A flight with no aircraft is removed: its `[Wing]` line and its sections.
+3. A flight's section is replaced by `Planes`, `Skill`, `Class`, `Fuel 100` and
+   `weapons <set>`.
+4. Waypoints:
+   - Each keeps its type and x, y.
+   - The height becomes the chosen altitude. With Advantage, flights 0–7 add the height
+     difference; with Disadvantage, flights 8–15 do.
+   - The speed is the template's, clamped to the class's `Vmin`…`VmaxH`. A missing speed is the
+     average of the two.
+   - `TAKEOFF` and `LANDING` get height and speed 0.
+   - A target wing named like one of flights 0–7 is replaced by that flight's wing, or dropped
+     when the flight is empty. The runtime builds those names with the flight number, so only
+     flights 0–3 match.
+   - Transports lose their targets, and tokens after the target's are dropped.
+   - `TRIGGERS` lines keep five tokens.
+5. Defence None takes away the other side's guns:
+   - `Stationary`/`NStationary` objects of that side lose `AAA` classes;
+   - their ships get 5940 s in the sixth field after the class (the line is cut after the
+     seventh), so they hold fire;
+   - `[Chiefs]` ships of that side become `<name> <class> <army> 5940 <next token>`.
+6. The mission is written to the system's temporary directory as `openil2_quick.mis`.
+
+**Screen** (panel 0,32 1024×736):
+- Page one:
+  - "Your Flight" at 38,13, with flight 0's row at y 70;
+  - "Friendly" at 38,108, with flights 1–3 at y 175 + 34k;
+  - "Hostile" at 38,291, with flights 8–11 at y 352 + 34k;
+  - column heads Num. 43, Skill 109, Aircraft 258 and Loadout 553 above each block;
+  - row fields at x 43 (55 wide), 109 (140), 258 (286) and 553 (388), with the arming
+    button at 959;
+  - Target, level and Defence at 139 (y 508/542/576);
+  - Altitude, Situation and Diff. at 422;
+  - Time at 702 and 792, with the map at 598,576;
+  - the side lamp at 966,39 with "Chose Side" right-aligned before it.
+- Page two:
+  - "Additional Friendly" (flights 4–7 at y 104 + 34k) and "Additional Enemy" (12–15 at
+    352 + 34k);
+  - Position in flight at 222,508, Weather at 432, Clouds at 782 and Plane List at 698,576.
+- Bottom row of lamps at y 689 with labels at 633: Back/Exit 85 (red), Load 228, Save 370, Fly
+  512 (green), Difficulty 654, then Reset 796 (red) and Next 939 on page one, or Stats 939 on
+  page two.
+- Fields are 1.7 lines high. Aircraft lists show 16 rows, other lists 14; the wheel scrolls
+  them.
+
+Not ported: saved setups (Load/Save), difficulty, statistics, the arming screen (skins, nose art,
+fuel), custom plane lists (`QMBair_n.ini`); their buttons are dimmed.

@@ -186,48 +186,6 @@ fn planes(vfs: &Vfs, lang: &Option<String>) -> Vec<Plane> {
     out
 }
 
-/// A QMB template: `Missions/Quick/<Map>/<Map><Red|Blue><Situation><nn>.mis`.
-struct Template {
-    path: PathBuf,
-    map: String,
-    red: bool,
-    situation: String,
-}
-
-fn templates(root: &Path) -> Vec<Template> {
-    let mut out = Vec::new();
-    for d in sorted_dirs(&root.join("Missions/Quick")) {
-        let map = name_of(&d);
-        let mut files: Vec<PathBuf> = std::fs::read_dir(&d)
-            .map(|r| r.flatten().map(|e| e.path()).collect())
-            .unwrap_or_default();
-        files.sort();
-        for f in files {
-            let stem = f
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let Some(rest) = stem.strip_prefix(&map) else {
-                continue;
-            };
-            let (red, rest) = if let Some(r) = rest.strip_prefix("Red") {
-                (true, r)
-            } else if let Some(r) = rest.strip_prefix("Blue") {
-                (false, r)
-            } else {
-                continue;
-            };
-            out.push(Template {
-                path: f.clone(),
-                map: map.clone(),
-                red,
-                situation: rest.to_owned(),
-            });
-        }
-    }
-    out
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
     Main,
@@ -308,6 +266,28 @@ fn roster_country(root: &Path, theater: &str, red: bool) -> String {
 
 /// The menu font's line height at scale 1 (`hud`), for centring labels.
 const PX_LINE: f32 = 26.0;
+
+/// The Quick Mission Builder's state (`quick.rs`).
+#[derive(Default)]
+struct Qmb {
+    air: Vec<crate::quick::Air>,
+    /// `air.ini` key → shown name.
+    names: HashMap<String, String>,
+    /// Per `air` entry: a player can fly it; `None` until found.
+    player: Option<Vec<bool>>,
+    player_rx: Option<std::sync::mpsc::Receiver<Vec<bool>>>,
+    setup: Option<crate::quick::Setup>,
+    page2: bool,
+    /// The aircraft lists sorted by name.
+    alpha: bool,
+    maps: Vec<String>,
+    map_names: HashMap<String, String>,
+    weapon_names: HashMap<String, String>,
+    /// Class → weapon sets.
+    weapons: HashMap<String, Vec<String>>,
+    /// Targets and `None` levels with templates.
+    avail: ([bool; 5], [bool; 3]),
+}
 
 /// The original menus' art (`docs/behavior/menus.md`, "Original look"): the background of the
 /// `[window] UIBackground` country (`en`, `ru`, `de`, `jp`; `rnd` picks one of the first three),
@@ -576,34 +556,16 @@ fn save_career(c: &Career) {
 }
 
 /// QMB choices.
-struct Quick {
-    red: bool,
-    map: usize,
-    template: usize,
-    ours: usize,
-    our_num: u32,
-    our_skill: u8,
-    enemy: usize,
-    enemy_num: u32,
-    enemy_skill: u8,
-    altitude: usize,
-    hour: u32,
-}
-
-const ALTITUDES: [u32; 9] = [100, 500, 1000, 1500, 2000, 3000, 4000, 5000, 7000];
-
 pub struct Menu {
     root: PathBuf,
     vfs: Arc<Vfs>,
     gui: HashMap<String, String>,
     single: Vec<Group>,
     planes: Vec<Plane>,
-    templates: Vec<Template>,
-    maps: Vec<String>,
     screen: Screen,
     sel: [usize; 3],
     scroll: [usize; 3],
-    quick: Quick,
+    qmb: Qmb,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
     hud: Hud,
@@ -615,6 +577,8 @@ pub struct Menu {
     fs: f32,
     /// The drop-down list open on an original screen (its slot).
     combo_open: Option<usize>,
+    /// The first item shown by the open drop-down list.
+    combo_first: Option<usize>,
     child: Option<Child>,
     status: String,
     campaigns: Vec<Group>,
@@ -636,23 +600,6 @@ impl Menu {
         let single = single_missions(&root, &lang);
         let root_for_campaigns = root.clone();
         let planes = planes(&vfs, &lang);
-        let templates = templates(&root);
-        let mut maps: Vec<String> = templates.iter().map(|t| t.map.clone()).collect();
-        maps.dedup();
-        let pick = |class: &str| planes.iter().position(|p| p.class == class).unwrap_or(0);
-        let quick = Quick {
-            red: false,
-            map: maps.iter().position(|m| m == "Kuban").unwrap_or(0),
-            template: 0,
-            ours: pick("air.BF_109G6"),
-            our_num: 2,
-            our_skill: 2,
-            enemy: pick("air.LAGG_3SERIES4"),
-            enemy_num: 2,
-            enemy_skill: 1,
-            altitude: 4,
-            hour: 12,
-        };
         let mut hud = Hud::new(&root.join("lib/fonts/LucidaSansRegular.ttf"));
         hud.add_images(&gui_art(&vfs, &root));
         Menu {
@@ -662,12 +609,10 @@ impl Menu {
             gui,
             single,
             planes,
-            templates,
-            maps,
             screen: Screen::Main,
             sel: [0; 3],
             scroll: [0; 3],
-            quick,
+            qmb: Qmb::default(),
             window: None,
             renderer: None,
             cursor: (0.0, 0.0),
@@ -675,6 +620,7 @@ impl Menu {
             wheel: 0.0,
             fs: 1.0,
             combo_open: None,
+            combo_first: None,
             child: None,
             status: String::new(),
             campaigns: campaigns(&root_for_campaigns, &lang),
@@ -1291,42 +1237,68 @@ impl Menu {
             .text_sized(x + 6.0, ty, value, self.fs, [0.0, 0.0, 0.0, 1.0]);
         if hover && self.clicked {
             self.combo_open = if open { None } else { Some(slot) };
+            self.combo_first = None;
             self.clicked = false;
         }
     }
 
-    /// The open list of a drop-down under its field (`bevelComboUp`); returns the item clicked.
-    /// Drawn last, over everything else.
+    /// The open list of a drop-down (`bevelComboUp`) under its field at `y` (`fh` high), or
+    /// above it when the window has no room below; returns the item clicked. At most `max_rows`
+    /// show; the wheel scrolls. Items not `enabled` are grey and can't be chosen. Drawn last,
+    /// over everything else.
+    #[allow(clippy::too_many_arguments)]
     fn combo_list(
         &mut self,
         x: f32,
         y: f32,
+        fh: f32,
         w: f32,
         items: &[String],
+        enabled: &[bool],
         selected: usize,
         click: bool,
+        max_rows: usize,
+        screen_h: f32,
     ) -> Option<usize> {
         let lh = self.hud.line_height() * self.fs + 2.0;
-        let rows = items.len().min(14);
+        let rows = items.len().min(max_rows);
         let h = lh * rows as f32 + 8.0;
-        self.bevel("combo_up", x, y, w, h);
+        let top = if y + fh + h > screen_h && y - h >= 0.0 {
+            y - h
+        } else {
+            y + fh
+        };
+        self.bevel("combo_up", x, top, w, h);
         let (cx, cy) = self.cursor;
-        let first = selected
-            .saturating_sub(rows.saturating_sub(1))
-            .min(items.len() - rows);
+        let last = items.len() - rows;
+        let mut first = self
+            .combo_first
+            .unwrap_or_else(|| selected.saturating_sub(rows / 2))
+            .min(last);
+        let inside = cx >= x && cx <= x + w && cy >= top && cy <= top + h;
+        if inside && self.wheel != 0.0 {
+            first = (first as i64 - self.wheel.signum() as i64 * 3).clamp(0, last as i64) as usize;
+        }
+        self.combo_first = Some(first);
         let mut hit = None;
         for (r, k) in (first..first + rows).enumerate() {
-            let ry = y + 4.0 + r as f32 * lh;
-            let hover = cx >= x && cx <= x + w && cy >= ry && cy < ry + lh;
+            let ry = top + 4.0 + r as f32 * lh;
+            let on = enabled.get(k).copied().unwrap_or(true);
+            let hover = on && cx >= x && cx <= x + w && cy >= ry && cy < ry + lh;
             let c = if hover || k == selected {
                 self.hud
                     .rect(x + 4.0, ry, x + w - 4.0, ry + lh, [0.0, 0.0, 0.0, 1.0]);
                 [1.0; 4]
-            } else {
+            } else if on {
                 [0.0, 0.0, 0.0, 1.0]
+            } else {
+                [0.45, 0.45, 0.45, 1.0]
             };
-            self.hud
-                .text_sized(x + 8.0, ry + 1.0, &items[k], self.fs, c);
+            let mut text = items[k].clone();
+            while self.hud.text_width(&text) * self.fs > w - 16.0 && text.chars().count() > 3 {
+                text.pop();
+            }
+            self.hud.text_sized(x + 8.0, ry + 1.0, &text, self.fs, c);
             if hover && click {
                 hit = Some(k);
             }
@@ -1471,8 +1443,19 @@ impl Menu {
         if let Some(slot) = open {
             let (_, y, items, sel) = &fields[slot];
             if !items.is_empty() {
-                let at = py + y1024(*y) + m;
-                match self.combo_list(px + x1024(48.0), at, x1024(336.0), items, *sel, click) {
+                let at = py + y1024(*y);
+                match self.combo_list(
+                    px + x1024(48.0),
+                    at,
+                    m,
+                    x1024(336.0),
+                    items,
+                    &[],
+                    *sel,
+                    click,
+                    14,
+                    h,
+                ) {
                     Some(i) => {
                         if slot == 0 {
                             self.sel = [i, 0, 0];
@@ -1984,245 +1967,822 @@ impl Menu {
         }
     }
 
-    fn templates_for(&self) -> Vec<usize> {
-        let map = self.maps.get(self.quick.map).cloned().unwrap_or_default();
-        (0..self.templates.len())
-            .filter(|&i| self.templates[i].map == map && self.templates[i].red == self.quick.red)
-            .collect()
-    }
-
-    fn draw_quick(&mut self, w: f32, h: f32) {
-        let q = &self.quick;
-        let side = if q.red {
-            self.s("quick.SEL_Allies:", "Allies")
-        } else {
-            self.s("quick.SEL_Axis:", "Axis")
-        };
-        let skill = |s: u8| ["Rookie", "Average", "Veteran", "Ace"][s.min(3) as usize].to_owned();
-        let tl = self.templates_for();
-        let (x, mut y) = (60.0, 90.0);
-        let step = self.hud.line_height() + 18.0;
-        let wrapi = |v: usize, d: i32, n: usize| {
-            if n == 0 {
-                0
-            } else {
-                ((v as i64 + d as i64).rem_euclid(n as i64)) as usize
-            }
-        };
-        let our_army = if self.quick.red { 1 } else { 2 };
-        let ours: Vec<usize> = (0..self.planes.len())
-            .filter(|&i| self.planes[i].army == our_army)
+    /// Sets up the QMB on first use: the aircraft list, names, maps and the default setup. The
+    /// player's list (classes with a cockpit) is found in the background.
+    fn ensure_qmb(&mut self) {
+        if self.qmb.setup.is_some() {
+            return;
+        }
+        let lang = language();
+        let air_ini = self
+            .vfs
+            .read("com/maddox/il2/objects/air.ini")
+            .map(|d| SectFile::parse(&d))
+            .unwrap_or_default();
+        let q = &mut self.qmb;
+        q.air = crate::quick::air_list(&air_ini);
+        let names = properties_vfs(&self.vfs, "i18n/plane", &lang);
+        q.names = q
+            .air
+            .iter()
+            .map(|a| {
+                (
+                    a.key.clone(),
+                    names.get(&a.key).cloned().unwrap_or(a.key.clone()),
+                )
+            })
             .collect();
-        let theirs: Vec<usize> = (0..self.planes.len())
-            .filter(|&i| self.planes[i].army != our_army)
-            .collect();
-        let pos_in = |list: &[usize], v: usize| list.iter().position(|&i| i == v).unwrap_or(0);
-
-        let d = self.selector(x, y, &self.s("quick.SEL:", "Side:"), &side);
-        if d != 0 {
-            self.quick.red = !self.quick.red;
-            self.quick.template = 0;
-            let army = if self.quick.red { 1 } else { 2 };
-            std::mem::swap(&mut self.quick.ours, &mut self.quick.enemy);
-            if self
-                .planes
-                .get(self.quick.ours)
-                .is_some_and(|p| p.army != army)
-            {
-                self.quick.ours = (0..self.planes.len())
-                    .find(|&i| self.planes[i].army == army)
-                    .unwrap_or(0);
-            }
-        }
-        y += step;
-        let map_name = self.maps.get(self.quick.map).cloned().unwrap_or_default();
-        let d = self.selector(x, y, &self.s("quick.MAP:", "Map:"), &map_name);
-        if d != 0 {
-            self.quick.map = wrapi(self.quick.map, d, self.maps.len());
-            self.quick.template = 0;
-        }
-        y += step;
-        let sit = tl
-            .get(self.quick.template)
-            .map(|&i| self.templates[i].situation.clone())
-            .unwrap_or_default();
-        let d = self.selector(x, y, &self.s("quick.SIT:", "Situation:"), &sit);
-        if d != 0 {
-            self.quick.template = wrapi(self.quick.template, d, tl.len());
-        }
-        y += step * 1.5;
-        let our_name = self
-            .planes
-            .get(self.quick.ours)
-            .map(|p| p.name.clone())
-            .unwrap_or_default();
-        let d = self.selector(x, y, &self.s("quick.YOU:", "Your Flight:"), &our_name);
-        if d != 0 {
-            self.quick.ours = ours[wrapi(pos_in(&ours, self.quick.ours), d, ours.len())];
-        }
-        y += step;
-        let d = self.selector(
-            x,
-            y,
-            &format!("  {}", self.s("quick.NUM:", "Num.")),
-            &self.quick.our_num.to_string(),
-        );
-        self.quick.our_num = (self.quick.our_num as i32 + d).clamp(1, 4) as u32;
-        y += step;
-        let d = self.selector(
-            x,
-            y,
-            &format!("  {}", self.s("quick.SKI:", "Skill")),
-            &skill(self.quick.our_skill),
-        );
-        self.quick.our_skill = (self.quick.our_skill as i32 + d).clamp(0, 3) as u8;
-        y += step * 1.5;
-        let their_name = self
-            .planes
-            .get(self.quick.enemy)
-            .map(|p| p.name.clone())
-            .unwrap_or_default();
-        let d = self.selector(x, y, &self.s("quick.ENM:", "Hostile:"), &their_name);
-        if d != 0 {
-            self.quick.enemy = theirs[wrapi(pos_in(&theirs, self.quick.enemy), d, theirs.len())];
-        }
-        y += step;
-        let d = self.selector(
-            x,
-            y,
-            &format!("  {}", self.s("quick.NUM:", "Num.")),
-            &self.quick.enemy_num.to_string(),
-        );
-        self.quick.enemy_num = (self.quick.enemy_num as i32 + d).clamp(0, 4) as u32;
-        y += step;
-        let d = self.selector(
-            x,
-            y,
-            &format!("  {}", self.s("quick.SKI:", "Skill")),
-            &skill(self.quick.enemy_skill),
-        );
-        self.quick.enemy_skill = (self.quick.enemy_skill as i32 + d).clamp(0, 3) as u8;
-        y += step * 1.5;
-        let d = self.selector(
-            x,
-            y,
-            &self.s("quick.ALT:", "Altitude"),
-            &format!("{} m", ALTITUDES[self.quick.altitude]),
-        );
-        self.quick.altitude =
-            (self.quick.altitude as i32 + d).clamp(0, ALTITUDES.len() as i32 - 1) as usize;
-        y += step;
-        let d = self.selector(
-            x,
-            y,
-            &self.s("quick.TIM:", "Time"),
-            &format!("{:02}:00", self.quick.hour),
-        );
-        self.quick.hour = (self.quick.hour as i32 + d).clamp(5, 20) as u32;
-
-        let by = h - 80.0;
-        if self.button(24.0, by, 200.0, &self.s("quick.BAC", "Back")) {
-            self.screen = Screen::Main;
-        }
-        if self.button(w - 224.0, by, 200.0, &self.s("quick.FLY", "Fly")) {
-            match tl.get(self.quick.template).map(|&i| self.write_quick(i)) {
-                Some(Ok(path)) => {
-                    self.launch(&["--mission".into(), path.to_string_lossy().into_owned()])
-                }
-                Some(Err(e)) => self.status = e,
-                None => self.status = "no template for this map and side".into(),
-            }
+        q.map_names = properties_vfs(&self.vfs, "i18n/maps", &lang);
+        q.weapon_names = properties_vfs(&self.vfs, "i18n/weapons", &lang);
+        let first = q.air.first().map(|a| a.key.clone()).unwrap_or_default();
+        let mut setup = crate::quick::Setup::new(&first, &first);
+        q.maps = crate::quick::maps(&self.root, setup.red);
+        setup.map = q.maps.first().cloned().unwrap_or_default();
+        q.setup = Some(setup);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let vfs = self.vfs.clone();
+        let classes: Vec<String> = q.air.iter().map(|a| a.class.clone()).collect();
+        std::thread::spawn(move || {
+            let Ok(fms) = il2_data::FlightModels::open(&vfs) else {
+                return;
+            };
+            let c = il2_data::Classes::new(&vfs, &fms.keys);
+            let _ = tx.send(classes.iter().map(|k| c.has_cockpit(k)).collect());
+        });
+        q.player_rx = Some(rx);
+        self.qmb_fix_targets();
+        let w0 = self.qmb.setup.as_ref().map(|s| s.wings[0].plane.clone());
+        if let Some(k) = w0 {
+            self.qmb_set_plane(0, &k);
         }
     }
 
-    /// Fills the template like the runtime's QMB: the player's flight `r0100`/`g0100` and the
-    /// first hostile flight get the chosen aircraft, counts and skills; other flights are removed;
-    /// waypoint heights take the chosen altitude.
-    fn write_quick(&self, t: usize) -> Result<PathBuf, String> {
-        let tpl = &self.templates[t];
-        let text = std::fs::read(&tpl.path).map_err(|e| e.to_string())?;
-        let text: String = text.iter().map(|&b| b as char).collect();
-        let q = &self.quick;
-        let (us, them) = if q.red {
-            ("r01", "g01")
-        } else {
-            ("g01", "r01")
-        };
-        let our_wing = format!("{us}00");
-        let their_wing = format!("{them}00");
-        let plane = |i: usize| {
-            self.planes
-                .get(i)
-                .map(|p| p.class.clone())
-                .unwrap_or_default()
-        };
-        let alt = ALTITUDES[q.altitude];
-        let mut out = String::new();
-        let mut section = String::new();
-        let mut wings: Vec<String> = Vec::new();
-        let mut drop = false;
-        for line in text.lines() {
-            let l = line.trim();
-            if l.starts_with('[') && l.ends_with(']') {
-                section = l[1..l.len() - 1].to_owned();
-                let base = section.strip_suffix("_Way").unwrap_or(&section).to_owned();
-                let is_wing = wings.contains(&base);
-                drop = is_wing && base != our_wing && !(base == their_wing && q.enemy_num > 0);
-                if drop {
-                    continue;
-                }
-                out += line;
-                out.push('\n');
-                if is_wing && !section.ends_with("_Way") {
-                    let (class, num, skill) = if base == our_wing {
-                        (plane(q.ours), q.our_num, q.our_skill)
-                    } else {
-                        (plane(q.enemy), q.enemy_num, q.enemy_skill)
-                    };
-                    out += &format!("  Planes {num}\n  Skill {skill}\n  Class {class}\n  Fuel 100\n  weapons default\n");
-                    drop = true; // the template's own wing lines are replaced
-                    section.clear();
-                    continue;
-                }
-                continue;
-            }
-            if section == "Wing" {
-                if !l.is_empty() {
-                    wings.push(l.to_owned());
-                    if l != our_wing && !(l == their_wing && q.enemy_num > 0) {
-                        continue;
-                    }
-                }
-            } else if drop {
-                continue;
-            } else if section == "MAIN" && l.starts_with("TIME") {
-                out += &format!("  TIME {}.0\n", q.hour);
-                continue;
-            } else if section == "MAIN" && l.starts_with("player ") {
-                out += &format!("  player {our_wing}\n");
-                continue;
-            } else if section.ends_with("_Way") && !l.is_empty() {
-                let mut t: Vec<String> = l.split_whitespace().map(str::to_owned).collect();
-                if t.len() >= 4
-                    && !t[0].starts_with("TAKEOFF")
-                    && !t[0].starts_with("LANDING")
-                    && !t[0].starts_with("TRIGGERS")
-                {
-                    t[3] = format!("{alt}.00");
-                }
-                out += &format!("  {}\n", t.join(" "));
-                continue;
-            }
-            out += line;
-            out.push('\n');
+    /// The aircraft offered to flight 0 (`player`) or the others, as indices into the list.
+    fn qmb_planes(&self, player: bool) -> Vec<usize> {
+        let q = &self.qmb;
+        let mut v: Vec<usize> = (0..q.air.len())
+            .filter(|&i| !player || q.player.as_ref().is_none_or(|p| p[i]))
+            .collect();
+        if q.alpha {
+            v.sort_by(|&a, &b| q.names[&q.air[a].key].cmp(&q.names[&q.air[b].key]));
         }
-        if !out.contains("\n  player ") {
-            out = out.replacen("[MAIN]\n", &format!("[MAIN]\n  player {our_wing}\n"), 1);
+        v
+    }
+
+    fn qmb_class(&self, key: &str) -> String {
+        self.qmb
+            .air
+            .iter()
+            .find(|a| a.key == key)
+            .map(|a| a.class.clone())
+            .unwrap_or_default()
+    }
+
+    /// The class's weapon sets (`Aircraft.getWeaponsRegistered`).
+    fn qmb_weapons(&mut self, class: &str) -> Vec<String> {
+        if let Some(v) = self.qmb.weapons.get(class) {
+            return v.clone();
         }
+        if self.fms.is_none() {
+            self.fms = il2_data::FlightModels::open(&self.vfs).ok();
+        }
+        let mut v: Vec<String> = self
+            .fms
+            .as_ref()
+            .and_then(|f| il2_data::Classes::new(&self.vfs, &f.keys).aircraft_weapons(class))
+            .map(|w| w.loadouts.into_iter().map(|l| l.0).collect())
+            .unwrap_or_default();
+        if v.is_empty() {
+            v.push("default".into());
+        }
+        self.qmb.weapons.insert(class.to_owned(), v.clone());
+        v
+    }
+
+    /// A new aircraft for flight `i`, with its first weapon set.
+    fn qmb_set_plane(&mut self, i: usize, key: &str) {
+        let class = self.qmb_class(key);
+        let first = self
+            .qmb_weapons(&class)
+            .first()
+            .cloned()
+            .unwrap_or_default();
+        if let Some(s) = self.qmb.setup.as_mut() {
+            s.wings[i].plane = key.to_owned();
+            s.wings[i].weapon = first;
+        }
+    }
+
+    /// `onTargetChange` / `checkNoneTarget`: keeps the target and level to ones with templates.
+    fn qmb_fix_targets(&mut self) {
+        let Some(s) = self.qmb.setup.as_mut() else {
+            return;
+        };
+        let (t, l) = crate::quick::available(&self.root, &s.map, s.red);
+        if !t[s.target] {
+            s.target = t.iter().position(|&a| a).unwrap_or(0);
+        }
+        if s.target == 0 && !l[s.level] {
+            s.level = l.iter().position(|&a| a).unwrap_or(0);
+        }
+        self.qmb.avail = (t, l);
+    }
+
+    /// Writes the mission for the setup and starts it.
+    fn qmb_fly(&mut self) {
+        let Some(s) = self.qmb.setup.clone() else {
+            return;
+        };
+        let list = crate::quick::templates(&self.root, &s.map, &crate::quick::prefix(&s));
+        if list.is_empty() {
+            self.status = "no template for these choices".into();
+            return;
+        }
+        let pick = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos() as usize)
+            % list.len();
+        let path = self
+            .root
+            .join("Missions/Quick")
+            .join(&s.map)
+            .join(&list[pick]);
+        match self.qmb_write(&s, &path) {
+            Ok(out) => self.launch(&["--mission".into(), out.to_string_lossy().into_owned()]),
+            Err(e) => self.status = e,
+        }
+    }
+
+    fn qmb_write(&mut self, s: &crate::quick::Setup, template: &Path) -> Result<PathBuf, String> {
+        let text: String = std::fs::read(template)
+            .map_err(|e| e.to_string())?
+            .iter()
+            .map(|&b| b as char)
+            .collect();
+        if self.fms.is_none() {
+            self.fms = il2_data::FlightModels::open(&self.vfs).ok();
+        }
+        let fms = self.fms.as_ref().ok_or("no flight models")?;
+        let c = il2_data::Classes::new(&self.vfs, &fms.keys);
+        let air: Vec<Option<crate::quick::WingAir>> = s
+            .wings
+            .iter()
+            .map(|w| {
+                if w.planes == 0 {
+                    return None;
+                }
+                let class = self
+                    .qmb
+                    .air
+                    .iter()
+                    .find(|a| a.key == w.plane)?
+                    .class
+                    .clone();
+                let fmd = c
+                    .aircraft(&class)
+                    .and_then(|a| fms.sect_file(&a.flight_model).ok());
+                let param = |k: &str, d: f64| {
+                    fmd.as_ref()
+                        .and_then(|f| f.get("Params", k))
+                        .and_then(il2_formats::sectfile::atof)
+                        .map_or(d, f64::from)
+                };
+                Some(crate::quick::WingAir {
+                    vmin: param("Vmin", 200.0),
+                    vmax: param("VmaxH", 500.0),
+                    transport: c.interfaces(&class).iter().any(|i| i == "TypeTransport"),
+                    class,
+                })
+            })
+            .collect();
+        let aaa = |class: &str| {
+            let l = c.lineage(class);
+            (!l.is_empty()).then(|| l.iter().any(|n| n == "AAA"))
+        };
+        let out = crate::quick::build(&text, s, &air, &aaa)?;
         let path = std::env::temp_dir().join("openil2_quick.mis");
         let bytes: Vec<u8> = out.chars().map(|c| c as u32 as u8).collect();
         std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
         Ok(path)
+    }
+
+    /// A label on the 1024 grid: `align` 0 left, 1 centred, 2 right, centred vertically in `hg`.
+    #[allow(clippy::too_many_arguments)]
+    fn label(&mut self, x: f32, y: f32, wd: f32, hg: f32, align: u8, t: &str, c: [f32; 4]) {
+        let tw = self.hud.text_width(t) * self.fs;
+        let lh = self.hud.line_height() * self.fs;
+        let tx = match align {
+            0 => x,
+            1 => x + (wd - tw) * 0.5,
+            _ => x + wd - tw,
+        };
+        self.hud.text_sized(tx, y + (hg - lh) * 0.5, t, self.fs, c);
+    }
+
+    /// A round button of `buttons2` (row `ty`) centred at `x, y`; true when clicked.
+    fn lamp(&mut self, x: f32, y: f32, size: f32, ty: f32, active: bool) -> bool {
+        let (bx, by) = (x - size / 2.0, y - size / 2.0);
+        let (cx, cy) = self.cursor;
+        let hover = active && cx >= bx && cx <= bx + size && cy >= by && cy <= by + size;
+        let tint = if active {
+            [1.0; 4]
+        } else {
+            [0.55, 0.55, 0.55, 1.0]
+        };
+        self.hud.image(
+            "buttons2",
+            [if hover { 48.0 } else { 0.0 }, ty, 48.0, 48.0],
+            bx,
+            by,
+            bx + size,
+            by + size,
+            tint,
+        );
+        hover && self.clicked
+    }
+
+    /// `GUIQuick`: two pages of flights and settings on the 1024×768 grid.
+    fn draw_quick(&mut self, w: f32, h: f32) {
+        self.ensure_qmb();
+        if let Some(rx) = &self.qmb.player_rx {
+            if let Ok(p) = rx.try_recv() {
+                self.qmb.player = Some(p);
+                self.qmb.player_rx = None;
+                let list = self.qmb_planes(true);
+                let ok = self.qmb.setup.as_ref().is_some_and(|s| {
+                    list.iter()
+                        .any(|&i| self.qmb.air[i].key == s.wings[0].plane)
+                });
+                if !ok {
+                    if let Some(&i) = list.first() {
+                        let k = self.qmb.air[i].key.clone();
+                        self.qmb_set_plane(0, &k);
+                    }
+                }
+            }
+        }
+        self.background(w, h);
+        let x1024 = |v: f32| v * w / 1024.0;
+        let y1024 = |v: f32| v * h / 768.0;
+        let (px, py) = (0.0, y1024(32.0));
+        self.panel(px, py, x1024(1024.0), y1024(736.0));
+        self.fs = (h / 768.0) * 0.62;
+        let lh = self.hud.line_height() * self.fs;
+        let m = |v: f32| v * lh;
+        let gray = [207.0 / 255.0, 208.0 / 255.0, 208.0 / 255.0, 1.0];
+        let open = self.combo_open;
+        let click = self.clicked;
+        if open.is_some() {
+            self.clicked = false;
+        }
+        let page2 = self.qmb.page2;
+        let s = self
+            .qmb
+            .setup
+            .clone()
+            .unwrap_or_else(|| crate::quick::Setup::new("", ""));
+        let sep = |me: &mut Self, x: f32, y: f32, wd: f32, hg: f32| {
+            let (x0, y0) = (px + x1024(x), py + y1024(y));
+            let x1 = x0 + if wd > 3.0 { x1024(wd) } else { wd };
+            let y1 = y0 + if hg > 3.0 { y1024(hg) } else { hg };
+            me.hud
+                .image("basic", [0.0, 0.0, 1.0, 1.0], x0, y0, x1, y1, gray);
+        };
+        // Bottom bar.
+        sep(self, 48.0, 630.0, 924.0, 2.5);
+        for x in [150.0, 720.0, 875.0] {
+            sep(self, x, 640.0, 1.0, 80.0);
+        }
+        for x in [457.0, 567.0] {
+            sep(self, x, 640.0, 1.0, 47.0);
+        }
+        sep(self, 457.0, 686.0, 30.0, 2.0);
+        sep(self, 537.0, 686.0, 30.0, 2.0);
+        let mut bottom: Vec<(f32, &str, &str)> = vec![
+            (0.0, "quick.BAC", "Back"),
+            (143.0, "quick.LOD", "Load"),
+            (285.0, "quick.SAV", "Save"),
+            (427.0, "quick.FLY", "Fly"),
+            (569.0, "quick.DIF", "Difficulty"),
+        ];
+        if page2 {
+            bottom.push((853.0, "quick.STAT", "Stats"));
+        } else {
+            bottom.push((710.0, "quick.RES", "Reset"));
+            bottom.push((853.0, "quick.GFC", "Next"));
+        }
+        for (x, k, d) in bottom {
+            let t = self.s(k, d);
+            self.label(
+                px + x1024(x),
+                py + y1024(633.0),
+                x1024(170.0),
+                m(2.0),
+                1,
+                &t,
+                gray,
+            );
+        }
+        let size = 48.0 * h / 768.0;
+        let at = |x: f32, y: f32| (px + x1024(x), py + y1024(y));
+        let (bx, by) = at(85.0, 689.0);
+        let back = self.lamp(bx, by, size, 96.0, true);
+        let (bx, by) = at(228.0, 689.0);
+        self.lamp(bx, by, size, 48.0, false);
+        let (bx, by) = at(370.0, 689.0);
+        self.lamp(bx, by, size, 48.0, false);
+        let (bx, by) = at(512.0, 689.0);
+        let fly = self.lamp(bx, by, size, 192.0, true);
+        let (bx, by) = at(654.0, 689.0);
+        self.lamp(bx, by, size, 48.0, false);
+        let mut reset = false;
+        let mut next = false;
+        if page2 {
+            let (bx, by) = at(939.0, 689.0);
+            self.lamp(bx, by, size, 48.0, false);
+        } else {
+            let (bx, by) = at(796.0, 689.0);
+            reset = self.lamp(bx, by, size, 96.0, true);
+            let (bx, by) = at(939.0, 689.0);
+            next = self.lamp(bx, by, size, 48.0, true);
+        }
+        // Flight rows.
+        let skills: Vec<String> = [
+            ("quick.ROO", "Rookie"),
+            ("quick.EXP", "Average"),
+            ("quick.VET", "Veteran"),
+            ("quick.ACE", "Ace"),
+        ]
+        .iter()
+        .map(|(k, d)| self.s(k, d))
+        .collect();
+        let (heads, rows): (Vec<f32>, Vec<(usize, f32)>) = if page2 {
+            sep(self, 48.0, 500.0, 924.0, 2.0);
+            sep(self, 48.0, 215.0, 924.0, 2.0);
+            sep(self, 864.0, 288.0, 94.0, 2.0);
+            sep(self, 958.0, 232.0, 2.0, 112.0);
+            let t = self.s("quick.ADDFRI", "Additional Friendly");
+            self.label(
+                px + x1024(38.0),
+                py + y1024(13.0),
+                x1024(602.0),
+                m(2.0),
+                0,
+                &t,
+                gray,
+            );
+            let t = self.s("quick.ADDENM", "Additional Enemy");
+            self.label(
+                px + x1024(38.0),
+                py + y1024(291.0),
+                x1024(602.0),
+                m(2.0),
+                0,
+                &t,
+                gray,
+            );
+            let t = self.s("quick.ASET", "Advanced Setup");
+            self.label(
+                px + x1024(320.0),
+                py + y1024(274.0),
+                x1024(528.0),
+                y1024(32.0),
+                2,
+                &t,
+                gray,
+            );
+            let mut r: Vec<(usize, f32)> =
+                (0..4).map(|k| (4 + k, 104.0 + 34.0 * k as f32)).collect();
+            r.extend((0..4).map(|k| (12 + k, 352.0 + 34.0 * k as f32)));
+            (vec![37.0, 320.0], r)
+        } else {
+            sep(self, 48.0, 500.0, 924.0, 2.0);
+            sep(self, 48.0, 285.0, 924.0, 2.0);
+            sep(self, 864.0, 130.0, 94.0, 2.0);
+            sep(self, 864.0, 317.0, 94.0, 2.0);
+            sep(self, 958.0, 110.0, 2.0, 56.0);
+            sep(self, 958.0, 317.0, 2.0, 28.0);
+            for (y, k, d) in [
+                (13.0, "quick.YOU", "Your Flight:"),
+                (108.0, "quick.FRI", "Friendly:"),
+                (291.0, "quick.ENM", "Hostile:"),
+            ] {
+                let t = self.s(k, d);
+                self.label(
+                    px + x1024(38.0),
+                    py + y1024(y),
+                    x1024(602.0),
+                    m(2.0),
+                    0,
+                    &t,
+                    gray,
+                );
+            }
+            let t = self.s("quick.ASET", "Advanced Setup");
+            for y in [118.0, 298.0] {
+                self.label(
+                    px + x1024(320.0),
+                    py + y1024(y),
+                    x1024(528.0),
+                    y1024(32.0),
+                    2,
+                    &t,
+                    gray,
+                );
+            }
+            let side = if s.red {
+                self.s("quick.SEL_Allies", "Chose Side: Allies")
+            } else {
+                self.s("quick.SEL_Axis", "Chose Side: Axis")
+            };
+            self.label(
+                px + x1024(566.0),
+                py + y1024(21.0),
+                x1024(362.0),
+                m(2.0),
+                2,
+                &side,
+                gray,
+            );
+            let mut r: Vec<(usize, f32)> = vec![(0, 70.0)];
+            r.extend((0..3).map(|k| (1 + k, 175.0 + 34.0 * k as f32)));
+            r.extend((0..4).map(|k| (8 + k, 352.0 + 34.0 * k as f32)));
+            (vec![38.0, 143.0, 320.0], r)
+        };
+        for y in heads {
+            for (x, wd, k, d) in [
+                (43.0, 82.0, "quick.NUM", "Num."),
+                (109.0, 160.0, "quick.SKI", "Skill"),
+                (258.0, 274.0, "quick.PLA", "Aircraft"),
+                (553.0, 196.0, "quick.TNT", "Loadout"),
+            ] {
+                let t = self.s(k, d);
+                self.label(px + x1024(x), py + y1024(y), x1024(wd), m(2.0), 0, &t, gray);
+            }
+        }
+        let side_lamp = if page2 {
+            false
+        } else {
+            let (bx, by) = at(966.0, 39.0);
+            self.lamp(bx, by, size, 0.0, true)
+        };
+        // Combos: (slot, x, y, width, items, enabled, selected).
+        type Spec = (usize, f32, f32, f32, Vec<String>, Vec<bool>, usize);
+        let mut specs: Vec<Spec> = Vec::new();
+        let player_list = self.qmb_planes(true);
+        let ai_list = self.qmb_planes(false);
+        let plane_names = |list: &[usize]| -> Vec<String> {
+            list.iter()
+                .map(|&i| self.qmb.names[&self.qmb.air[i].key].clone())
+                .collect()
+        };
+        let player_names = plane_names(&player_list);
+        let ai_names = plane_names(&ai_list);
+        for &(i, y) in &rows {
+            let wing = &s.wings[i];
+            let nums: Vec<String> = if i == 0 {
+                (1..=4).map(|n| n.to_string()).collect()
+            } else {
+                (0..=4).map(|n| n.to_string()).collect()
+            };
+            let nsel = if i == 0 {
+                wing.planes.saturating_sub(1)
+            } else {
+                wing.planes
+            } as usize;
+            specs.push((100 + i * 4, 43.0, y, 55.0, nums, vec![], nsel));
+            specs.push((
+                101 + i * 4,
+                109.0,
+                y,
+                140.0,
+                skills.clone(),
+                vec![],
+                wing.skill as usize,
+            ));
+            let (list, names) = if i == 0 {
+                (&player_list, &player_names)
+            } else {
+                (&ai_list, &ai_names)
+            };
+            let psel = list
+                .iter()
+                .position(|&k| self.qmb.air[k].key == wing.plane)
+                .unwrap_or(0);
+            specs.push((102 + i * 4, 258.0, y, 286.0, names.clone(), vec![], psel));
+            let class = self.qmb_class(&wing.plane);
+            let sets = self.qmb_weapons(&class);
+            let shown: Vec<String> = sets
+                .iter()
+                .map(|w| {
+                    self.qmb
+                        .weapon_names
+                        .get(&format!("{}.{w}", wing.plane))
+                        .cloned()
+                        .unwrap_or(w.clone())
+                })
+                .collect();
+            let wsel = sets.iter().position(|x| *x == wing.weapon).unwrap_or(0);
+            specs.push((103 + i * 4, 553.0, y, 388.0, shown, vec![], wsel));
+            // The arming screen is not ported.
+            let (bx, by) = at(975.0, y + 14.0);
+            let a = 32.0 * h / 768.0;
+            self.hud.image(
+                "buttons",
+                [0.0, 48.0, 32.0, 32.0],
+                bx - a / 2.0,
+                by - a / 2.0,
+                bx + a / 2.0,
+                by + a / 2.0,
+                [0.55, 0.55, 0.55, 1.0],
+            );
+        }
+        let alts: Vec<String> = crate::quick::ALTITUDES
+            .iter()
+            .map(|a| a.to_string())
+            .collect();
+        if page2 {
+            for (x, y, k, d) in [
+                (318.0, 508.0, "quick.WEA", "Weather"),
+                (609.0, 508.0, "quick.CLD", "Clouds [m]"),
+                (48.0, 508.0, "quick.POSINWING", "Position in flight"),
+                (609.0, 576.0, "quick.PLALST", "Plane List"),
+            ] {
+                let t = self.s(k, d);
+                self.label(
+                    px + x1024(x),
+                    py + y1024(y),
+                    x1024(120.0),
+                    m(2.0),
+                    0,
+                    &t,
+                    gray,
+                );
+            }
+            let weather: Vec<String> = [
+                ("quick.CLE", "Clear"),
+                ("quick.GOO", "Good"),
+                ("quick.HAZ", "Hazy"),
+                ("quick.POO", "Poor"),
+                ("quick.BLI", "Blind"),
+                ("quick.RAI", "Rain/Snow"),
+                ("quick.THU", "Thunder"),
+            ]
+            .iter()
+            .map(|(k, d)| self.s(k, d))
+            .collect();
+            specs.push((1, 432.0, 508.0, 160.0, weather, vec![], s.weather));
+            let clouds = crate::quick::CLOUDS.iter().map(|c| c.to_string()).collect();
+            specs.push((2, 782.0, 508.0, 160.0, clouds, vec![], s.cloud));
+            let pos = (1..=4).map(|n| n.to_string()).collect();
+            let pos_on = (0..4).map(|k| k < s.wings[0].planes as usize).collect();
+            specs.push((3, 222.0, 508.0, 80.0, pos, pos_on, s.pos_in_flight));
+            let lists = vec![
+                self.s("quick.STD", "Standard"),
+                self.s("quick.ABC", "Alphabetical"),
+            ];
+            specs.push((
+                4,
+                698.0,
+                576.0,
+                283.0,
+                lists,
+                vec![],
+                usize::from(self.qmb.alpha),
+            ));
+        } else {
+            for (x, y, wd, k, d) in [
+                (598.0, 542.0, 192.0, "quick.MAP", "Map"),
+                (318.0, 508.0, 100.0, "quick.ALT", "Altitude"),
+                (318.0, 542.0, 100.0, "quick.SIT", "Situation"),
+                (318.0, 576.0, 100.0, "quick.POS", "Diff. [m]"),
+                (48.0, 508.0, 100.0, "quick.TAR", "Target"),
+                (48.0, 576.0, 100.0, "quick.DEF", "Defence"),
+                (598.0, 508.0, 100.0, "quick.TIM", "Time"),
+            ] {
+                let t = self.s(k, d);
+                self.label(px + x1024(x), py + y1024(y), x1024(wd), m(2.0), 0, &t, gray);
+            }
+            self.label(
+                px + x1024(783.0),
+                py + y1024(508.0),
+                x1024(8.0),
+                m(2.0),
+                1,
+                ":",
+                gray,
+            );
+            let targets: Vec<String> = crate::quick::TARGETS
+                .iter()
+                .map(|t| self.s(&format!("quick.{t}"), t))
+                .collect();
+            specs.push((
+                10,
+                139.0,
+                508.0,
+                160.0,
+                targets,
+                self.qmb.avail.0.to_vec(),
+                s.target,
+            ));
+            if s.target == 0 {
+                let t = self.s("quick.+/-", "Pos.");
+                self.label(
+                    px + x1024(48.0),
+                    py + y1024(542.0),
+                    x1024(100.0),
+                    m(2.0),
+                    0,
+                    &t,
+                    gray,
+                );
+                let levels = ["=", "+", "-"].iter().map(|x| x.to_string()).collect();
+                specs.push((
+                    11,
+                    139.0,
+                    542.0,
+                    160.0,
+                    levels,
+                    self.qmb.avail.1.to_vec(),
+                    s.level,
+                ));
+            }
+            let def = vec![self.s("quick.NOND", "None"), self.s("quick.AAA", "AAA")];
+            specs.push((12, 139.0, 576.0, 160.0, def, vec![], s.defence));
+            specs.push((13, 422.0, 508.0, 160.0, alts, vec![], s.altitude));
+            let sits = vec![
+                self.s("quick.NON", "None"),
+                self.s("quick.ADV", "Advantage"),
+                self.s("quick.DIS", "Disadvantage"),
+            ];
+            specs.push((14, 422.0, 542.0, 160.0, sits, vec![], s.situation));
+            let diffs = crate::quick::DIFFS.iter().map(|d| d.to_string()).collect();
+            specs.push((15, 422.0, 576.0, 160.0, diffs, vec![], s.diff));
+            let hours = (0..24).map(|h| format!("{h:02}")).collect();
+            specs.push((16, 702.0, 508.0, 80.0, hours, vec![], s.hour as usize));
+            let mins = ["00", "15", "30", "45"]
+                .iter()
+                .map(|x| x.to_string())
+                .collect();
+            specs.push((17, 792.0, 508.0, 80.0, mins, vec![], s.mins as usize));
+            let maps: Vec<String> = self
+                .qmb
+                .maps
+                .iter()
+                .map(|k| self.qmb.map_names.get(k).cloned().unwrap_or(k.clone()))
+                .collect();
+            let msel = self.qmb.maps.iter().position(|k| *k == s.map).unwrap_or(0);
+            specs.push((18, 598.0, 576.0, 370.0, maps, vec![], msel));
+        }
+        let fh = m(1.7);
+        for (slot, x, y, wd, items, _, sel) in &specs {
+            let v = items.get(*sel).cloned().unwrap_or_default();
+            self.combo(*slot, px + x1024(*x), py + y1024(*y), x1024(*wd), fh, &v);
+        }
+        let mut chosen = None;
+        if let Some(slot) = open {
+            if let Some((_, x, y, wd, items, on, sel)) = specs.iter().find(|sp| sp.0 == slot) {
+                if !items.is_empty() {
+                    let rows = if slot >= 100 { 16 } else { 14 };
+                    let r = self.combo_list(
+                        px + x1024(*x),
+                        py + y1024(*y),
+                        fh,
+                        x1024(*wd).max(x1024(200.0)),
+                        items,
+                        on,
+                        *sel,
+                        click,
+                        rows,
+                        h,
+                    );
+                    if let Some(i) = r {
+                        chosen = Some((slot, i));
+                        self.combo_open = None;
+                    } else if click {
+                        self.combo_open = None;
+                    }
+                }
+            } else {
+                self.combo_open = None;
+            }
+        }
+        if let Some((slot, i)) = chosen {
+            self.qmb_choose(slot, i, &player_list, &ai_list);
+        }
+        if side_lamp {
+            if let Some(st) = self.qmb.setup.as_mut() {
+                st.red = !st.red;
+                let maps = crate::quick::maps(&self.root, st.red);
+                if !maps.contains(&st.map) {
+                    st.map = maps.first().cloned().unwrap_or_default();
+                }
+                self.qmb.maps = maps;
+            }
+            self.qmb_fix_targets();
+        }
+        if reset {
+            let p = self
+                .qmb_planes(true)
+                .first()
+                .map(|&i| self.qmb.air[i].key.clone());
+            let a = self
+                .qmb_planes(false)
+                .first()
+                .map(|&i| self.qmb.air[i].key.clone());
+            if let (Some(p), Some(a), Some(old)) = (p, a, self.qmb.setup.as_ref()) {
+                let mut n = crate::quick::Setup::new(&p, &a);
+                n.red = old.red;
+                n.map = old.map.clone();
+                n.target = old.target;
+                n.level = old.level;
+                self.qmb.setup = Some(n);
+                for i in 0..16 {
+                    let k = if i == 0 { p.clone() } else { a.clone() };
+                    self.qmb_set_plane(i, &k);
+                }
+            }
+        }
+        if next {
+            self.qmb.page2 = true;
+            self.combo_open = None;
+        }
+        if back {
+            if page2 {
+                self.qmb.page2 = false;
+            } else {
+                self.screen = Screen::Main;
+            }
+            self.combo_open = None;
+        }
+        if fly {
+            self.qmb_fly();
+        }
+    }
+
+    /// Applies item `i` chosen in the QMB drop-down `slot`.
+    fn qmb_choose(&mut self, slot: usize, i: usize, player: &[usize], ai: &[usize]) {
+        if slot >= 100 {
+            let (f, kind) = ((slot - 100) / 4, (slot - 100) % 4);
+            match kind {
+                0 => {
+                    let Some(s) = self.qmb.setup.as_mut() else {
+                        return;
+                    };
+                    s.wings[f].planes = if f == 0 { i as u32 + 1 } else { i as u32 };
+                    if f == 0 {
+                        s.pos_in_flight = s.pos_in_flight.min(i);
+                    }
+                }
+                1 => {
+                    if let Some(s) = self.qmb.setup.as_mut() {
+                        s.wings[f].skill = i as u8;
+                    }
+                }
+                2 => {
+                    let list = if f == 0 { player } else { ai };
+                    if let Some(&k) = list.get(i) {
+                        let key = self.qmb.air[k].key.clone();
+                        self.qmb_set_plane(f, &key);
+                    }
+                }
+                _ => {
+                    let plane = self.qmb.setup.as_ref().map(|s| s.wings[f].plane.clone());
+                    let class = self.qmb_class(&plane.unwrap_or_default());
+                    let sets = self.qmb_weapons(&class);
+                    if let (Some(s), Some(w)) = (self.qmb.setup.as_mut(), sets.get(i)) {
+                        s.wings[f].weapon = w.clone();
+                    }
+                }
+            }
+            return;
+        }
+        if slot == 4 {
+            self.qmb.alpha = i == 1;
+            return;
+        }
+        let maps = self.qmb.maps.clone();
+        let Some(s) = self.qmb.setup.as_mut() else {
+            return;
+        };
+        match slot {
+            1 => s.weather = i,
+            2 => s.cloud = i,
+            3 => s.pos_in_flight = i,
+            10 => s.target = i,
+            11 => s.level = i,
+            12 => s.defence = i,
+            13 => s.altitude = i,
+            14 => s.situation = i,
+            15 => s.diff = i,
+            16 => s.hour = i as u32,
+            17 => s.mins = i as u32,
+            18 => s.map = maps.get(i).cloned().unwrap_or_default(),
+            _ => {}
+        }
+        if matches!(slot, 10 | 18) {
+            self.qmb_fix_targets();
+        }
     }
 }
 
@@ -2487,11 +3047,18 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
         return;
     }
     if screen == "write-quick" {
-        // Writes the default quick mission and prints its path.
-        let t = menu.templates_for();
-        match t.first().map(|&i| menu.write_quick(i)) {
-            Some(Ok(p)) => println!("{}", p.display()),
-            other => eprintln!("no quick mission: {:?}", other.map(|r| r.err())),
+        // Writes the default quick mission (first template) and prints its path.
+        menu.ensure_qmb();
+        let s = menu.qmb.setup.clone().expect("setup");
+        let list = crate::quick::templates(&menu.root, &s.map, &crate::quick::prefix(&s));
+        let Some(t) = list.first() else {
+            eprintln!("no quick mission template");
+            return;
+        };
+        let path = menu.root.join("Missions/Quick").join(&s.map).join(t);
+        match menu.qmb_write(&s, &path) {
+            Ok(p) => println!("{}", p.display()),
+            Err(e) => eprintln!("{e}"),
         }
         return;
     }
