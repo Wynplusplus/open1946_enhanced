@@ -290,9 +290,17 @@ anti-aircraft guns (`Flak18_88mm`, `Zenit85mm_1939`, `Wirbelwind`) count against
 This is the `MaxFLAK` setting of DGen's configuration, 10 by default; once it is reached, the
 rest are left out too.
 
-At the highest difficulty, DGen adds back some of the light guns near the front. OpenIL2
+DGen applies this at its object densities Medium (the default) and High; at Low it keeps all
+statics. At High, DGen adds back some of the light guns near the front. OpenIL2
 uses the normal rule. DGen also keeps a 15 km mark for columns and some other objects near
 the route. OpenIL2 writes all columns.
+
+### Random flights
+After the operation's flights, DGen adds `RandomFlights` background flights, 2 by default.
+For each one it draws one of 11 kinds. One kind is a flight of the player's side from one of
+its airfields to another, by way of a point a third of the way between them; each further
+such flight is set 5 km further aside. Another adds enemy fighters, drawn from the classes
+the enemy has. The other kinds are not decoded. OpenIL2 adds no random flights yet.
 
 ### Linked operations
 A theater's `.DB` may have a `[Links]` section. Its lines are
