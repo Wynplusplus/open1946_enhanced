@@ -1514,9 +1514,16 @@ impl Game {
                 if let Some(g) = self.ground.as_ref() {
                     flak::follow(&mut self.flak, g);
                 }
+                let contacts = self
+                    .ground
+                    .as_ref()
+                    .map(|g| g.contacts())
+                    .unwrap_or_default();
                 let engaged = flak::step(
                     &mut self.flak,
                     &flying,
+                    &contacts,
+                    field,
                     TICK,
                     &mut self.combat.rng,
                     &mut self.combat.bullets,
@@ -2989,9 +2996,12 @@ fn main() {
                 if let Some(g) = columns.as_ref() {
                     flak::follow(&mut batteries, g);
                 }
+                let contacts = columns.as_ref().map(|g| g.contacts()).unwrap_or_default();
                 let engaged = flak::step(
                     &mut batteries,
                     &flying,
+                    &contacts,
+                    &field,
                     TICK,
                     &mut combat.rng,
                     &mut combat.bullets,

@@ -1,8 +1,9 @@
-//! Anti-aircraft guns of a mission's `[NStationary]` artillery (`docs/behavior/ground.md`,
-//! "Anti-aircraft fire"): they engage enemy aircraft in reach with lead and time-fused shells.
+//! The guns of ground units and ships (`docs/behavior/ground.md`, "Gunfire"): they engage
+//! enemy aircraft with lead and time-fused shells, and enemy ground units and ships in sight.
 
 use crate::weapons::{self, Bullet, GunSpec, Rng};
 use glam::DVec3;
+use il2_formats::map::HeightField;
 use il2_formats::SectFile;
 use il2_vfs::Vfs;
 use std::sync::Arc;
@@ -25,6 +26,21 @@ pub struct Battery {
     pub alive: bool,
     /// The unit carrying it (a destroyed one stops firing).
     mount: Mount,
+    /// What it engages: aircraft (fast targets) and ground units and ships (slow ones).
+    air: bool,
+    slow: bool,
+}
+
+/// A ground unit or ship as a target: id, position, velocity, army, top armour (m; 0 none)
+/// and whether it is a ship.
+#[derive(Clone, Copy, Debug)]
+pub struct Contact {
+    pub id: usize,
+    pub pos: DVec3,
+    pub vel: DVec3,
+    pub army: u8,
+    pub armour: f64,
+    pub ship: bool,
 }
 
 /// A gun's carrier: the ground unit (and ship part), the head's place on it, the unit's
@@ -49,10 +65,11 @@ impl Battery {
 /// First owner id of anti-aircraft rounds.
 pub const ID_BASE: usize = 2_000_000;
 
-/// The guns of armed vehicles, column or fixed, that fire at aircraft. Guns are `Gun`,
+/// The guns of armed vehicles, column or fixed. Guns are `Gun`,
 /// `Gun_1`, `Gun_2`, … with the other keys suffixed alike. Artillery classes fire at aircraft
 /// unless `FireFastTargets` says no or their `PanzerType` is `Tank`; tanks and others only
-/// with `FireFastTargets` (`ArtilleryGeneric`, `TankGeneric`).
+/// with `FireFastTargets` (`ArtilleryGeneric`, `TankGeneric`). Every gun fires at ground units
+/// and ships.
 pub fn batteries(
     vfs: &Vfs,
     fms: &il2_data::FlightModels,
@@ -96,9 +113,6 @@ pub fn batteries(
                 Some(v) => v > 0.5,
                 None => artillery && !tank,
             };
-            if !fast {
-                continue;
-            }
             let Some(spec) = armoury.gun(&classes, gun) else {
                 continue;
             };
@@ -126,15 +140,18 @@ pub fn batteries(
                     min_pitch: num("GunMinPitch", -10.0),
                     max_pitch: num("GunMaxPitch", 89.0),
                 },
+                // Guns for fast targets take every target; the others only slow ones.
+                air: fast,
+                slow: true,
             });
         }
     }
-    eprintln!("flak: {} anti-aircraft guns on vehicles", out.len());
+    eprintln!("flak: {} guns on vehicles", out.len());
     out
 }
 
-/// The guns of the mission's ships that fire at aircraft (`FireFastTargets` 1 or 2; 0 only
-/// engages ships and ground units), numbered on from `first`.
+/// The guns of the mission's ships, numbered on from `first`. `FireFastTargets` 0 engages only
+/// ships and ground units, 1 everything, 2 only aircraft.
 pub fn ship_batteries(
     vfs: &Vfs,
     fms: &il2_data::FlightModels,
@@ -157,9 +174,8 @@ pub fn ship_batteries(
                 .and_then(il2_formats::sectfile::atof)
                 .map_or(d, f64::from)
         };
-        if num("FireFastTargets", 1.0) < 0.5 {
-            continue;
-        }
+        // 0: slow targets only, 1: all, 2: fast only.
+        let fast = num("FireFastTargets", 1.0).round();
         let Some(gun) = sect.get("Gun").and_then(|g| g.split_whitespace().next()) else {
             continue;
         };
@@ -192,6 +208,8 @@ pub fn ship_batteries(
                 min_pitch: num("GunMinPitch", 0.0),
                 max_pitch: num("GunMaxPitch", 90.0),
             },
+            air: fast >= 1.0,
+            slow: fast <= 1.0,
         });
     }
     eprintln!("flak: {} ship guns", out.len());
@@ -214,12 +232,14 @@ pub fn follow(batteries: &mut [Battery], ground: &crate::ground::Ground) {
     }
 }
 
-/// One step for every battery: pick the nearest enemy aircraft in reach and fire at its future
-/// position. `aircraft` lists (position, velocity, army) of everything flying. Returns the
-/// ground units whose guns found a target.
+/// One step for every gun: pick the nearest enemy in reach it may engage and fire at its future
+/// position. `aircraft` lists (position, velocity, army) of everything flying, `ground` the
+/// ground units and ships. Returns the ground units whose guns found a target.
 pub fn step(
     batteries: &mut [Battery],
     aircraft: &[(DVec3, DVec3, u8)],
+    ground: &[Contact],
+    field: &HeightField,
     dt: f64,
     rng: &mut Rng,
     bullets: &mut Vec<Bullet>,
@@ -228,38 +248,68 @@ pub fn step(
     for b in batteries.iter_mut().filter(|b| b.alive) {
         b.cooldown -= dt;
         b.next_shot -= dt;
-        let target = aircraft
+        let m = &b.mount;
+        // Within the mount's traverse and elevation.
+        let can_lay = |rel: DVec3| {
+            let h = rel.truncate().length();
+            let pitch = rel.z.atan2(h).to_degrees();
+            let bearing = (rel.y.atan2(rel.x) - m.yaw).to_degrees();
+            let bearing = (bearing + 540.0).rem_euclid(360.0) - 180.0;
+            let (lo, hi) = m.yaw_lim;
+            let in_arc = hi - lo >= 359.0
+                || (lo..=hi).contains(&bearing)
+                || (lo..=hi).contains(&(bearing + 360.0))
+                || (lo..=hi).contains(&(bearing - 360.0));
+            (in_arc && pitch >= m.min_pitch && pitch <= m.max_pitch).then_some(pitch)
+        };
+        let air = aircraft
             .iter()
+            .filter(|_| b.air)
             .filter(|a| a.2 != b.army && a.2 != 0)
             .filter(|a| {
                 let rel = a.0 - b.pos;
                 if rel.length() >= b.reach || rel.z >= b.ceiling {
                     return false;
                 }
-                {
-                    // Within the mount's traverse and elevation.
-                    let m = &b.mount;
-                    let h = rel.truncate().length();
-                    let pitch = rel.z.atan2(h).to_degrees();
-                    let bearing = (rel.y.atan2(rel.x) - m.yaw).to_degrees();
-                    let bearing = (bearing + 540.0).rem_euclid(360.0) - 180.0;
-                    let (lo, hi) = m.yaw_lim;
-                    let in_arc = hi - lo >= 359.0
-                        || (lo..=hi).contains(&bearing)
-                        || (lo..=hi).contains(&(bearing + 360.0))
-                        || (lo..=hi).contains(&(bearing - 360.0));
-                    // Ships fire at anything 10 m up; vehicles keep their rounds off the
-                    // ground around them (20 m up, 8° over the horizon).
-                    let up = if m.part.is_some() {
-                        rel.z > 10.0
-                    } else {
-                        rel.z > 20.0 && pitch > 8.0
-                    };
-                    up && in_arc && pitch >= m.min_pitch && pitch <= m.max_pitch
+                let Some(pitch) = can_lay(rel) else {
+                    return false;
+                };
+                // Ships fire at anything 10 m up; vehicles keep their rounds off the ground
+                // around them (20 m up, 8° over the horizon).
+                if m.part.is_some() {
+                    rel.z > 10.0
+                } else {
+                    rel.z > 20.0 && pitch > 8.0
                 }
             })
+            .map(|a| (a.0, a.1, true));
+        // Ground units and ships it can hurt, in sight over the terrain.
+        let e = b
+            .spec
+            .bullets
+            .iter()
+            .map(|t| 0.5 * t.mass * t.speed * t.speed)
+            .fold(0.0, f64::max);
+        let slow = ground
+            .iter()
+            .filter(|_| b.slow)
+            .filter(|c| c.army != b.army && c.army != 0 && c.id != m.unit)
+            .filter(|c| {
+                let rel = c.pos - b.pos;
+                rel.truncate().length() < b.reach
+                    && can_lay(rel + DVec3::Z).is_some()
+                    && if c.ship {
+                        e >= 1.0e4
+                    } else {
+                        c.armour <= 0.0 || e > 1.5e8 * c.armour * c.armour
+                    }
+                    && clear_line(field, b.pos, c.pos + DVec3::new(0.0, 0.0, 1.5))
+            })
+            .map(|c| (c.pos + DVec3::new(0.0, 0.0, 1.0), c.vel, false));
+        let target = air
+            .chain(slow)
             .min_by(|x, y| (x.0 - b.pos).length().total_cmp(&(y.0 - b.pos).length()));
-        let Some(&(tp, tv, _)) = target else {
+        let Some((tp, tv, in_air)) = target else {
             b.burst_left = 0.0;
             continue;
         };
@@ -284,7 +334,8 @@ pub fn step(
             let dir = ((aim - b.pos).normalize()
                 + DVec3::new(rng.gaussian(), rng.gaussian(), rng.gaussian()) * spread)
                 .normalize();
-            let high_explosive = ty.power > 0.0 && ty.power_radius > 0.0;
+            // Time fuses only against aircraft.
+            let high_explosive = in_air && ty.power > 0.0 && ty.power_radius > 0.0;
             bullets.push(Bullet {
                 pos: b.pos,
                 prev: b.pos,
@@ -293,7 +344,8 @@ pub fn step(
                 spec: b.spec.clone(),
                 kind: ty_i,
                 tracer: b.count.is_multiple_of(b.spec.trace_freq.max(1)),
-                owner: b.id,
+                // Its own unit's rounds pass through it.
+                owner: b.mount.unit,
                 // Fused to burst where the target will be, give or take 10 %.
                 fuse: high_explosive.then(|| ty.time_life - tof * (0.9 + 0.2 * rng.uniform())),
                 id: crate::weapons::bullet_id(),
@@ -311,4 +363,13 @@ pub fn step(
         }
     }
     engaged
+}
+
+/// Whether the terrain leaves the line from `a` to `b` open (sampled every 25 m, 2 m margin).
+fn clear_line(field: &HeightField, a: DVec3, b: DVec3) -> bool {
+    let n = ((b - a).length() / 25.0).ceil().max(1.0) as usize;
+    (1..n).all(|i| {
+        let p = a.lerp(b, i as f64 / n as f64);
+        field.height_at(p.x, p.y) < p.z - 2.0
+    })
 }

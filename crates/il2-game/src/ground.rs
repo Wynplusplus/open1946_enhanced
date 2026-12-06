@@ -968,6 +968,29 @@ impl Ground {
         out
     }
 
+    /// The live ground units and ships as targets for guns.
+    pub fn contacts(&self) -> Vec<crate::flak::Contact> {
+        let mut out = Vec::new();
+        let mut id = ID_BASE;
+        for col in &self.columns {
+            for u in &col.units {
+                let c = &self.classes[u.class];
+                if u.alive {
+                    out.push(crate::flak::Contact {
+                        id,
+                        pos: u.pos,
+                        vel: u.vel,
+                        army: col.army,
+                        armour: if c.armoured { c.armour } else { 0.0 },
+                        ship: c.ship,
+                    });
+                }
+                id += 1;
+            }
+        }
+        out
+    }
+
     /// Every vehicle with a `technics.ini` section: (unit id, army, section, artillery class).
     pub fn vehicles(&self) -> Vec<(usize, u8, String, bool)> {
         let mut out = Vec::new();

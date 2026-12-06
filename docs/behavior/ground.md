@@ -162,7 +162,7 @@ a destroyed gun stops firing. A unit is *armoured* (proof against rifle-calibre 
 `HITBY_MASK` −2) when its thinnest plate (`PanzerBodyBack`, `…Top`, `…Side`, `PanzerHeadTop`,
 0.001 m when not given) is over 15 mm; ships always are.
 
-## Anti-aircraft fire
+## Gunfire
 Which guns fire at aircraft follows the runtime (`ArtilleryGeneric`, `TankGeneric`); how they
 aim is OpenIL2's own design.
 
@@ -175,7 +175,20 @@ A gun engages aircraft:
 - without that key, if the class is artillery (`vehicles.artillery.Artillery$…`) whose
   `PanzerType` is not `Tank`.
 
-Tanks and other classes fire at aircraft only with the key. The army is the unit's.
+Tanks and other classes fire at aircraft only with the key. Every vehicle gun also engages
+enemy ground units and ships. The army is the unit's.
+
+**Ground targets.** A gun takes the nearest enemy, aircraft or ground, it may engage. A ground
+unit or ship qualifies if it is:
+- within `AttackMaxRadius` (else `AttackMaxDistance`) over the ground;
+- inside the gun's traverse and elevation limits;
+- in sight: the terrain stays 2 m below the line, sampled every 25 m (OpenIL2's own check);
+- a target the gun can hurt (the runtime's weapon and hit-by masks; OpenIL2's version):
+  - an armoured unit only if the gun's most energetic round exceeds `1.5·10⁸·PanzerBodyTop²` J;
+  - a ship only for rounds of 10 kJ or more.
+
+Against ground targets OpenIL2 aims at the target's future position 1 m up, without time
+fuses. A gun's rounds pass through its own unit.
 
 A gun engages the nearest enemy aircraft:
 - within `AttackMaxRadius` (else `AttackMaxDistance`);
@@ -199,13 +212,14 @@ where they were lost while the column moves on.
   - the `Gun` and its reach: `AttackMaxRadius`, else `AttackMaxDistance`; and `AttackMaxHeight`;
   - `ChainfireTime` and `DelayAfterShoot`;
   - `FireFastTargets`: 0 engages only slow targets (under 100 km/h, so never aircraft), 1
-    anything, 2 only fast ones. Guns with 0 hold fire against aircraft.
+    anything, 2 only fast ones. So 0 engages only ships and ground units, and 2 only aircraft.
 - The gun stands at its `GunHeadChunk` and moves with the ship.
-- It engages only aircraft:
+- It engages aircraft:
   - more than 10 m above it;
   - inside its traverse, `HeadMinYaw`…`HeadMaxYaw` (from the part's section, else the gun
     section's) measured from the bow;
   - between `GunMinPitch` and `GunMaxPitch`.
+- Against ships and ground units it takes the same rules as vehicle guns.
 - A gun falls silent when its part is destroyed or the ship sinks.
 
 A burst, and any other explosion, damages aircraft nearby. Half the TNT reaching the aircraft
