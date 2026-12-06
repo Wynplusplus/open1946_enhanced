@@ -126,8 +126,9 @@ pub fn score_report(t: &Tracker, met: &[bool], tally: &crate::score::Tally, sim:
     let score = tally.score(&objectives, dead, sim.systems.bailing_out);
     let (air, ground) = tally.kills();
     format!(
-        "score {score}\nkills {air} {ground}\nfriendly {}\n",
-        tally.friend.len()
+        "score {score}\nkills {air} {ground}\nfriendly {}\n{}",
+        tally.friend.len(),
+        tally.kill_lines()
     )
 }
 

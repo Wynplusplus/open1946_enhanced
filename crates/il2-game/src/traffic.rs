@@ -24,6 +24,9 @@ struct ClassAssets {
 pub struct AiPlane {
     pub name: String,
     pub army: u8,
+    /// Its regiment's branch (`Regiment.branch`: `de`, `un`, `in`, …), for the debriefing's
+    /// kill marks.
+    pub branch: String,
     class: usize,
     pub sim: Sim,
     pub pilot: AiPilot,
@@ -376,6 +379,12 @@ impl Traffic {
                 t.planes.push(AiPlane {
                     name: format!("{}{}", wing.name, i),
                     army: wing_army(&armies, &wing.name),
+                    branch: il2_data::markings::Regiment::load(
+                        vfs,
+                        &wing.name[..wing.name.len().saturating_sub(2)],
+                    )
+                    .map(|r| r.branch)
+                    .unwrap_or_default(),
                     class,
                     sim,
                     pilot,
@@ -541,6 +550,7 @@ impl Traffic {
             planes: vec![AiPlane {
                 name: "target".into(),
                 army: 1,
+                branch: String::new(),
                 class: 0,
                 sim,
                 pilot,
@@ -791,7 +801,9 @@ impl Traffic {
     }
 
     /// Aircraft destroyed since the last call: index, army, score entry (`ScoreRegister`),
-    /// and who gets the kill (the last to damage it) and who shares it (the one before).
+    /// who gets the kill (the last to damage it), who shares it (the one before) and the
+    /// regiment's branch.
+    #[allow(clippy::type_complexity)]
     pub fn take_deaths(
         &mut self,
     ) -> Vec<(
@@ -800,6 +812,7 @@ impl Traffic {
         Option<(i32, f64, f64)>,
         Option<usize>,
         Option<usize>,
+        String,
     )> {
         let mut out = Vec::new();
         for (n, p) in self.planes.iter_mut().enumerate() {
@@ -811,6 +824,7 @@ impl Traffic {
                     self.classes[p.class].score,
                     p.damagers[0],
                     p.damagers[1],
+                    p.branch.clone(),
                 ));
             }
         }
@@ -3255,7 +3269,7 @@ mod score_tests {
         t.planes[0].sim.structure.destroyed = true;
         let d = t.take_deaths();
         assert_eq!(d.len(), 1);
-        let (_, army, entry, killer, assist) = d[0];
+        let (_, army, entry, killer, assist, _) = d[0].clone();
         assert_eq!((army, killer, assist), (1, Some(0), Some(5)));
         assert_eq!(entry.map(|e| e.0), Some(0));
         assert!(t.take_deaths().is_empty());

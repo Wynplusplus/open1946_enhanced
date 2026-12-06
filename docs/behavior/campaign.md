@@ -76,7 +76,10 @@ The runtime counts what the player destroys (`ScoreCounter`) and scores the flig
   pilot bailed out, less the friend points, rounded.
 
 `--result` adds `score <n>`, `kills <aircraft> <ground units>` (shared aircraft count half) and
-`friendly <n>` to the flight report.
+`friendly <n>` to the flight report. Then one line per enemy destroyed, in order:
+`airkill <branch> <1|0.5>` for aircraft, where the branch is the victim regiment's
+(`Regiment.branch`, `-` when unknown), and `groundkill <score type>` for anything else. The
+debriefing draws its kill marks from these.
 
 ## Score, rank and awards (campaign record)
 Each campaign career keeps a total score, the score at the last promotion, the best total score,

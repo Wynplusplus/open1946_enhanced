@@ -41,6 +41,10 @@ impl ScoreDb {
 pub struct Tally {
     /// Enemies destroyed: score type, points (halved for a shared kill), shared.
     pub enemy: Vec<(i32, f64, bool)>,
+    /// Per enemy aircraft destroyed: its regiment's branch (`ScoreItem.targetArmy`).
+    pub enemy_branch: Vec<String>,
+    /// The branch of the next victim credited (set before `credit`).
+    pub victim: String,
     /// Friends destroyed: points lost.
     pub friend: Vec<f64>,
     /// Enemy aircraft and ground units destroyed by each AI aircraft (by index), for the
@@ -76,9 +80,28 @@ impl Tally {
             let shared = !mine || assist.is_some();
             self.enemy
                 .push((kind, if shared { 0.5 * e } else { e }, shared));
+            if kind == 0 {
+                self.enemy_branch.push(std::mem::take(&mut self.victim));
+            }
         } else if mine {
             self.friend.push(f);
         }
+    }
+
+    /// The debriefing's lines: `airkill <branch> <0.5|1>` per enemy aircraft and
+    /// `groundkill <type>` per ground unit, in the order destroyed.
+    pub fn kill_lines(&self) -> String {
+        let mut out = String::new();
+        let mut b = self.enemy_branch.iter();
+        for k in &self.enemy {
+            if k.0 == 0 {
+                let br = b.next().map_or("-", |s| if s.is_empty() { "-" } else { s });
+                out += &format!("airkill {br} {}\n", if k.2 { 0.5 } else { 1.0 });
+            } else {
+                out += &format!("groundkill {}\n", k.0);
+            }
+        }
+        out
     }
 
     /// Enemy aircraft destroyed (shared ones count half) and ground units destroyed.
@@ -121,11 +144,18 @@ mod tests {
     fn credits_and_score() {
         let mut t = Tally::default();
         // Own kill, shared kill (we hit it first), someone else's kill, a friend downed.
+        t.victim = "un".into();
         t.credit(Some((0, 100.0, 300.0)), true, Some(0), None);
         t.credit(Some((0, 200.0, 400.0)), true, Some(3), Some(0));
         t.credit(Some((1, 50.0, 100.0)), true, Some(4), None);
         t.credit(Some((0, 100.0, 300.0)), false, Some(0), None);
         assert_eq!(t.kills(), (1.5, 0));
+        t.credit(Some((7, 900.0, 900.0)), true, Some(0), None);
+        assert_eq!(
+            t.kill_lines(),
+            "airkill un 1\nairkill - 0.5\ngroundkill 7\n"
+        );
+        t.enemy.pop();
         assert_eq!(
             t.score(&[(0, true), (2, true), (1, false)], false, false),
             100 + 100 + 150 - 300

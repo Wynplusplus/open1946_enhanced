@@ -4,7 +4,7 @@
 `i18n/gui.properties`, or `gui_<lang>.properties` for the language in `IL2_LANG` or `LANG`
 (`de`, `fr`, `pl`, …). Text uses `lib/fonts/LucidaSansRegular.ttf` with Latin-1 and Latin
 Extended-A. A chosen flight runs as a child process (`openil2 --mission …`); the menu window hides
-until it ends. The main menu, Single Missions, the Quick Mission Builder, Play Track, Pilot Career and the briefing reproduce the original's (below). The other screens are OpenIL2's
+until it ends. The main menu, Single Missions, the Quick Mission Builder, Play Track, Pilot Career, the briefing and the debriefing reproduce the original's (below). The other screens are OpenIL2's
 own layout, set on the original background and panel.
 
 ## Original look
@@ -209,3 +209,49 @@ The map:
 
 Not ported: the target tooltips, the beacons (shown with realistic navigation), the front line,
 the map's place names, the waypoint headings, the Difficulty and Arming screens.
+
+## Debriefing
+After a flight started from the briefing, the runtime's statistics screen (`GUISingleStat`)
+shows the flight report. Layout (panel 144,32 736×736, positions relative to it):
+- `singleStat.airKills` and the count at 48,32 (640 wide, centred). Shared kills show as `½`
+  (`3½`).
+- The air kill marks in a sunken box at 32,80 672×80.
+- `singleStat.groundKills` and the count at 48,176; the ground marks in a box at 32,224 672×80.
+- Score, friendly kills and difficulty: labels right-aligned at 32,352/400/448 (352 wide),
+  values at 400. OpenIL2 has no difficulty settings, so the difficulty is left empty.
+- Separators at 32,512 (672 wide) and 416,529 (176 high).
+- Lamps: Done at 456,617 (green) back to the mission list (or the careers), Refly at 456,680
+  back to the briefing. Their labels are at 496,592 and 496,656. The picture at 48,560
+  (`staticelements` 0,112 64×80) is empty in the shipped art.
+
+Kill marks are 48 pixels apart in grid units (`48 + 8`), from 16,16 inside the box, ten to a row.
+- Air marks (48×48): for each victim country, one mark per hundred kills, then per ten, per
+  kill, and one for a half. The mark set depends on the player's regiment country and the
+  victim's branch (`GUIStat.getKillMarkTex`):
+  - `ru` players always use set 0 and `ja` players set 6.
+  - `de` players: Soviet victims set 1; US, US Navy and US Marines 3; Dutch 11; French 12;
+    Polish 13; Finnish 9; other countries 2.
+  - `us`, `gb` and `rz` players: Japanese 8; Japanese Navy 7; German 4; Italian 5; Romanian 15;
+    Hungarian 10; Slovak 14; other countries 9.
+  - Any other player country uses set 9. When a victim's country is unknown, all kills use
+    set 9.
+  - Where the sets are: 0–3 are rows of `score.tga`, 4–8 rows of `score2.tga`, 10–14 rows of
+    `score3.tga`, each holding one, ten, hundred and half at x 0/48/96/144. Sets 9 and 15 are
+    the column at x 192 of `score2` and `score3`.
+- Ground marks (48×32) come from `score.tga` by score type:
+  | Type | Region |
+  |---|---|
+  | tank | 208,96 |
+  | car | 208,64 |
+  | artillery | 208,192 |
+  | AAA | 208,32 |
+  | bridge | 208,224 |
+  | train | 208,0 |
+  | ship | 208,160 |
+  | parked aircraft | 160,224 |
+  | radio | 160,192 |
+
+  Other types get no mark.
+
+Only the rows that fit in the boxes are shown; the original scrolls them. The Save Track lamp
+is not shown, because OpenIL2 records every flight.

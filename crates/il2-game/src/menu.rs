@@ -200,6 +200,8 @@ enum Screen {
     Dynamic,
     /// `GUIBriefing` before a single or career mission.
     Briefing,
+    /// `GUISingleStat` after it.
+    Stats,
 }
 
 /// The dynamic campaign's choices and progress.
@@ -319,6 +321,9 @@ fn gui_art(vfs: &Vfs, root: &Path) -> Vec<(String, il2_render::Image)> {
         ("buttons2", "GUI/game/buttons2.tga".into()),
         ("buttons", "GUI/game/buttons.tga".into()),
         ("static", "GUI/game/staticelements.tga".into()),
+        ("score", "GUI/game/score.tga".into()),
+        ("score2", "GUI/game/score2.tga".into()),
+        ("score3", "GUI/game/score3.tga".into()),
         ("detail", "GUI/game/detail.tga".into()),
     ];
     // The campaign countries' icons (`Missions/Campaign/<cc>/icon.tga`).
@@ -713,6 +718,8 @@ pub struct Menu {
     confirm: Option<String>,
     /// The briefing shown (`briefing.rs`), and whether the atlas changed and must be uploaded.
     brief: Option<crate::briefing::Brief>,
+    /// The debriefing shown after a flight from the briefing.
+    debrief: Option<Debrief>,
     atlas_dirty: bool,
     /// The left button is held (dragging the briefing map), and the cursor at the last frame.
     held: bool,
@@ -766,6 +773,7 @@ impl Menu {
             confirm: None,
             award_counts: HashMap::new(),
             brief: None,
+            debrief: None,
             atlas_dirty: false,
             held: false,
             last_cursor: (0.0, 0.0),
@@ -1006,6 +1014,10 @@ impl Menu {
             self.draw_briefing(w, h);
             return;
         }
+        if self.screen == Screen::Stats {
+            self.draw_stats(w, h);
+            return;
+        }
         if matches!(
             self.screen,
             Screen::Career | Screen::CareerNew | Screen::CareerStats
@@ -1055,6 +1067,7 @@ impl Menu {
             Screen::Tracks => self.s("main.PlayTrack", "Play Track"),
             Screen::Dynamic => "Dynamic Campaign".to_owned(),
             Screen::Briefing => self.s("brief.info", "Briefing"),
+            Screen::Stats => self.s("singleStat.info", "Statistics"),
         };
         self.hud.text(
             24.0,
@@ -1066,7 +1079,11 @@ impl Menu {
             Screen::Main => self.draw_main(w, h),
             Screen::Single => self.draw_single(w, h),
             Screen::Quick => self.draw_quick(w, h),
-            Screen::Career | Screen::CareerNew | Screen::CareerStats | Screen::Briefing => {}
+            Screen::Career
+            | Screen::CareerNew
+            | Screen::CareerStats
+            | Screen::Briefing
+            | Screen::Stats => {}
             Screen::Tracks => self.draw_tracks(w, h),
             Screen::Dynamic => self.draw_dynamic(w, h),
         }
@@ -1793,6 +1810,204 @@ impl Menu {
         self.scroll[2] = 0;
         self.combo_open = None;
         self.screen = Screen::Briefing;
+    }
+
+    /// Reads a finished flight's report for the debriefing (`GUISingleStat`).
+    fn read_debrief(&self, report: &str, mission: &str, career: bool) -> Debrief {
+        let mut d = Debrief {
+            career,
+            ..Default::default()
+        };
+        for l in report.lines() {
+            let mut f = l.split_whitespace();
+            match f.next() {
+                Some("score") => d.score = f.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+                Some("friendly") => d.friendly = f.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+                Some("airkill") => {
+                    let b = f.next().unwrap_or("-").to_owned();
+                    let n = f.next().and_then(|v| v.parse().ok()).unwrap_or(1.0);
+                    d.air.push((b, n));
+                }
+                Some("groundkill") => {
+                    if let Some(t) = f.next().and_then(|v| v.parse().ok()) {
+                        d.ground.push(t)
+                    }
+                }
+                _ => {}
+            }
+        }
+        // The player's country: the player wing's regiment (`Scores.playerArmy`).
+        let file = if Path::new(mission).is_absolute() {
+            PathBuf::from(mission)
+        } else {
+            self.root.join(mission)
+        };
+        let m = il2_formats::mission::Mission::parse(&std::fs::read(file).unwrap_or_default());
+        d.country = m
+            .player_wing
+            .as_ref()
+            .and_then(|w| {
+                il2_data::markings::Regiment::load(&self.vfs, &w[..w.len().saturating_sub(2)])
+            })
+            .map(|r| r.country)
+            .unwrap_or_default();
+        d
+    }
+
+    /// `GUISingleStat`: the kill marks, score and friendly kills of the flight just flown.
+    fn draw_stats(&mut self, w: f32, h: f32) {
+        self.background(w, h);
+        let x1024 = |v: f32| v * w / 1024.0;
+        let y1024 = |v: f32| v * h / 768.0;
+        let (px, py) = (x1024(144.0), y1024(32.0));
+        self.panel(px, py, x1024(736.0), y1024(736.0));
+        self.fs = (h / 768.0) * 0.62;
+        let gray = [207.0 / 255.0, 208.0 / 255.0, 208.0 / 255.0, 1.0];
+        let Some(d) = self.debrief.take() else {
+            self.screen = Screen::Main;
+            return;
+        };
+        self.sep1024(px, py, w, h, [32.0, 512.0, 672.0, 2.0]);
+        self.sep1024(px, py, w, h, [416.0, 529.0, 2.0, 176.0]);
+        let total: f64 = d.air.iter().map(|a| a.1).sum();
+        let air_t = format!(
+            "{} {}",
+            self.s("singleStat.airKills", "Enemy aircraft kills:"),
+            kill_string(total)
+        );
+        self.label(
+            px + x1024(48.0),
+            py + y1024(32.0),
+            x1024(640.0),
+            y1024(32.0),
+            1,
+            &air_t,
+            gray,
+        );
+        let gr_t = format!(
+            "{} {}",
+            self.s("singleStat.groundKills", "Enemy ground kills:"),
+            d.ground.len()
+        );
+        self.label(
+            px + x1024(48.0),
+            py + y1024(176.0),
+            x1024(640.0),
+            y1024(32.0),
+            1,
+            &gr_t,
+            gray,
+        );
+        let rows = [
+            ("singleStat.score", "Score:", d.score.to_string(), 352.0),
+            (
+                "singleStat.friendKills",
+                "Friendly kills:",
+                d.friendly.to_string(),
+                400.0,
+            ),
+            ("singleStat.diff", "Difficulty:", String::new(), 448.0),
+        ];
+        for (k, def, v, y) in rows {
+            let t = self.s(k, def);
+            self.label(
+                px + x1024(32.0),
+                py + y1024(y),
+                x1024(352.0),
+                y1024(32.0),
+                2,
+                &t,
+                gray,
+            );
+            self.label(
+                px + x1024(400.0),
+                py + y1024(y),
+                x1024(300.0),
+                y1024(32.0),
+                0,
+                &v,
+                gray,
+            );
+        }
+        // The kill boxes: marks from 16,16, 8 apart, ten to a row.
+        let gs = h / 768.0;
+        for (by, marks, mh) in [
+            (80.0, air_marks(&d.country, &d.air), 48.0),
+            (224.0, ground_marks(&d.ground), 32.0),
+        ] {
+            let (bx, byy, bw, bh) = (px + x1024(32.0), py + y1024(by), x1024(672.0), y1024(80.0));
+            self.bevel("combo_down", bx, byy, bw, bh);
+            for (i, (tex, sx, sy)) in marks.into_iter().enumerate() {
+                let (col, row) = (i % 10, i / 10);
+                let x = bx + x1024(16.0 + col as f32 * 56.0);
+                let y = byy + y1024(16.0 + row as f32 * (mh + 16.0));
+                if y + mh * gs > byy + bh {
+                    break;
+                }
+                self.hud.image(
+                    tex,
+                    [sx, sy, 48.0, mh],
+                    x,
+                    y,
+                    x + 48.0 * gs,
+                    y + mh * gs,
+                    [1.0; 4],
+                );
+            }
+        }
+        // The pilot picture and the lamps.
+        let (sx0, sy0) = (px + x1024(48.0), py + y1024(560.0));
+        self.hud.image(
+            "static",
+            [0.0, 112.0, 64.0, 80.0],
+            sx0,
+            sy0,
+            sx0 + x1024(64.0),
+            sy0 + y1024(80.0),
+            [1.0; 4],
+        );
+        let size = 48.0 * gs;
+        let done_t = self.s("singleStat.Done", "Done");
+        let refly_t = self.s("singleStat.Refly", "Refly");
+        self.label(
+            px + x1024(496.0),
+            py + y1024(592.0),
+            x1024(208.0),
+            y1024(48.0),
+            0,
+            &done_t,
+            gray,
+        );
+        self.label(
+            px + x1024(496.0),
+            py + y1024(656.0),
+            x1024(208.0),
+            y1024(48.0),
+            0,
+            &refly_t,
+            gray,
+        );
+        let done = self.lamp(px + x1024(456.0), py + y1024(617.0), size, 192.0, true);
+        let refly = self.lamp(
+            px + x1024(456.0),
+            py + y1024(680.0),
+            size,
+            48.0,
+            self.brief.is_some(),
+        );
+        let career = d.career;
+        self.debrief = Some(d);
+        if done {
+            self.debrief = None;
+            self.screen = if career {
+                Screen::Career
+            } else {
+                Screen::Single
+            };
+        } else if refly && self.brief.is_some() {
+            self.debrief = None;
+            self.screen = Screen::Briefing;
+        }
     }
 
     /// `GUIBriefing`: the map with the player's route and the objectives, and the description.
@@ -3953,6 +4168,12 @@ impl Menu {
             return;
         };
         let success = text.lines().any(|l| l == "result success");
+        if self.screen == Screen::Briefing {
+            if let Some(m) = self.brief.as_ref().map(|b| b.mission.clone()) {
+                self.debrief = Some(self.read_debrief(&text, &m, career));
+                self.screen = Screen::Stats;
+            }
+        }
         self.status = if success {
             self.s("single.Complete", "Mission Complete")
         } else {
@@ -4136,6 +4357,22 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
         "career-stats" => Screen::CareerStats,
         "tracks" => Screen::Tracks,
         "dynamic" => Screen::Dynamic,
+        "stats" => {
+            menu.debrief = Some(Debrief {
+                air: vec![
+                    ("ru".into(), 1.0),
+                    ("ru".into(), 1.0),
+                    ("ru".into(), 0.5),
+                    ("un".into(), 1.0),
+                ],
+                ground: vec![1, 2, 2, 4, 7],
+                score: 412,
+                friendly: 0,
+                country: "de".into(),
+                career: false,
+            });
+            Screen::Stats
+        }
         "briefing" => {
             // The first single mission's briefing.
             let first = menu
@@ -4200,5 +4437,170 @@ mod roster_tests {
         let p = rec.recruit(&mut rng, &[]);
         assert!(!p.first.is_empty() && !p.last.is_empty() && !p.place.is_empty());
         eprintln!("{p:?}");
+    }
+}
+
+/// What the debriefing shows (`GUISingleStat`).
+#[derive(Default)]
+struct Debrief {
+    /// Enemy aircraft destroyed: the victim's regiment branch (`-` unknown) and 1 or ½.
+    air: Vec<(String, f64)>,
+    /// Ground units destroyed, by score type (`ScoreItem`).
+    ground: Vec<i32>,
+    score: i32,
+    friendly: u32,
+    /// The player's regiment country.
+    country: String,
+    career: bool,
+}
+
+/// `GameState.getAirKillString`: whole kills, with `½` for a shared one.
+fn kill_string(n: f64) -> String {
+    if n == 0.5 {
+        "½".into()
+    } else if n.fract() == 0.5 {
+        format!("{}½", n.trunc())
+    } else {
+        format!("{}", n.trunc())
+    }
+}
+
+/// `ScoreItem.getArmyInt`: the kill-mark country index of a regiment branch.
+fn branch_index(b: &str) -> i32 {
+    const B: [&str; 19] = [
+        "de", "fi", "fr", "gb", "hu", "it", "ja", "pl", "ro", "sk", "ru", "us", "un", "um", "ra",
+        "rz", "rn", "in", "du",
+    ];
+    B.iter().position(|&x| x == b).map_or(-1, |i| i as i32)
+}
+
+/// `GUIStat.getKillMarkTex`: the mark set for a player of `country` killing aircraft of
+/// country index `victim` (-1 unknown).
+fn mark_set(country: &str, victim: i32) -> usize {
+    match (country, victim) {
+        (_, -1) | ("", _) => 9,
+        ("ru", _) => 0,
+        ("ja", _) => 6,
+        ("de", 10) => 1,
+        ("de", 11..=13) => 3,
+        ("de", 18) => 11,
+        ("de", 2) => 12,
+        ("de", 7) => 13,
+        ("de", 1) => 9,
+        ("de", _) => 2,
+        ("us" | "gb" | "rz", 6) => 8,
+        ("us" | "gb" | "rz", 17) => 7,
+        ("us" | "gb" | "rz", 0) => 4,
+        ("us" | "gb" | "rz", 5) => 5,
+        ("us" | "gb" | "rz", 8) => 15,
+        ("us" | "gb" | "rz", 4) => 10,
+        ("us" | "gb" | "rz", 9) => 14,
+        _ => 9,
+    }
+}
+
+/// The picture region of mark `kind` (0 one, 1 ten, 2 a hundred, 3 a half) of set `set`.
+fn mark_region(set: usize, kind: usize) -> (&'static str, f32, f32) {
+    let k = kind as f32 * 48.0;
+    match set {
+        0..=3 => ("score", k, set as f32 * 48.0),
+        4..=8 => ("score2", k, (set - 4) as f32 * 48.0),
+        9 => ("score2", 192.0, k),
+        10..=14 => ("score3", k, (set - 10) as f32 * 48.0),
+        _ => ("score3", 192.0, k),
+    }
+}
+
+/// The air kill marks: per victim country, hundreds, tens, ones and a half. When some
+/// victims' countries are unknown, all kills are drawn with the generic set.
+fn air_marks(country: &str, air: &[(String, f64)]) -> Vec<(&'static str, f32, f32)> {
+    let mut per = [0.0f64; 19];
+    let mut unknown = false;
+    for (b, n) in air {
+        match branch_index(b) {
+            -1 => unknown = true,
+            i => per[i as usize] += n,
+        }
+    }
+    let groups: Vec<(i32, f64)> = if unknown {
+        vec![(-1, air.iter().map(|a| a.1).sum())]
+    } else {
+        per.iter()
+            .enumerate()
+            .filter(|(_, &n)| n > 0.0)
+            .map(|(i, &n)| (i as i32, n))
+            .collect()
+    };
+    let mut out = Vec::new();
+    for (idx, mut n) in groups {
+        let set = mark_set(country, idx);
+        for (step, kind) in [(100.0, 2), (10.0, 1)] {
+            while n >= step {
+                n -= step;
+                out.push(mark_region(set, kind));
+            }
+        }
+        while n > 0.5 {
+            n -= 1.0;
+            out.push(mark_region(set, 0));
+        }
+        if n == 0.5 {
+            out.push(mark_region(set, 3));
+        }
+    }
+    out
+}
+
+/// The ground kill marks (48×32, `score.tga`) by score type.
+fn ground_marks(kinds: &[i32]) -> Vec<(&'static str, f32, f32)> {
+    kinds
+        .iter()
+        .filter_map(|k| {
+            let (x, y) = match k {
+                1 => (208.0, 96.0),
+                2 => (208.0, 64.0),
+                3 => (208.0, 192.0),
+                4 => (208.0, 32.0),
+                5 => (208.0, 224.0),
+                6 => (208.0, 0.0),
+                7 => (208.0, 160.0),
+                8 => (160.0, 224.0),
+                9 => (160.0, 192.0),
+                _ => return None,
+            };
+            Some(("score", x, y))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod stats_tests {
+    use super::*;
+
+    #[test]
+    fn kill_marks() {
+        assert_eq!(kill_string(0.5), "½");
+        assert_eq!(kill_string(3.5), "3½");
+        assert_eq!(kill_string(12.0), "12");
+        // 11½ Soviet kills by a German pilot: a ten, a one, a half from set 1.
+        let air: Vec<(String, f64)> = std::iter::repeat_n(("ru".to_owned(), 1.0), 11)
+            .chain([("ru".to_owned(), 0.5)])
+            .collect();
+        let m = air_marks("de", &air);
+        assert_eq!(
+            m,
+            vec![
+                ("score", 48.0, 48.0),
+                ("score", 0.0, 48.0),
+                ("score", 144.0, 48.0)
+            ]
+        );
+        // An unknown victim country: all kills generic.
+        let m = air_marks("de", &[("ru".into(), 1.0), ("-".into(), 1.0)]);
+        assert_eq!(m, vec![("score2", 192.0, 0.0), ("score2", 192.0, 0.0)]);
+        assert_eq!(
+            ground_marks(&[1, 0, 9]),
+            vec![("score", 208.0, 96.0), ("score", 160.0, 192.0)]
+        );
     }
 }

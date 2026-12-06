@@ -450,10 +450,11 @@ fn credit_deaths(
 ) {
     let trace = std::env::var_os("IL2_TRACE").is_some();
     if let Some(t) = traffic {
-        for (n, a, entry, killer, assist) in t.take_deaths() {
+        for (n, a, entry, killer, assist, branch) in t.take_deaths() {
             if trace && (killer == Some(0) || assist == Some(0)) {
                 eprintln!("score: aircraft {n} destroyed (killer {killer:?}, assist {assist:?})");
             }
+            tally.victim = branch;
             tally.credit(entry, a != army && a != 0, killer, assist);
         }
     }
