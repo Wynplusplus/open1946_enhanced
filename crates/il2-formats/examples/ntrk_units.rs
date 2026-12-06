@@ -4,7 +4,13 @@ fn main() {
         let r = il2_formats::ntrk_play::read_recording(&std::fs::read(&path).unwrap()).unwrap();
         println!("{path}: {} actors", r.units.len());
         for (k, u) in r.units.iter().enumerate() {
-            println!("  #{k} id {} {:?} death {:?}", u.net_id, u.kind, u.death);
+            println!(
+                "  #{k} id {} {:?} death {:?} ship msgs {}",
+                u.net_id,
+                u.kind,
+                u.death,
+                u.ship.len()
+            );
         }
     }
 }

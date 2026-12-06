@@ -329,8 +329,15 @@ each one is:
   - a gun or fixed object on 73 with dying > 0, and a gun on 68 with it;
   - a car or tank on 68, 65 (blown apart) or 67 (collision), and on 105 (dead at start);
   - a big ship on 68, or on 73 with a time ≥ 0.
-- Big ships also send 83 (speed and 2-bit part states, four parts to a byte) and 100 (settling
-  targets).
+- Big ships also send:
+  - **83, part states.** An optional speed byte comes first: whole m/s, 127 for "not slowed".
+    It is written outside dogfights, but the shipped tracks lack it, so its presence is told
+    by the length. Then come `⌈parts/4⌉` bytes of 2-bit part states, low bits first (0 whole,
+    1 damaged, 2 destroyed). A receiver only ever raises a part's state, and lowers the speed.
+  - **100, settling targets.** Four big-endian 16-bit values: depth `1000·(v & 0x7fff)/32767`
+    m; pitch and roll `90·v/32767`° (signed); the time to reach them `1200·(v & 0x7fff)/32767`
+    s. The ship moves from where it stands now to these values over that time. A dying ship
+    ignores the message.
 - A car's or tank's packed position (`unpackPos`) is 8 bytes: x and y 24-bit little-endian in
   5 cm steps, then z 16-bit in 10 cm steps; 3 bytes of yaw, pitch and roll in 360/256° steps
   follow.
@@ -352,7 +359,8 @@ OpenIL2 replays the deaths, and no longer applies its own blast kills on these t
 - **Cars and tanks:** the nearest live vehicle within 500 m of where the original destroyed one
   dies, since columns may differ from the recording's.
 
-Not yet replayed: ship part states and the recording pilot's key events. `F8` (or `--view-plane n`) points the outside cameras at
+Big ships' part states and settling are replayed on the same matching. A destroyed part's
+guns fall silent. Not yet replayed: the recording pilot's key events. `F8` (or `--view-plane n`) points the outside cameras at
 another aircraft.
 
 ## Batches (`*.TRK`)

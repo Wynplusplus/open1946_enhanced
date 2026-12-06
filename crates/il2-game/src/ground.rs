@@ -1405,6 +1405,68 @@ impl Ground {
         }
     }
 
+    /// A big ship's message from an original track (`BigshipGeneric` mirror): 83 sets the
+    /// speed it slowed to and raises its parts' states; 100 sets where it settles to (depth,
+    /// pitch, roll) and in how long. Messages that don't fit the ship are skipped.
+    pub fn ship_message(&mut self, col: usize, unit: usize, m: &[u8]) {
+        let clock = self.clock;
+        let Some(u) = self
+            .columns
+            .get_mut(col)
+            .and_then(|c| c.units.get_mut(unit))
+        else {
+            return;
+        };
+        let c = &self.classes[u.class];
+        if !c.ship || m.is_empty() {
+            return;
+        }
+        if std::env::var_os("IL2_TRACE").is_some() {
+            eprintln!(
+                "track: ship {col}/{unit} message {m:?} ({} parts)",
+                c.parts.len()
+            );
+        }
+        match m[0] {
+            83 => {
+                let n = c.parts.len();
+                let bytes = n.div_ceil(4);
+                let states = match m.len() - 1 {
+                    l if n > 0 && l == bytes + 1 => {
+                        if m[1] != 127 {
+                            let v = m[1] as f64;
+                            u.ship.speed_cap = Some(u.ship.speed_cap.map_or(v, |c| c.min(v)));
+                        }
+                        &m[2..]
+                    }
+                    l if n > 0 && l == bytes => &m[1..],
+                    _ => return,
+                };
+                for k in 0..n {
+                    let s = (states[k / 4] >> (2 * (k % 4))) & 3;
+                    if s > u.ship.parts[k].1 {
+                        u.ship.parts[k].1 = s;
+                        if s == 2 {
+                            u.ship.parts[k].0 = 1.0;
+                        }
+                    }
+                }
+            }
+            100 if m.len() == 9 && !u.ship.dying => {
+                let w = |i: usize| u16::from_be_bytes([m[1 + 2 * i], m[2 + 2 * i]]);
+                u.ship.b0 = current_body(&u.ship, clock);
+                u.ship.b1 = Body {
+                    depth: 1000.0 * (w(0) & 0x7fff) as f64 / 32767.0,
+                    pitch: 90.0 * w(1) as i16 as f64 / 32767.0,
+                    roll: 90.0 * w(2) as i16 as f64 / 32767.0,
+                };
+                u.ship.t0 = clock;
+                u.ship.t1 = clock + 1200.0 * (w(3) & 0x7fff) as f64 / 32767.0;
+            }
+            _ => {}
+        }
+    }
+
     /// A blast of `power` kg TNT at `at`; returns the units it destroyed.
     pub fn explode(&mut self, at: DVec3, power: f64, rng: &mut crate::weapons::Rng) -> Vec<DVec3> {
         let mut out = Vec::new();

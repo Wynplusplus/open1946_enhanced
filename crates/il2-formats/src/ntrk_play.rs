@@ -305,6 +305,9 @@ pub struct UnitTimeline {
     /// Cars and tanks: the points their movement messages send them to, and when they get
     /// there (ms).
     pub path: Vec<(u32, [f64; 3])>,
+    /// Big ships: their part-state (83) and settling (100) messages, as sent: when (ms) and
+    /// the message, command byte first.
+    pub ship: Vec<(u32, Vec<u8>)>,
 }
 
 /// `TankGeneric.unpackPos`: x and y 24-bit little-endian in 5 cm, z 16-bit in 10 cm.
@@ -518,6 +521,7 @@ pub fn recording_from_traffic(traffic: &[u8]) -> Result<Recording, NtrkError> {
             kind: UnitKind::Unknown,
             death: None,
             path: Vec::new(),
+            ship: Vec::new(),
         })
         .collect();
     let by_id: BTreeMap<u16, usize> = actor_ids
@@ -535,6 +539,9 @@ pub fn recording_from_traffic(traffic: &[u8]) -> Result<Recording, NtrkError> {
             if let Some(kind) = unit_kind(m.data) {
                 u.kind = kind;
             }
+        }
+        if m.data.len() > 1 && (m.data[0] == 83 || m.data[0] == 100) {
+            u.ship.push((*t, m.data.to_vec()));
         }
         if u.death.is_none() {
             if let Some(at) = unit_death(u.kind, m.data) {

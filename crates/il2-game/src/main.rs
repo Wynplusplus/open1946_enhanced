@@ -569,6 +569,9 @@ struct Playback {
     deaths: Option<Vec<(f64, ground::Victim)>>,
     /// Vehicles' recorded paths (track s, x, y), soonest first point last.
     paths: Vec<Vec<(f64, glam::DVec2)>>,
+    /// Big ships' part-state and settling messages: track s, column, unit, message; soonest
+    /// last.
+    ship_msgs: Vec<(f64, usize, usize, Vec<u8>)>,
 }
 
 fn new_airframe(a: &world::AircraftAssets) -> airframe::Airframe {
@@ -1046,7 +1049,22 @@ impl Game {
                     .chain(g.actors.iter().map(|a| a.0))
                     .collect();
                 let kinds: Vec<UnitKind> = units.iter().map(|u| u.kind).collect();
-                let mut d: Vec<(f64, ground::Victim)> = align(&expected, &kinds)
+                let aligned = align(&expected, &kinds);
+                pb.ship_msgs = aligned
+                    .iter()
+                    .zip(units)
+                    .filter_map(|(e, u)| {
+                        let (c, k) = g.actors.get((*e)?.checked_sub(*planes)?)?.1?;
+                        Some(
+                            u.ship
+                                .iter()
+                                .map(move |(t, m)| (*t as f64 / 1000.0, c, k, m.clone())),
+                        )
+                    })
+                    .flatten()
+                    .collect();
+                pb.ship_msgs.sort_by(|a, b| b.0.total_cmp(&a.0));
+                let mut d: Vec<(f64, ground::Victim)> = aligned
                     .iter()
                     .zip(units)
                     .filter_map(|(e, u)| {
@@ -1093,6 +1111,12 @@ impl Game {
                         path.into_iter().map(|(t, p)| (t + offset, p)).collect(),
                     );
                 }
+            }
+        }
+        if let Some(g) = self.ground.as_mut() {
+            while pb.ship_msgs.last().is_some_and(|x| x.0 <= pb.t) {
+                let (_, c, k, m) = pb.ship_msgs.pop().unwrap();
+                g.ship_message(c, k, &m);
             }
         }
         if let (Some(d), Some(g)) = (pb.deaths.as_mut(), self.ground.as_mut()) {
@@ -3313,6 +3337,7 @@ fn main() {
             idx: 0,
             t: 0.0,
             deaths: None,
+            ship_msgs: Vec::new(),
             paths: Vec::new(),
         }),
         net: net_conn.take(),

@@ -51,8 +51,8 @@ What works today through OpenIL2's own designs, and would be replaced by ports o
 - the original network protocol: `records/*.ntrk` tracks play (flight paths, gunfire and
   bombs, damage, smoke and fire, bail-outs, kills, ships and columns on their routes, the
   ground units the recording destroyed) and `*.TRK` batches play their tracks in turn
-  (`formats/ntrk.md`); columns drive their recorded paths; still missing are ship part states and
-  joining original servers;
+  (`formats/ntrk.md`); columns drive their recorded paths; big ships' part states and settling
+  replay; still missing is joining original servers;
 - AI: `Maneuver` (with the Hs 293, Fritz X and ToKG attacks), `AirGroup`, `ChiefGround`
   formations, bridges and making way, armed vehicles and ships, and the ships' damage model
   are ported;
