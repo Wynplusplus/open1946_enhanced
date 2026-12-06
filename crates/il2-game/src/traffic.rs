@@ -1,7 +1,7 @@
 //! The mission's other aircraft: AI flights spawned from `[Wing]` sections, flown by `ai::AiPilot`
 //! with the AI flight model, drawn with shared meshes.
 
-use crate::ai::{AiPilot, Contact, Phase};
+use crate::ai::{AiPilot, Phase};
 use crate::airframe::Airframe;
 use crate::weapons::{self, Bullet, Gun, Projectile, Rng, Store};
 use crate::world::{self, AircraftAssets};
@@ -34,8 +34,6 @@ pub struct AiPlane {
     /// Its flight and whether the player leads that flight.
     wing: String,
     player_leads: bool,
-    /// Who it is fighting: contact id (0 player, 1 + n AI) and whether it attacks or evades.
-    engaged: Option<(usize, bool)>,
     think: f64,
     /// The runtime's maneuvers (`maneuver.rs`) flying combat; the autopilot flies the route.
     pub man: crate::maneuver::Maneuver,
@@ -372,7 +370,6 @@ impl Traffic {
                     },
                     wing: wing.name.clone(),
                     player_leads: is_player && m.player_num == 0,
-                    engaged: None,
                     think: 0.0,
                     man: crate::maneuver::Maneuver::new(
                         wing.skills.get(i).copied().unwrap_or(1),
@@ -522,7 +519,6 @@ impl Traffic {
                 stores: Vec::new(),
                 wing: "target".into(),
                 player_leads: false,
-                engaged: None,
                 think: 0.0,
                 man: crate::maneuver::Maneuver::new(1, 1),
                 decide: 0,
@@ -1650,30 +1646,12 @@ impl Traffic {
                     }
                 }
             }
-            let contact = p.engaged.and_then(|(id, attack)| {
-                contacts
-                    .iter()
-                    .find(|c| c.0 == id)
-                    .map(|c| (Contact { pos: c.1, vel: c.2 }, attack))
-            });
-            let inputs = match (&contact, alive) {
+            let inputs = match alive {
                 _ if fly_maneuver => {
                     fire = man_fire[0] || man_fire[1];
                     p.pilot.ct
                 }
-                (Some((c, true)), true) => {
-                    let speed = p
-                        .guns
-                        .first()
-                        .and_then(|g| g.spec.bullets.first())
-                        .map_or(800.0, |b| b.speed);
-                    let (i, f) = p.pilot.attack(&p.sim, c, g, speed);
-                    fire = f;
-                    i
-                }
-                (Some((c, false)), true) => p.pilot.evade(&p.sim, c, g),
                 _ => {
-                    p.engaged = None;
                     match leaders[n].filter(|_| p.pilot.phase == Phase::Cruise) {
                         // Echelon right, 40 m back and 40 m out per place.
                         Some((lp, lv)) => {
@@ -2137,7 +2115,6 @@ fn decide(
     if ok(p.man.danger).is_none() {
         p.man.danger = None;
     }
-    p.engaged = None;
     // `Pilot.setPriorities`: worn engines, fuel and damage send the pilot home, or down.
     if !p.man.ready_to_die {
         let n_eng = p.sim.engines.len();
@@ -2893,45 +2870,6 @@ pub fn formation_offset(lineage: &[String], f: u8, k: usize, year: u32) -> DVec3
     };
     o *= scale;
     o
-}
-
-fn engage(
-    p: &AiPlane,
-    n: usize,
-    fighter: bool,
-    contacts: &[(usize, DVec3, DVec3, u8)],
-) -> Option<(usize, bool)> {
-    let me = 1 + n;
-    let sight = [2500.0, 3500.0, 4500.0, 5500.0][p.pilot.skill.min(3) as usize];
-    let fwd = p.sim.ori * DVec3::X;
-    let mut best: Option<(usize, f64)> = None;
-    for &(id, pos, _, army) in contacts {
-        if id == me || army == p.army {
-            continue;
-        }
-        let rel = pos - p.sim.pos;
-        let d = rel.length();
-        // Someone close on our tail.
-        if d < 600.0 && rel.normalize_or_zero().dot(fwd) < -0.5 {
-            return Some((id, false));
-        }
-        if d < sight && best.is_none_or(|(_, bd)| d < bd) {
-            best = Some((id, d));
-        }
-    }
-    if !fighter {
-        return None;
-    }
-    // Keep the current target unless it got away.
-    if let Some((id, true)) = p.engaged {
-        if contacts
-            .iter()
-            .any(|c| c.0 == id && (c.1 - p.sim.pos).length() < sight * 1.5)
-        {
-            return Some((id, true));
-        }
-    }
-    best.map(|(id, _)| (id, true))
 }
 
 /// Deck slots of the flights taking off from carriers (`TAKEOFF … N_Chief unit`): per (wing, plane)

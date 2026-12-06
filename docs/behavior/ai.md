@@ -53,6 +53,9 @@ OpenIL2 additions (own design):
   The runtime's waypoint flight trusts the mission's altitudes.
 - More than 100 m below the target, the throttle is at least 0.9.
 
+The waypoint autopilot also has a slow integral of heading errors below 10° (`0.5·error·dt`,
+at most 6°) so tracks have no standing offset (OpenIL2).
+
 ## Takeoff
 **Land runways** (the runtime's `AirportStatic.setTakeoff` and the `TAKEOFF` maneuver, 26,
 with `START_ENGINE`, 64). The runway is the one whose end is nearest the first waypoint; the run
@@ -217,21 +220,6 @@ used when a carrier has no landing hook, which flies to a gate 5 km before the t
 A wing's name is its regiment followed by two digits. The regiment's army comes from
 `PaintSchemes/regiments.ini`: regiments listed under `[Red]` are army 1, under `[Blue]` army 2.
 
-## Air combat
-OpenIL2's own interim pilot, until the runtime's `Maneuver` attack and defence maneuvers are
-ported:
-
-- Every 0.5 s a pilot looks around. An enemy within 600 m behind (more than 120° off the nose)
-  is evaded with a 75° bank hard turn towards its side. Fighters (classes implementing
-  `TypeFighter`) attack the nearest enemy in sight: 2.5, 3.5, 4.5 or 5.5 km for rookie to ace.
-  They keep a target until it is 1.5 sight ranges away. Other types keep to their route.
-- **Attack**: lead pursuit. The aim point is the target's position plus the relative velocity
-  times the bullets' time of flight, raised by the drop. The pilot rolls it into the lift plane
-  (`aileron = 0.02·roll error − 0.3·roll rate`) and pulls in proportion to its elevation above the
-  nose (`elevator = 0.08·elevation° + 0.15`), at full throttle. Below 300 m and descending he
-  levels out and climbs. Guns fire with the aim point within 6°/4°/3°/2.5° and range under
-  350/450/550/650 m (rookie to ace).
-
 ## Bullet hits on aircraft
 OpenIL2 tests bullets against a box per visible chunk (from the chunk's geometry), posed with the
 aircraft. The runtime uses the meshes' collision shapes and, for most types, detailed internal
@@ -246,8 +234,10 @@ aircraft. The runtime uses the meshes' collision shapes and, for most types, det
   `[Toughness]` in the `.fmd` gives per-part values (default 100, × 10⁻⁴).
 
 ## Formation
-OpenIL2's own formation keeping, until the runtime's `FOLLOW`/`STAY_FORMATION` maneuvers and
-`AirGroup` formations are ported. A wingman flies station on the lowest-numbered aircraft of
+Formations are flown by the ported `FOLLOW` maneuver ("Formations" below). OpenIL2 keeps its
+own station keeping for a wingman whose maneuver hands over to the route autopilot (`NONE`,
+`WAYPOINT`, `TAKEOFF`) while an aircraft ahead of it in its flight is on its route. Such a
+wingman flies station on the lowest-numbered aircraft of
 its flight that is still on its route, or on the player when the player leads the flight. The
 station is echelon right, 40 m back and 40 m out per place in the flight. The pilot steers with
 the waypoint autopilot's laws at a point 300 m ahead of his station, at the station's height.
@@ -274,18 +264,6 @@ clouds, "Seeing" below). About once a second they look at each enemy within 6822
 - One already held is kept while it stays within that range.
 
 The player's own gunners do not have this check yet.
-
-## Ground attack
-OpenIL2's own level-bombing pilot, until the runtime's `GATTACK` maneuvers (dive bombing,
-strafing, rockets, torpedoes) are ported. At a `GATTACK` waypoint the target is the mission
-object the waypoint names (a column's lead unit still alive, or a stationary object), else the
-waypoint itself, on the ground. The bombs' fall time is `1.05·√(2h/g)`. The predicted impact is
-the current position plus the horizontal velocity times the fall time times 0.965 (drag). Bombs
-(trigger group 3) release as the predicted impact passes the target, within 200 m to the side.
-Once they're gone, the pilot moves on to the next waypoint within 1.5 km of the target.
-
-The waypoint autopilot also has a slow integral of heading errors below 10° (`0.5·error·dt`,
-at most 6°) so tracks have no standing offset (OpenIL2).
 
 ## Port of the runtime's AI (in progress)
 
@@ -699,11 +677,9 @@ point and under 600 m: machine guns inside `convAI + (4 − skill)·200/g`, cann
 `convAI + (4 − skill)·75`. Bursts are rationed by a delay counter that grows with the target's
 rotation rate.
 
-OpenIL2 interim task layer (until `AirGroup` and the native defence tables are ported): every 8
-ticks a pilot whose danger passes `(1 − 0.12·skill)·U(0.95, 1.01)` defends (attack an
-attacker in front; break and turn from one close behind; military turn with an energy lead).
-Otherwise a fighter with ammunition attacks the nearest enemy in sight, and anyone else flies
-the route. Being shot at follows `Pilot.setAsDanger` (skill 0 notices 2 %, skill 1 3 %, skill
+Every 8 ticks a pilot whose danger passes `(1 − 0.12·skill)·U(0.95, 1.01)` turns to defence,
+with the maneuvers above. Otherwise the flight's tasks (`AirGroup`, below) decide whether it
+attacks or keeps to the route. Being shot at follows `Pilot.setAsDanger` (skill 0 notices 2 %, skill 1 3 %, skill
 2–3 after a second in the maneuver). Danger grows with `nDanCoeff` from every look an
 attacker takes.
 
