@@ -56,5 +56,8 @@ What works today through OpenIL2's own designs, and would be replaced by ports o
 - AI: `Maneuver` (with the Hs 293, Fritz X and ToKG attacks), `AirGroup`, `ChiefGround`
   formations, bridges and making way, armed vehicles and ships, and the ships' damage model
   are ported;
-- DGen's own generator logic (front movement, squadron rosters, ranks, awards);
+- campaigns: the mission score (`ScoreRegister`), career ranks and awards (the install's
+  `awardsClass`), DGen's front movement from the schedule, and a squadron roster in DGen's file
+  format are in (`campaign.md`); DGen's own choice of operations and targets, its loss rules,
+  medals and hospital stays are still OpenIL2's own or missing;
 - the original GUI screens.
