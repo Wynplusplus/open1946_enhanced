@@ -4629,8 +4629,21 @@ impl Menu {
                 | 1,
         );
         let date = self.dynamic.date.clone();
-        let (gone, news) =
-            crate::roster::apply(&mut self.dynamic.roster, &flight, &date, &rec, &mut rng);
+        let fighter = match self.dynamic.rows.get(self.dynamic.row).map(|r| r.1.clone()) {
+            Some(class) => self.info(&class).1,
+            None => true,
+        };
+        let cc = country.to_ascii_lowercase();
+        let ru_de = cc.starts_with("ru") || cc.starts_with("de");
+        let (gone, news) = crate::roster::apply(
+            &mut self.dynamic.roster,
+            &flight,
+            &date,
+            &rec,
+            &mut rng,
+            fighter,
+            ru_de,
+        );
         save_roster(
             &roster_dir(&theater, self.dynamic.red),
             &self.dynamic.roster,

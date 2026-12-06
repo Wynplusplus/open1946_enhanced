@@ -1,6 +1,6 @@
 //! The dynamic campaign's squadron roster (`docs/behavior/campaign.md`, "Roster"): the
 //! original's `squadron.dat` / `archive.dat` text format, pilots named from the DGen name lists,
-//! and OpenIL2's own rules for losses and promotions.
+//! DGen's sorties of the pilots who stay behind and its promotions.
 
 use std::path::Path;
 
@@ -239,19 +239,69 @@ pub fn sorties(report: &str) -> Vec<Sortie> {
         .collect()
 }
 
-/// Sorties a pilot needs per rank before the next promotion (OpenIL2's rule; an aircraft kill
-/// counts as two sorties).
-const PROMOTION_SORTIES: f64 = 8.0;
+/// DGen's merit: ground kills / 3 (whole) + 3 per aircraft kill + sorties.
+pub fn merit(p: &Pilot) -> i64 {
+    p.ground as i64 / 3 + 3 * p.kills as i64 + p.sorties as i64
+}
+
+/// Whether DGen promotes a pilot of rank `rank` with `merit`: past 15, 50, 100, 200, 300 and
+/// 400 for ranks 0 to 5.
+pub fn promotion_due(rank: i32, merit: i64) -> bool {
+    [15, 50, 100, 200, 300, 400]
+        .iter()
+        .enumerate()
+        .any(|(r, &m)| merit > m && rank < r as i32 + 1)
+}
+
+/// Whether the squadron has room above a pilot of rank `rank` (`counts`: active pilots per
+/// rank). `ru_de`: the Soviet and German rank ladders; other countries have their own limits.
+pub fn rank_room(rank: i32, counts: &[u32; 7], ru_de: bool) -> bool {
+    if ru_de {
+        rank < 2
+            || (rank < 3 && counts[3] < 4)
+            || (rank < 4 && counts[4] < 3)
+            || (rank < 5 && counts[5] < 2)
+            || (rank < 6 && counts[6] == 0)
+    } else {
+        rank < 1
+            || (rank < 2 && counts[2] < 4)
+            || (rank < 3 && counts[3] == 0)
+            || (counts[4] == 0 && counts[5] == 0 && counts[6] == 0)
+    }
+}
+
+/// What DGen's sortie of a pilot who stayed behind gives (`r` drawn from 500–999): an aircraft
+/// kill (fighter campaigns) or a ground kill, and whether the pilot is killed or missing.
+pub fn stay_behind(p: &Pilot, r: i64, fighter: bool) -> (bool, bool, bool, bool) {
+    let exp = 5 * p.kills as i64 + 2 * p.ground as i64 + p.sorties as i64;
+    // (fighter kill above, ground kill above, killed below, missing below)
+    let (fk, gk, dead, miss) = if exp < 3 {
+        (981, 800, 510, 525)
+    } else if exp < 10 {
+        (951, 750, 505, 510)
+    } else if exp < 31 {
+        (901, 0, 503, 505)
+    } else {
+        (801, 0, 501, 502)
+    };
+    let air = fighter && r >= fk;
+    let ground = !fighter && r > gk;
+    (air, ground, r < dead, r >= dead && r < miss)
+}
 
 /// Applies a flight to the roster (`pilots[0]` is the player; the flight's other places are
-/// flown by the next pilots in roster order). Returns the pilots lost, for `archive.dat`, and
-/// the events to show.
+/// flown by the next pilots in roster order), then DGen's sorties of the pilots who stayed
+/// behind and its promotions. `fighter`: a fighter campaign; `ru_de`: the Soviet or German
+/// rank ladder. Returns the pilots gone, for `archive.dat`, and the events to show.
+#[allow(clippy::too_many_arguments)]
 pub fn apply(
     pilots: &mut Vec<Pilot>,
     flight: &[Sortie],
     date: &str,
     recruiter: &Recruiter,
     rng: &mut Rng,
+    fighter: bool,
+    ru_de: bool,
 ) -> (Vec<Pilot>, Vec<String>) {
     let mut gone = Vec::new();
     let mut news = Vec::new();
@@ -284,11 +334,51 @@ pub fn apply(
             p.events.push(format!("{date} bailed out"));
             news.push(format!("{name} bailed out"));
         }
-        let merit = p.sorties as f64 + 2.0 * p.kills;
-        if p.rank < 6 && merit >= PROMOTION_SORTIES * (p.rank + 1) as f64 {
+    }
+    // The pilots who stayed behind fly DGen's own sorties.
+    for i in next.max(1)..pilots.len() {
+        if lost_idx.contains(&i) {
+            continue;
+        }
+        let r = 500 + rng.below(500) as i64;
+        let p = &mut pilots[i];
+        let (air, ground, dead, missing) = stay_behind(p, r, fighter);
+        p.kills += air as u8 as f64;
+        p.ground += ground as u32;
+        p.sorties += 1;
+        let name = format!("{} {}", p.first, p.last);
+        if dead || missing {
+            let what = if dead {
+                "killed in action"
+            } else {
+                "missing in action"
+            };
+            p.events.push(format!("{date} {what}"));
+            news.push(format!("{name} {what}"));
+            lost_idx.push(i);
+        }
+    }
+    // Promotions, one rank at a time; with no room above, a pilot is transferred.
+    for i in 0..pilots.len() {
+        if lost_idx.contains(&i) || !promotion_due(pilots[i].rank, merit(&pilots[i])) {
+            continue;
+        }
+        let mut counts = [0u32; 7];
+        for (k, q) in pilots.iter().enumerate() {
+            if !lost_idx.contains(&k) {
+                counts[q.rank.clamp(0, 6) as usize] += 1;
+            }
+        }
+        let p = &mut pilots[i];
+        let name = format!("{} {}", p.first, p.last);
+        if rank_room(p.rank, &counts, ru_de) {
             p.rank += 1;
             p.events.push(format!("{date} promoted"));
             news.push(format!("{name} promoted"));
+        } else if i != 0 {
+            p.events.push(format!("{date} transferred"));
+            news.push(format!("{name} transferred"));
+            lost_idx.push(i);
         }
     }
     lost_idx.sort_unstable();
@@ -335,13 +425,45 @@ mod tests {
         let report = "flight 0 0 0 0 1 0 player\nflight 1 1 1 0 0 0\nflight 2 1 0 1 0.5 2\n";
         let f = sorties(report);
         assert_eq!(f.len(), 3);
-        let second = pilots[2].clone();
-        let (gone, _) = apply(&mut pilots, &f, "1941-07-01", &r, &mut rng);
-        assert_eq!(gone.len(), 1);
+                let second = pilots[2].clone();
+        let dead = pilots[1].clone();
+        let (gone, _) = apply(&mut pilots, &f, "1941-07-01", &r, &mut rng, true, true);
+        // The flight's dead pilot is gone (pilots who stayed behind may be lost too).
+        assert!(gone.iter().any(|g| g.first == dead.first && g.last == dead.last));
         assert_eq!(pilots.len(), SIZE);
         assert_eq!(pilots[0].kills, 1.0);
         // The pilot who bailed out moved up into the dead one's place.
         assert_eq!(pilots[1].first, second.first);
         assert_eq!((pilots[1].kills, pilots[1].ground), (0.5, 2));
+    }
+
+    #[test]
+    fn dgen_rules() {
+        let mut p = Pilot::default();
+        // A green pilot: a kill only at 981 and above, killed below 510, missing to 524.
+        assert_eq!(stay_behind(&p, 981, true), (true, false, false, false));
+        assert_eq!(stay_behind(&p, 509, true), (false, false, true, false));
+        assert_eq!(stay_behind(&p, 524, true), (false, false, false, true));
+        assert_eq!(stay_behind(&p, 801, false), (false, true, false, false));
+        p.sorties = 40;
+        assert_eq!(stay_behind(&p, 801, true), (true, false, false, false));
+        // Merit: 7 ground / 3 = 2, 2 kills = 6, 10 sorties.
+        p = Pilot {
+            ground: 7,
+            kills: 2.0,
+            sorties: 10,
+            ..Default::default()
+        };
+        assert_eq!(merit(&p), 18);
+        assert!(promotion_due(0, 18) && !promotion_due(1, 18));
+        let mut c = [0u32; 7];
+        assert!(rank_room(1, &c, true));
+        c[3] = 4;
+        c[4] = 3;
+        c[5] = 2;
+        c[6] = 1;
+        assert!(!rank_room(2, &c, true));
+        c[6] = 0;
+        assert!(rank_room(2, &c, true));
     }
 }

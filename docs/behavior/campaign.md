@@ -181,7 +181,7 @@ of a line) whose country prefix belongs to that side (`Ru`, `GB`, `RA`, `RZ`, `R
 
 DGen itself decides losses from the flight's event log. Its debrief report lists killed,
 wounded and missing pilots (`repKIA`, `repWIA`, `repMIA`), promotions and awards, and sends the
-wounded to hospital. OpenIL2 uses its own rules:
+wounded to hospital. For the player's flight OpenIL2 uses its own rules:
 - `openil2 --result` writes one line per member of the player's flight:
   `flight <place> <lost> <dead> <bailed> <aircraft kills> <ground kills>`, the player's marked
   `player`. AI aircraft are credited with their own kills, without shared kills.
@@ -190,9 +190,40 @@ wounded to hospital. OpenIL2 uses its own rules:
 - Each member gets a sortie and its kills. A pilot whose aircraft was lost without bailing out,
   or who was killed, is killed in action: they move to `archive.dat`, and a new rank-0 pilot from
   the lists joins. One who bailed out returns.
-- Promotion: one rank (up to 6) when sorties + 2 × aircraft kills reaches 8 × (rank + 1).
 - Each change adds an `EVENT:` line with the sortie's date.
+
+The rest is DGen's (`DGen.exe`):
+- Pilots 1–15 who did not fly with the player fly a sortie of their own. Draw `r` from
+  500–999; experience = 5 × aircraft kills + 2 × ground kills + sorties.
+
+  | experience | aircraft kill (fighters) | ground kill (others) | killed | missing |
+  |---|---|---|---|---|
+  | < 3 | r ≥ 981 | r > 800 | r < 510 | 510 ≤ r < 525 |
+  | < 10 | r ≥ 951 | r > 750 | r < 505 | 505 ≤ r < 510 |
+  | < 31 | r ≥ 901 | always | r < 503 | 503 ≤ r < 505 |
+  | more | r ≥ 801 | always | r < 501 | r = 501 |
+
+  A fighter campaign is one where the player flies a fighter. The sortie counts either way, and
+  killed or missing pilots leave the squadron.
+- Promotions follow, at most one rank each. Merit = ground kills / 3 (whole) + 3 × aircraft
+  kills + sorties. A pilot is due one past merit 15, 50, 100, 200, 300 and 400 for ranks 0
+  to 5.
+- Promotion needs room above, counted over the active pilots per rank. For the Soviet and
+  German ladders the room is there when any of these holds:
+  - rank < 2;
+  - rank < 3 and fewer than 4 of rank 3;
+  - rank < 4 and fewer than 3 of rank 4;
+  - rank < 5 and fewer than 2 of rank 5;
+  - rank < 6 and none of rank 6.
+
+  For other countries:
+  - rank < 1;
+  - rank < 2 and fewer than 4 of rank 2;
+  - rank < 3 and none of rank 3;
+  - none of ranks 4–6.
+- A due pilot without room is transferred out. OpenIL2 never transfers the player, who simply
+  stays at the rank.
 
 OpenIL2 keeps each theater-and-side roster in `$XDG_DATA_HOME/openil2/dgen/<theater>_<red|blue>/`.
 The Roster screen lists it, with rank names from the country's `rank.properties`, and the pilots
-gone (`archive.dat`). Medals and hospital stays are not kept yet.
+gone (`archive.dat`). Medals, hospital stays and DGen's multi-day pauses are not kept yet.
