@@ -32,11 +32,27 @@ destroyed. `openil2 --result FILE` writes `result success|failure`, `player aliv
 listing one or more alternatives, of which one is flown. `info.properties` (localized) gives
 `Name` and `Description`. Campaign folders without `[list]` are DGen dynamic campaigns.
 
-OpenIL2's career: one campaign at a time, saved in `$XDG_DATA_HOME/openil2/career.ini` (else
-`~/.local/share/openil2/career.ini`) as the campaign, next stage and the counts of missions flown
-and won. A stage flies one of its alternatives at random; success moves on to the next stage,
-failure repeats it. The career also keeps the runtime's campaign record (below); pilot rosters
-are not kept yet. The campaign folder's `campaign.ini` may be spelled in any letter case
+Careers: one per campaign, keyed like the runtime's `campaigns.ini` by country and campaign
+folder in lower case (`ru59gshad`). Each is saved as `$XDG_DATA_HOME/openil2/careers/<key>.ini`
+(else under `~/.local/share`) with:
+- the campaign, the next stage and the counts of missions flown and won;
+- the runtime's campaign record (below), starting at the rank chosen for the new career.
+
+A `career.ini` of earlier versions is moved into the folder (renamed `career.ini.old`). A stage
+flies one of its alternatives at random; success moves on to the next stage, failure repeats it.
+
+New careers (`GUICampaignNew`):
+- Countries: `ru` and `de`, and every `Missions/Campaign` folder whose lower-case name is a key
+  of `i18n/country`, sorted by the shown name.
+- Ranks: `rank.properties` 0–6 of the country.
+- Campaigns: the country's DGen campaigns, then its static ones.
+  - DGen campaigns are `DGen/campaigns<Cc><prefix>.dat`, preferring
+    `campaigns<Cc><prefix>_<lang>.dat`, with no `_` in the prefix. Line one is the name, line two
+    the description, and the following lines name the campaign's theaters (first word).
+  - Starting one opens OpenIL2's dynamic campaign screen on its first theater, on the country's
+    side.
+- Starting a static campaign that already has a career begins it anew after a second
+  confirmation. The campaign folder's `campaign.ini` may be spelled in any letter case
 (`CAMPAIGN.INI`, `Campaign.INI`).
 
 ## Score

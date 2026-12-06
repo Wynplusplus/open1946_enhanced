@@ -4,7 +4,7 @@
 `i18n/gui.properties`, or `gui_<lang>.properties` for the language in `IL2_LANG` or `LANG`
 (`de`, `fr`, `pl`, …). Text uses `lib/fonts/LucidaSansRegular.ttf` with Latin-1 and Latin
 Extended-A. A chosen flight runs as a child process (`openil2 --mission …`); the menu window hides
-until it ends. The main menu, Single Missions, the Quick Mission Builder and Play Track reproduce the original's (below). The other screens are OpenIL2's
+until it ends. The main menu, Single Missions, the Quick Mission Builder, Play Track and Pilot Career reproduce the original's (below). The other screens are OpenIL2's
 own layout, set on the original background and panel.
 
 ## Original look
@@ -72,9 +72,26 @@ Their labels are right-aligned to 752. Delete is a lamp at 488,418, with separat
 the green lamp at 728,520. OpenIL2's player has none of the switches' options, so they are drawn
 disabled, and Delete is dimmed.
 
+Pilot Career (`GUICampaigns`, panel 0,32 1024×736):
+- The table of saved careers at 32,32 960×480. Its columns, in proportion 11:6:5:5:6, are
+  Career (the country's `icon.tga`, then the campaign name), Rank, Awards (the count for the
+  best score), Completed (`100%` or missions won) and Difficulty (empty: OpenIL2 has no
+  difficulty settings).
+- Lamps: Statistics at 456,568 (OpenIL2 shows the career's record there), View Difficulty
+  968,568 (dimmed), Back 56,682 (red), Delete 456,682 (asks for a second press), New 696,682
+  and Load 968,682 (green: flies the next mission).
+- With no careers the screen goes straight to New.
+
+New career (`GUICampaignNew`):
+- Country drop-down at 112,80 288 wide, with the country icon at 32,64 (64×64, height-scaled).
+- Rank at 112,192 and the career at 464,80 528 wide.
+- The description in a sunken box at 464,256 528×336.
+- Difficulty lamp at 375,313 (dimmed), Main Menu at 56,682 and Start at 968,682.
+- Separators at 32,256 (368), 32,624 (960), 448,192 (544) and 432,32 (576 high).
+
 The main menu's Single Missions, Pilot Career, Quick Mission Builder, Play Track and Quit
-work. The other entries are drawn dimmed and do nothing. Dynamic campaigns are reached from the
-Pilot Career screen, as the original lists DGen campaigns among the careers. A lamp shows its
+work. The other entries are drawn dimmed and do nothing. Dynamic campaigns are started from the
+new-career screen, as in the original. A lamp shows its
 pressed picture while the pointer is over it.
 
 ## Single missions

@@ -192,6 +192,10 @@ enum Screen {
     Single,
     Quick,
     Career,
+    /// `GUICampaignNew`: a new career.
+    CareerNew,
+    /// A career's record (the original's Statistics).
+    CareerStats,
     Tracks,
     Dynamic,
 }
@@ -315,7 +319,17 @@ fn gui_art(vfs: &Vfs, root: &Path) -> Vec<(String, il2_render::Image)> {
         ("static", "GUI/game/staticelements.tga".into()),
         ("detail", "GUI/game/detail.tga".into()),
     ];
-    files
+    // The campaign countries' icons (`Missions/Campaign/<cc>/icon.tga`).
+    let mut icons: Vec<(String, il2_render::Image)> = sorted_dirs(&root.join("Missions/Campaign"))
+        .iter()
+        .filter_map(|d| {
+            let f = d.join("icon.tga");
+            let data = std::fs::read(&f).ok()?;
+            let img = il2_render::scene::decode_image(&data, "icon.tga").ok()?;
+            Some((format!("icon_{}", name_of(d).to_ascii_lowercase()), img))
+        })
+        .collect();
+    let mut out: Vec<(String, il2_render::Image)> = files
         .iter()
         .filter_map(|(k, path)| {
             let d = vfs.read(path).ok()?;
@@ -330,7 +344,9 @@ fn gui_art(vfs: &Vfs, root: &Path) -> Vec<(String, il2_render::Image)> {
             }
             Some((k.to_string(), img))
         })
-        .collect()
+        .collect();
+    out.append(&mut icons);
+    out
 }
 
 /// Writes `squadron.dat` and appends the pilots lost to `archive.dat`.
@@ -360,7 +376,6 @@ fn data_dir() -> PathBuf {
         .join("openil2")
 }
 
-/// Recorded flights, newest first.
 /// The files of the install's `records` folder (any letter case), sorted by name.
 fn record_files(root: &Path) -> Vec<PathBuf> {
     let Some(dir) = std::fs::read_dir(root).ok().and_then(|r| {
@@ -386,6 +401,7 @@ fn record_files(root: &Path) -> Vec<PathBuf> {
     v
 }
 
+/// Recorded flights, newest first.
 fn tracks() -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = std::fs::read_dir(data_dir().join("tracks"))
         .map(|r| {
@@ -481,7 +497,7 @@ fn campaigns(root: &Path, lang: &Option<String>) -> Vec<Group> {
 
 /// The pilot's progress: campaign directory (install-relative) and the next stage, and the
 /// runtime's campaign record (`docs/behavior/campaign.md`, "Score, rank and awards").
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Career {
     campaign: String,
     stage: usize,
@@ -531,10 +547,13 @@ fn career_path() -> PathBuf {
 }
 
 fn load_career() -> Career {
+    std::fs::read_to_string(career_path())
+        .map(|t| parse_career(&t))
+        .unwrap_or_default()
+}
+
+fn parse_career(text: &str) -> Career {
     let mut c = Career::default();
-    let Ok(text) = std::fs::read_to_string(career_path()) else {
-        return c;
-    };
     for line in text.lines() {
         let (k, v) = line.split_once(' ').unwrap_or((line, ""));
         match k {
@@ -555,8 +574,55 @@ fn load_career() -> Career {
     c
 }
 
+/// Saved careers, one per campaign: `<data>/careers/<key>.ini`.
+fn careers_dir() -> PathBuf {
+    data_dir().join("careers")
+}
+
+/// The runtime's career key: country and campaign directory, lower case (`ruKursk` → `rukursk`).
+fn career_key(campaign: &str) -> String {
+    let mut parts = campaign.rsplit(['/', '\\']);
+    let name = parts.next().unwrap_or("");
+    let country = parts.next().unwrap_or("");
+    format!("{country}{name}").to_ascii_lowercase()
+}
+
+/// All saved careers, by key. A career from the single `career.ini` of earlier versions is
+/// moved into the folder first.
+fn load_careers() -> Vec<Career> {
+    let old = career_path();
+    if old.exists() {
+        let c = load_career();
+        if !c.campaign.is_empty()
+            && !careers_dir()
+                .join(format!("{}.ini", career_key(&c.campaign)))
+                .exists()
+        {
+            save_career(&c);
+        }
+        let _ = std::fs::rename(&old, old.with_extension("ini.old"));
+    }
+    let mut v: Vec<(String, Career)> = std::fs::read_dir(careers_dir())
+        .map(|r| {
+            r.flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "ini"))
+                .filter_map(|e| {
+                    let text = std::fs::read_to_string(e.path()).ok()?;
+                    let c = parse_career(&text);
+                    (!c.campaign.is_empty()).then(|| (career_key(&c.campaign), c))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    v.into_iter().map(|c| c.1).collect()
+}
+
 fn save_career(c: &Career) {
-    let p = career_path();
+    if c.campaign.is_empty() {
+        return;
+    }
+    let p = careers_dir().join(format!("{}.ini", career_key(&c.campaign)));
     if let Some(d) = p.parent() {
         let _ = std::fs::create_dir_all(d);
     }
@@ -607,7 +673,15 @@ pub struct Menu {
     child: Option<Child>,
     status: String,
     campaigns: Vec<Group>,
+    /// The active career, and all saved ones.
     career: Career,
+    careers: Vec<Career>,
+    /// The new-career screen's choices: country, rank, campaign.
+    cnew: [usize; 3],
+    /// A delete or overwrite waiting for a second click (the career's key).
+    confirm: Option<String>,
+    /// Awards per career key: (best score, count).
+    award_counts: HashMap<String, (i32, usize)>,
     /// The result file of the running flight, and whether it is a career mission.
     pending: Option<(PathBuf, bool)>,
     dynamic: Dynamic,
@@ -649,7 +723,11 @@ impl Menu {
             child: None,
             status: String::new(),
             campaigns: campaigns(&root_for_campaigns, &lang),
-            career: load_career(),
+            career: Career::default(),
+            careers: load_careers(),
+            cnew: [0; 3],
+            confirm: None,
+            award_counts: HashMap::new(),
             pending: None,
             dynamic: {
                 let mut d = Dynamic {
@@ -883,6 +961,23 @@ impl Menu {
             self.draw_quick(w, h);
             return;
         }
+        if matches!(
+            self.screen,
+            Screen::Career | Screen::CareerNew | Screen::CareerStats
+        ) {
+            match self.screen {
+                Screen::Career => self.draw_careers(w, h),
+                Screen::CareerNew => self.draw_career_new(w, h),
+                _ => self.draw_career_stats(w, h),
+            }
+            if !self.status.is_empty() {
+                let s = self.status.clone();
+                self.fs = (h / 768.0) * 0.62;
+                self.hud
+                    .text_sized(24.0, h - 22.0, &s, self.fs, [1.0, 0.75, 0.5, 1.0]);
+            }
+            return;
+        }
         if self.screen == Screen::Main && self.hud.has_image("buttons2") {
             self.draw_main_classic(w, h);
             if !self.status.is_empty() {
@@ -909,7 +1004,9 @@ impl Menu {
             Screen::Main => self.s("main.info", "Main Menu"),
             Screen::Single => self.s("single.info", "Single Missions"),
             Screen::Quick => self.s("quick.info", "Quick Mission Builder"),
-            Screen::Career => self.s("main.PilotCareer", "Pilot Career"),
+            Screen::Career | Screen::CareerNew | Screen::CareerStats => {
+                self.s("main.PilotCareer", "Pilot Career")
+            }
             Screen::Tracks => self.s("main.PlayTrack", "Play Track"),
             Screen::Dynamic => "Dynamic Campaign".to_owned(),
         };
@@ -923,7 +1020,7 @@ impl Menu {
             Screen::Main => self.draw_main(w, h),
             Screen::Single => self.draw_single(w, h),
             Screen::Quick => self.draw_quick(w, h),
-            Screen::Career => self.draw_career(w, h),
+            Screen::Career | Screen::CareerNew | Screen::CareerStats => {}
             Screen::Tracks => self.draw_tracks(w, h),
             Screen::Dynamic => self.draw_dynamic(w, h),
         }
@@ -1561,95 +1658,642 @@ impl Menu {
         }
     }
 
-    fn draw_career(&mut self, w: f32, h: f32) {
-        let rows = ((h - 200.0) / (self.hud.line_height() + 4.0)) as usize;
-        let countries: Vec<String> = self.campaigns.iter().map(|g| g.name.clone()).collect();
-        if let Some(i) = self.list(24.0, 80.0, 120.0, rows, &countries, self.sel[0], 0) {
-            self.sel = [i, 0, 0];
-            self.scroll[1] = 0;
-        }
-        let Some(c) = self.campaigns.get(self.sel[0]) else {
-            return;
-        };
-        let names: Vec<String> = c.items.iter().map(|g| g.name.clone()).collect();
-        if let Some(i) = self.list(156.0, 80.0, 360.0, rows, &names, self.sel[1], 1) {
-            self.sel[1] = i;
-        }
-        let Some(camp) = self.campaigns[self.sel[0]].items.get(self.sel[1]) else {
-            return;
-        };
-        let (dir, about, stages) = (
-            camp.missions[0].path.clone(),
-            camp.missions[0].briefing.clone(),
-            camp.stages.clone(),
-        );
-        let ours = self.career.campaign == dir;
-        let stage = if ours { self.career.stage } else { 0 };
-        let bx = 532.0;
-        let mut y = 84.0;
-        let progress = if stage >= stages.len() {
-            "Campaign complete".to_owned()
-        } else if ours {
-            format!(
-                "Mission {} of {}   (flown {}, successful {})",
-                stage + 1,
-                stages.len(),
-                self.career.flown,
-                self.career.won
-            )
-        } else {
-            format!("{} missions", stages.len())
-        };
-        self.hud.text(bx, y, &progress, [0.95, 0.8, 0.45, 1.0]);
-        y += self.hud.line_height() * 1.5;
-        if ours {
-            for l in self.career_lines(&dir) {
-                self.hud.text(bx, y, &l, [0.9, 0.9, 0.82, 1.0]);
-                y += self.hud.line_height();
-            }
-            y += self.hud.line_height() * 0.5;
-        }
-        for l in self
-            .wrap(&about, (w - bx - 24.0).max(200.0))
+    /// The campaign group of a career's campaign directory.
+    fn campaign_of(&self, dir: &str) -> Option<&Group> {
+        self.campaigns
             .iter()
-            .take(rows)
-        {
-            self.hud.text(bx, y, l, [0.9, 0.9, 0.82, 1.0]);
-            y += self.hud.line_height();
-        }
-        let by = h - 80.0;
-        if self.button(24.0, by, 200.0, &self.s("quick.BAC", "Back")) {
-            self.screen = Screen::Main;
-        }
-        // The DGen campaigns (in the original listed with the career's campaigns).
-        if self.button(244.0, by, 260.0, "Dynamic Campaign") {
-            self.screen = Screen::Dynamic;
-            self.scroll = [0; 3];
-        }
-        let label = if ours && stage > 0 {
-            "Continue"
-        } else {
-            "Start"
-        };
-        if stage < stages.len() && self.button(w - 224.0, by, 200.0, label) {
-            if !ours {
-                self.career = Career {
-                    campaign: dir.clone(),
-                    ..Default::default()
-                };
-                save_career(&self.career);
+            .flat_map(|g| g.items.iter())
+            .find(|c| c.missions.first().is_some_and(|m| m.path == dir))
+    }
+
+    /// The country directory of a career (`Missions/Campaign/<cc>`).
+    fn career_country(dir: &str) -> String {
+        dir.rsplit(['/', '\\']).nth(1).unwrap_or("").to_owned()
+    }
+
+    /// Rank names of a campaign country (`rank.properties`).
+    fn rank_names(&self, country: &str) -> Vec<String> {
+        let props = properties_file(
+            &self
+                .root
+                .join("Missions/Campaign")
+                .join(country)
+                .join("rank"),
+            &language(),
+        );
+        (0..7)
+            .map(|i| {
+                props
+                    .get(&i.to_string())
+                    .map(|s| s.trim().to_owned())
+                    .unwrap_or_else(|| format!("{i}"))
+            })
+            .collect()
+    }
+
+    /// Awards a career holds (`Campaign.awards(score)`), cached per best score.
+    fn award_count(&mut self, c: &Career) -> usize {
+        let key = career_key(&c.campaign);
+        if let Some(&(sc, n)) = self.award_counts.get(&key) {
+            if sc == c.score_award {
+                return n;
             }
-            let alts = &stages[stage];
-            let pick = (std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis()) as usize)
-                % alts.len().max(1);
-            let mission = format!("{dir}/{}", alts[pick]);
-            self.launch_with(&["--mission".into(), mission], true);
+        }
+        if self.fms.is_none() {
+            self.fms = il2_data::FlightModels::open(&self.vfs).ok();
+        }
+        let n = match (&self.fms, awards_class(&self.root.join(&c.campaign))) {
+            (Some(f), Some(class)) => il2_data::Classes::new(&self.vfs, &f.keys)
+                .awards(&class, c.score_award)
+                .map_or(0, |(_, idx)| idx.len()),
+            _ => 0,
+        };
+        self.award_counts.insert(key, (c.score_award, n));
+        n
+    }
+
+    /// Flies the active career's next mission (a random one of the stage's alternatives).
+    fn career_fly(&mut self) {
+        let dir = self.career.campaign.clone();
+        let stages = self
+            .campaign_of(&dir)
+            .map(|c| c.stages.clone())
+            .unwrap_or_default();
+        let Some(alts) = stages.get(self.career.stage) else {
+            self.status = "Campaign complete".into();
+            return;
+        };
+        let pick = (std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis()) as usize)
+            % alts.len().max(1);
+        let mission = format!("{dir}/{}", alts[pick]);
+        self.launch_with(&["--mission".into(), mission], true);
+    }
+
+    fn sep1024(&mut self, px: f32, py: f32, w: f32, h: f32, r: [f32; 4]) {
+        let gray = [207.0 / 255.0, 208.0 / 255.0, 208.0 / 255.0, 1.0];
+        let (x0, y0) = (px + r[0] * w / 1024.0, py + r[1] * h / 768.0);
+        let x1 = x0 + if r[2] > 3.0 { r[2] * w / 1024.0 } else { r[2] };
+        let y1 = y0 + if r[3] > 3.0 { r[3] * h / 768.0 } else { r[3] };
+        self.hud
+            .image("basic", [0.0, 0.0, 1.0, 1.0], x0, y0, x1, y1, gray);
+    }
+
+    /// `GUICampaigns`: the saved careers.
+    fn draw_careers(&mut self, w: f32, h: f32) {
+        if self.careers.is_empty() {
+            self.screen = Screen::CareerNew;
+            self.draw_career_new(w, h);
+            return;
+        }
+        self.background(w, h);
+        let x1024 = |v: f32| v * w / 1024.0;
+        let y1024 = |v: f32| v * h / 768.0;
+        let (px, py) = (0.0, y1024(32.0));
+        self.panel(px, py, x1024(1024.0), y1024(736.0));
+        self.fs = (h / 768.0) * 0.62;
+        let gray = [207.0 / 255.0, 208.0 / 255.0, 208.0 / 255.0, 1.0];
+        self.sel[0] = self.sel[0].min(self.careers.len() - 1);
+        let dgen = false;
+        let stat = if dgen {
+            self.s("camps.Roster", "Roster")
+        } else {
+            self.s("camps.Statistics", "Statistics")
+        };
+        for (x, y, wd, al, t) in [
+            (80.0, 544.0, 336.0, 2u8, stat),
+            (
+                728.0,
+                544.0,
+                200.0,
+                2,
+                self.s("camps.View_Difficulty", "View Difficulty"),
+            ),
+            (96.0, 658.0, 128.0, 0, self.s("camps.Back", "Back")),
+            (256.0, 658.0, 160.0, 2, self.s("camps.Delete", "Delete")),
+            (496.0, 658.0, 160.0, 2, self.s("camps.New", "New")),
+            (766.0, 658.0, 160.0, 2, self.s("camps.Load", "Load")),
+        ] {
+            self.label(
+                px + x1024(x),
+                py + y1024(y),
+                x1024(wd),
+                y1024(48.0),
+                al,
+                &t,
+                gray,
+            );
+        }
+        self.sep1024(px, py, w, h, [32.0, 624.0, 960.0, 2.0]);
+        let size = 48.0 * h / 768.0;
+        let stats = self.lamp(px + x1024(456.0), py + y1024(568.0), size, 48.0, true);
+        self.lamp(px + x1024(968.0), py + y1024(568.0), size, 48.0, false);
+        let back = self.lamp(px + x1024(56.0), py + y1024(682.0), size, 96.0, true);
+        let del = self.lamp(px + x1024(456.0), py + y1024(682.0), size, 48.0, true);
+        let new = self.lamp(px + x1024(696.0), py + y1024(682.0), size, 48.0, true);
+        let load = self.lamp(px + x1024(968.0), py + y1024(682.0), size, 192.0, true);
+        // The table: Career (icon and name), Rank, Awards, Completed, Difficulty.
+        let (tx, ty, tw, th) = (
+            px + x1024(32.0),
+            py + y1024(32.0),
+            x1024(960.0),
+            y1024(480.0),
+        );
+        self.bevel("combo_down", tx, ty, tw, th);
+        let lh = self.hud.line_height() * self.fs;
+        let rh = lh + 8.0;
+        let cols = [11.0, 6.0, 5.0, 5.0, 6.0];
+        let total: f32 = cols.iter().sum();
+        let inner = tw - 8.0;
+        let mut cx = vec![tx + 4.0];
+        for c in &cols {
+            let last = *cx.last().unwrap();
+            cx.push(last + inner * c / total);
+        }
+        let heads = [
+            self.s("camps.Career", "Career"),
+            self.s("camps.Rank", "Rank"),
+            self.s("camps.Awards", "Awards"),
+            self.s("camps.Completed", "Completed"),
+            self.s("camps.Difficulty", "Difficulty"),
+        ];
+        let hy = ty + 3.0;
+        for (k, t) in heads.iter().enumerate() {
+            self.bevel("button_up", cx[k], hy, cx[k + 1] - cx[k], rh);
+            self.label(
+                cx[k] + 4.0,
+                hy,
+                cx[k + 1] - cx[k] - 8.0,
+                rh,
+                0,
+                t,
+                [0.0, 0.0, 0.0, 1.0],
+            );
+        }
+        let (mx, my) = self.cursor;
+        let careers = self.careers.clone();
+        for (r, c) in careers.iter().enumerate() {
+            let ry = hy + rh * (r + 1) as f32;
+            if ry + rh > ty + th {
+                break;
+            }
+            let chosen = r == self.sel[0];
+            if chosen {
+                self.hud
+                    .rect(tx + 4.0, ry, tx + tw - 4.0, ry + rh, [0.0, 0.0, 0.0, 1.0]);
+            }
+            let color = if chosen {
+                [1.0; 4]
+            } else {
+                [0.0, 0.0, 0.0, 1.0]
+            };
+            let country = Self::career_country(&c.campaign);
+            let icon = format!("icon_{}", country.to_ascii_lowercase());
+            self.hud.image(
+                &icon,
+                [0.0, 0.0, 64.0, 64.0],
+                cx[0],
+                ry,
+                cx[0] + rh,
+                ry + rh,
+                [1.0; 4],
+            );
+            let name = self
+                .campaign_of(&c.campaign)
+                .map(|g| g.name.clone())
+                .unwrap_or_else(|| c.campaign.clone());
+            let rank = self
+                .rank_names(&country)
+                .get(c.rank as usize)
+                .cloned()
+                .unwrap_or_default();
+            let awards = self.award_count(c).to_string();
+            let stages = self.campaign_of(&c.campaign).map_or(0, |g| g.stages.len());
+            let done = if c.stage >= stages {
+                "100%".to_owned()
+            } else {
+                c.won.to_string()
+            };
+            let cells = [
+                (name, 0u8, cx[0] + 1.5 * rh),
+                (rank, 0, cx[1] + 4.0),
+                (awards, 1, cx[2]),
+                (done, 1, cx[3]),
+                (String::new(), 0, cx[4] + 4.0),
+            ];
+            for (k, (t, al, x)) in cells.iter().enumerate() {
+                self.label(*x, ry, cx[k + 1] - x - 4.0, rh, *al, t, color);
+            }
+            if self.clicked && mx >= tx && mx <= tx + tw && my >= ry && my < ry + rh {
+                self.sel[0] = r;
+                self.confirm = None;
+            }
+        }
+        let chosen = careers.get(self.sel[0]).cloned();
+        if back {
+            self.screen = Screen::Main;
+            self.confirm = None;
+        }
+        if new {
+            self.screen = Screen::CareerNew;
+            self.confirm = None;
+        }
+        if stats {
+            self.screen = Screen::CareerStats;
+        }
+        if let (true, Some(c)) = (del, &chosen) {
+            let key = career_key(&c.campaign);
+            if self.confirm.as_deref() == Some(key.as_str()) {
+                let _ = std::fs::remove_file(careers_dir().join(format!("{key}.ini")));
+                self.careers = load_careers();
+                self.confirm = None;
+                self.status.clear();
+            } else {
+                self.status = format!("{}: press Delete again to delete this career", key);
+                self.confirm = Some(key);
+            }
+        }
+        if let (true, Some(c)) = (load, chosen) {
+            self.career = c;
+            self.career_fly();
         }
     }
 
-    /// Loads (or starts) the roster of `theater` on the side shown.
+    /// A DGen campaign of a country: `DGen/campaigns<Cc><prefix>[_<lang>].dat`, its name and
+    /// description (first two lines) and its theaters (first word of the lines after).
+    fn dgen_campaigns(&self, country: &str) -> Vec<(String, String, Vec<String>)> {
+        let lang = language().unwrap_or_else(|| "us".into());
+        let dir = std::fs::read_dir(&self.root)
+            .ok()
+            .and_then(|r| {
+                r.flatten()
+                    .find(|e| e.file_name().eq_ignore_ascii_case("dgen") && e.path().is_dir())
+            })
+            .map(|e| e.path());
+        let Some(dir) = dir else { return Vec::new() };
+        let files: Vec<String> = std::fs::read_dir(&dir)
+            .map(|r| {
+                r.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let base = format!("campaigns{country}").to_ascii_lowercase();
+        let prefix_of = |f: &str, suffix: &str| -> Option<String> {
+            let l = f.to_ascii_lowercase();
+            let rest = l.strip_prefix(&base)?.strip_suffix(suffix)?;
+            (!rest.contains('_')).then(|| rest.to_owned())
+        };
+        let mut chosen: HashMap<String, String> = HashMap::new();
+        if lang != "us" {
+            let suffix = format!("_{lang}.dat");
+            for f in &files {
+                if let Some(p) = prefix_of(f, &suffix) {
+                    chosen.insert(p, f.clone());
+                }
+            }
+        }
+        for f in &files {
+            if let Some(p) = prefix_of(f, ".dat") {
+                chosen.entry(p).or_insert(f.clone());
+            }
+        }
+        let mut out: Vec<(String, String, Vec<String>)> = chosen
+            .values()
+            .filter_map(|f| {
+                let text: String = std::fs::read(dir.join(f))
+                    .ok()?
+                    .iter()
+                    .map(|&b| b as char)
+                    .collect();
+                let mut lines = text.lines();
+                let name = lines.next()?.trim().to_owned();
+                let about = lines.next()?.trim().to_owned();
+                let theaters = lines
+                    .filter_map(|l| l.split_whitespace().next().map(str::to_owned))
+                    .collect();
+                (!name.is_empty() && !about.is_empty()).then_some((name, about, theaters))
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// Countries for a new career: `ru` and `de`, and every `Missions/Campaign` folder named in
+    /// `i18n/country`, by shown name.
+    fn career_countries(&self) -> Vec<(String, String)> {
+        let names = properties_vfs(&self.vfs, "i18n/country", &language());
+        let mut v: Vec<(String, String)> = Vec::new();
+        let mut add = |cc: String| {
+            if let Some(n) = names.get(&cc) {
+                if !v.iter().any(|x| x.0 == *n) {
+                    v.push((n.clone(), cc));
+                }
+            }
+        };
+        add("ru".into());
+        add("de".into());
+        for d in sorted_dirs(&self.root.join("Missions/Campaign")) {
+            add(name_of(&d).to_ascii_lowercase());
+        }
+        v.sort();
+        v
+    }
+
+    /// `GUICampaignNew`.
+    fn draw_career_new(&mut self, w: f32, h: f32) {
+        self.background(w, h);
+        let x1024 = |v: f32| v * w / 1024.0;
+        let y1024 = |v: f32| v * h / 768.0;
+        let (px, py) = (0.0, y1024(32.0));
+        self.panel(px, py, x1024(1024.0), y1024(736.0));
+        self.fs = (h / 768.0) * 0.62;
+        let gray = [207.0 / 255.0, 208.0 / 255.0, 208.0 / 255.0, 1.0];
+        let open = self.combo_open;
+        let click = self.clicked;
+        if open.is_some() {
+            self.clicked = false;
+        }
+        for (x, y, wd, hg, al, k, d) in [
+            (112.0, 32.0, 272.0, 32.0, 0u8, "campnew.Country", "Country"),
+            (112.0, 144.0, 272.0, 32.0, 0, "campnew.Rank", "Rank"),
+            (464.0, 32.0, 432.0, 32.0, 0, "campnew.Career", "Career"),
+            (
+                464.0,
+                208.0,
+                432.0,
+                32.0,
+                0,
+                "campnew.Description",
+                "Description",
+            ),
+            (
+                32.0,
+                292.0,
+                304.0,
+                48.0,
+                2,
+                "campnew.Difficulty",
+                "Difficulty",
+            ),
+            (96.0, 658.0, 224.0, 48.0, 0, "campnew.MainMenu", "Main Menu"),
+            (718.0, 658.0, 208.0, 48.0, 2, "campnew.Start", "Start"),
+        ] {
+            let t = self.s(k, d);
+            self.label(
+                px + x1024(x),
+                py + y1024(y),
+                x1024(wd),
+                y1024(hg),
+                al,
+                &t,
+                gray,
+            );
+        }
+        for r in [
+            [32.0, 256.0, 368.0, 2.0],
+            [32.0, 624.0, 960.0, 2.0],
+            [448.0, 192.0, 544.0, 2.0],
+            [432.0, 32.0, 2.0, 576.0],
+        ] {
+            self.sep1024(px, py, w, h, r);
+        }
+        let countries = self.career_countries();
+        self.cnew[0] = self.cnew[0].min(countries.len().saturating_sub(1));
+        let cc = countries
+            .get(self.cnew[0])
+            .map(|c| c.1.clone())
+            .unwrap_or_default();
+        let ig = 64.0 * h / 768.0;
+        self.hud.image(
+            &format!("icon_{cc}"),
+            [0.0, 0.0, 64.0, 64.0],
+            px + x1024(32.0),
+            py + y1024(64.0),
+            px + x1024(32.0) + ig,
+            py + y1024(64.0) + ig,
+            [1.0; 4],
+        );
+        let country_dir = sorted_dirs(&self.root.join("Missions/Campaign"))
+            .into_iter()
+            .find(|d| name_of(d).eq_ignore_ascii_case(&cc))
+            .map(|d| name_of(&d))
+            .unwrap_or_default();
+        let ranks = self.rank_names(&country_dir);
+        // DGen campaigns first, then the country's campaigns.
+        let dgen = self.dgen_campaigns(&cc);
+        let statics: Vec<(String, String, String)> = self
+            .campaigns
+            .iter()
+            .filter(|g| g.name.eq_ignore_ascii_case(&cc))
+            .flat_map(|g| g.items.iter())
+            .map(|c| {
+                let m = &c.missions[0];
+                (c.name.clone(), m.briefing.clone(), m.path.clone())
+            })
+            .collect();
+        let mut names: Vec<String> = dgen.iter().map(|d| d.0.clone()).collect();
+        names.extend(statics.iter().map(|c| c.0.clone()));
+        self.cnew[2] = self.cnew[2].min(names.len().saturating_sub(1));
+        let about = if self.cnew[2] < dgen.len() {
+            dgen[self.cnew[2]].1.clone()
+        } else {
+            statics
+                .get(self.cnew[2] - dgen.len())
+                .map(|c| c.1.clone())
+                .unwrap_or_default()
+        };
+        let (dx, dy, dw, dh) = (
+            px + x1024(464.0),
+            py + y1024(256.0),
+            x1024(528.0),
+            y1024(336.0),
+        );
+        self.bevel("combo_down", dx, dy, dw, dh);
+        let lh = self.hud.line_height() * self.fs;
+        let mut y = dy + 5.0;
+        for l in self.wrap(&about, (dw - 12.0) / self.fs) {
+            if y + lh > dy + dh - 4.0 {
+                break;
+            }
+            self.hud
+                .text_sized(dx + 5.0, y, &l, self.fs, [0.0, 0.0, 0.0, 1.0]);
+            y += lh;
+        }
+        let size = 48.0 * h / 768.0;
+        let back = self.lamp(px + x1024(56.0), py + y1024(682.0), size, 96.0, true);
+        self.lamp(px + x1024(375.0), py + y1024(313.0), size, 48.0, false);
+        let start = self.lamp(
+            px + x1024(968.0),
+            py + y1024(682.0),
+            size,
+            192.0,
+            !names.is_empty(),
+        );
+        let fh = 1.7 * lh;
+        let country_names: Vec<String> = countries.iter().map(|c| c.0.clone()).collect();
+        let specs = [
+            (0usize, 112.0, 80.0, 288.0, country_names, self.cnew[0]),
+            (1, 112.0, 192.0, 288.0, ranks.clone(), self.cnew[1]),
+            (2, 464.0, 80.0, 528.0, names.clone(), self.cnew[2]),
+        ];
+        for (slot, x, y, wd, items, sel) in &specs {
+            let v = items.get(*sel).cloned().unwrap_or_default();
+            self.combo(*slot, px + x1024(*x), py + y1024(*y), x1024(*wd), fh, &v);
+        }
+        if let Some(slot) = open {
+            let (_, x, y, wd, items, sel) = &specs[slot.min(2)];
+            if !items.is_empty() {
+                let r = self.combo_list(
+                    px + x1024(*x),
+                    py + y1024(*y),
+                    fh,
+                    x1024(*wd),
+                    items,
+                    &[],
+                    *sel,
+                    click,
+                    14,
+                    h,
+                );
+                if let Some(i) = r {
+                    self.cnew[slot.min(2)] = i;
+                    if slot == 0 {
+                        self.cnew[1] = 0;
+                        self.cnew[2] = 0;
+                    }
+                    self.combo_open = None;
+                    self.confirm = None;
+                } else if click {
+                    self.combo_open = None;
+                }
+            }
+        }
+        if back {
+            self.screen = Screen::Main;
+            self.confirm = None;
+        }
+        if !start {
+            return;
+        }
+        if self.cnew[2] < dgen.len() {
+            // A dynamic campaign: its first theater, on the country's side.
+            let first = dgen[self.cnew[2]].2.first().cloned().unwrap_or_default();
+            if let Some(i) = self
+                .dynamic
+                .theaters
+                .iter()
+                .position(|t| t.eq_ignore_ascii_case(&first))
+            {
+                self.dynamic.sel = i;
+                self.dynamic.loaded = None;
+            }
+            const RED: [&str; 11] = [
+                "ru", "gb", "ra", "rz", "rn", "us", "um", "un", "fr", "du", "pl",
+            ];
+            self.dynamic.red = RED.contains(&cc.as_str());
+            self.screen = Screen::Dynamic;
+            return;
+        }
+        let Some((_, _, path)) = statics.get(self.cnew[2] - dgen.len()).cloned() else {
+            return;
+        };
+        let key = career_key(&path);
+        let exists = self.careers.iter().any(|c| career_key(&c.campaign) == key);
+        if exists && self.confirm.as_deref() != Some(key.as_str()) {
+            self.status = self.s(
+                "campnew.Exist",
+                "This career exists; press Start again to begin it anew",
+            );
+            self.confirm = Some(key);
+            return;
+        }
+        self.confirm = None;
+        self.status.clear();
+        self.career = Career {
+            campaign: path,
+            rank: self.cnew[1] as i32,
+            ..Default::default()
+        };
+        save_career(&self.career);
+        self.careers = load_careers();
+        self.sel[0] = self
+            .careers
+            .iter()
+            .position(|c| career_key(&c.campaign) == key)
+            .unwrap_or(0);
+        self.screen = Screen::Career;
+        self.career_fly();
+    }
+
+    /// A career's record: rank, score, kills and awards, and the campaign's description.
+    fn draw_career_stats(&mut self, w: f32, h: f32) {
+        self.background(w, h);
+        let x1024 = |v: f32| v * w / 1024.0;
+        let y1024 = |v: f32| v * h / 768.0;
+        let (px, py) = (x1024(80.0), y1024(64.0));
+        self.panel(px, py, x1024(864.0), y1024(640.0));
+        self.fs = (h / 768.0) * 0.62;
+        let gray = [207.0 / 255.0, 208.0 / 255.0, 208.0 / 255.0, 1.0];
+        let Some(c) = self.careers.get(self.sel[0]).cloned() else {
+            self.screen = Screen::Career;
+            return;
+        };
+        self.career = c.clone();
+        let (name, about, stages) = self
+            .campaign_of(&c.campaign)
+            .map(|g| {
+                (
+                    g.name.clone(),
+                    g.missions[0].briefing.clone(),
+                    g.stages.len(),
+                )
+            })
+            .unwrap_or_default();
+        let lh = self.hud.line_height() * self.fs;
+        let mut y = py + y1024(40.0);
+        let x = px + x1024(48.0);
+        self.hud.text_sized(x, y, &name, self.fs * 1.2, gray);
+        y += lh * 2.0;
+        let progress = if c.stage >= stages {
+            "Campaign complete".to_owned()
+        } else {
+            format!(
+                "Mission {} of {}   (flown {}, successful {})",
+                c.stage + 1,
+                stages,
+                c.flown,
+                c.won
+            )
+        };
+        let mut lines = vec![progress];
+        lines.extend(self.career_lines(&c.campaign));
+        lines.push(String::new());
+        lines.extend(self.wrap(&about, x1024(760.0) / self.fs));
+        for l in lines {
+            if y > py + y1024(560.0) {
+                break;
+            }
+            self.hud.text_sized(x, y, &l, self.fs, gray);
+            y += lh;
+        }
+        let size = 48.0 * h / 768.0;
+        let t = self.s("camps.Back", "Back");
+        self.label(
+            px + x1024(96.0),
+            py + y1024(576.0),
+            x1024(200.0),
+            y1024(48.0),
+            0,
+            &t,
+            gray,
+        );
+        if self.lamp(px + x1024(56.0), py + y1024(600.0), size, 96.0, true) {
+            self.screen = Screen::Career;
+        }
+    }
+
     fn load_roster(&mut self, theater: &str) {
         let key = format!("{theater}_{}", self.dynamic.red);
         if self.dynamic.roster_key == key {
@@ -3106,6 +3750,7 @@ impl Menu {
                 self.career.stage += 1;
             }
             save_career(&self.career);
+            self.careers = load_careers();
         }
     }
 
@@ -3235,6 +3880,8 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
         }
         "quick" => Screen::Quick,
         "career" => Screen::Career,
+        "career-new" => Screen::CareerNew,
+        "career-stats" => Screen::CareerStats,
         "tracks" => Screen::Tracks,
         "dynamic" => Screen::Dynamic,
         _ => Screen::Main,

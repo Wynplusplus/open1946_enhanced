@@ -60,5 +60,6 @@ What works today through OpenIL2's own designs, and would be replaced by ports o
   format are in (`campaign.md`); DGen's own choice of operations and targets, its loss rules,
   medals and hospital stays are still OpenIL2's own or missing;
 - the original GUI screens: the main menu, Single Missions, the Quick Mission Builder (with
-  the runtime's mission writing), Play Track and the look are in (`menus.md`); Pilot Career,
-  the briefing and the dynamic campaign screens keep OpenIL2's layouts.
+  the runtime's mission writing), Play Track, Pilot Career (saved careers and new careers) and
+  the look are in (`menus.md`); the briefing, debriefing and dynamic campaign screens keep
+  OpenIL2's layouts.
