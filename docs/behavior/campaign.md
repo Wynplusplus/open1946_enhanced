@@ -282,6 +282,18 @@ nearest the target, among those within 300 km. With none there, OpenIL2 uses tha
 airfield nearest its forces. DGen has an option for a side with several airfields: a second
 group may fly from another field within 40 km of the first. OpenIL2 does not use it.
 
+### Statics in the mission
+DGen does not put all of a theater's statics into the mission. The light anti-aircraft guns
+`Artillery$Flak30_20mm` and `Artillery$Zenit25mm_1940` are left out. Of the others, only
+those within 15 km of the player's route from base to target are kept. The enemy's heavy
+anti-aircraft guns (`Flak18_88mm`, `Zenit85mm_1939`, `Wirbelwind`) count against a limit.
+This is the `MaxFLAK` setting of DGen's configuration, 10 by default; once it is reached, the
+rest are left out too.
+
+At the highest difficulty, DGen adds back some of the light guns near the front. OpenIL2
+uses the normal rule. DGen also keeps a 15 km mark for columns and some other objects near
+the route. OpenIL2 writes all columns.
+
 ### Linked operations
 A theater's `.DB` may have a `[Links]` section. Its lines are
 `previous success flag failure flag`: three operation names and two flags (0 or 1). `oNone`

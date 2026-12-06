@@ -231,6 +231,51 @@ fn ops(text: &str) -> Vec<Op> {
     out
 }
 
+/// DGen's choice of the statics a mission includes (`docs/behavior/campaign.md`, "Statics in
+/// the mission"): those within 15 km of the player's route from `from` to `to`, without the
+/// light anti-aircraft guns, and at most 10 heavy anti-aircraft guns of the enemy
+/// (`heavy_aa` counts them). `line` is a `[NStationary]` entry, `name class army x y …`.
+fn keep_static(line: &str, me: u8, from: (f64, f64), to: (f64, f64), heavy_aa: &mut u32) -> bool {
+    let f: Vec<&str> = line.split_whitespace().collect();
+    let (Some(class), Some(army), Some(x), Some(y)) = (
+        f.get(1),
+        f.get(2).and_then(|a| a.parse::<u8>().ok()),
+        f.get(3).and_then(|a| a.parse::<f64>().ok()),
+        f.get(4).and_then(|a| a.parse::<f64>().ok()),
+    ) else {
+        return false;
+    };
+    const LIGHT: [&str; 2] = [
+        "vehicles.artillery.Artillery$Flak30_20mm",
+        "vehicles.artillery.Artillery$Zenit25mm_1940",
+    ];
+    const HEAVY: [&str; 3] = [
+        "vehicles.artillery.Artillery$Flak18_88mm",
+        "vehicles.artillery.Artillery$Zenit85mm_1939",
+        "vehicles.artillery.Artillery$Wirbelwind",
+    ];
+    if LIGHT.contains(class) || segment_dist((x, y), from, to) >= 15_000.0 {
+        return false;
+    }
+    if army != me && HEAVY.contains(class) {
+        *heavy_aa += 1;
+        return *heavy_aa <= 10;
+    }
+    true
+}
+
+/// Distance from `p` to the segment `a`–`b`.
+fn segment_dist(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 {
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    dist(p, (a.0 + t * dx, a.1 + t * dy))
+}
+
 /// A static object of the theater's files: class, army, position.
 struct Static {
     class: String,
@@ -1301,6 +1346,7 @@ pub fn generate(
     let alt = 1500.0 + 500.0 * rng.below(5) as f64;
     let mut wings: Vec<(String, String)> = Vec::new();
     let mut player_wing = String::new();
+    let mut player_from = (home(me).0, home(me).1);
     let (year, month, day) = (1940 + date / 10000, (date / 100) % 100, date % 100);
     // Carriers: each side's ships whose `ships.ini` class is an airport, at their first route
     // point (the mission's chief names: `r`/`b` + the forces file's).
@@ -1387,6 +1433,7 @@ pub fn generate(
             };
             if player {
                 player_wing = name.clone();
+                player_from = (hx, hy);
             }
             let n = f.n.min(4);
             let goes = side == initiator;
@@ -1493,9 +1540,12 @@ pub fn generate(
         }
     }
     m += "[NStationary]\n";
+    let mut heavy_aa = 0;
     for (side, b) in forces.iter().enumerate() {
         for s in &b.stationary {
-            m += &format!("  {}{s}\n", ["r", "b"][side]);
+            if keep_static(s, me as u8 + 1, player_from, target, &mut heavy_aa) {
+                m += &format!("  {}{s}\n", ["r", "b"][side]);
+            }
         }
     }
     // The player's objective.
@@ -1613,6 +1663,39 @@ mod tests {
         assert!(choose_operation(&names, &[0, 0, 0], "", &mut rng)
             .1
             .is_none());
+        // Statics in the mission: near the route, no light AA, at most 10 enemy heavy AA.
+        let mut n = 0;
+        let (a, b) = ((0.0, 0.0), (100_000.0, 0.0));
+        assert!(keep_static(
+            "0_Static vehicles.stationary.Stationary$House 2 50000 14000 0",
+            1,
+            a,
+            b,
+            &mut n
+        ));
+        assert!(!keep_static(
+            "0_Static vehicles.stationary.Stationary$House 2 50000 16000 0",
+            1,
+            a,
+            b,
+            &mut n
+        ));
+        assert!(!keep_static(
+            "0_Static vehicles.artillery.Artillery$Flak30_20mm 2 50000 0 0",
+            1,
+            a,
+            b,
+            &mut n
+        ));
+        let flak = "0_Static vehicles.artillery.Artillery$Flak18_88mm 2 50000 0 0";
+        assert_eq!(
+            (0..12)
+                .filter(|_| keep_static(flak, 1, a, b, &mut n))
+                .count(),
+            10
+        );
+        // The player's own side's heavy AA is not limited.
+        assert!(keep_static(flak, 2, a, b, &mut n));
         // Clusters: ten statics within 1 km of one side make one, typed by what they hold.
         let st = |c: &str, x: f64| Static {
             class: c.into(),
