@@ -38,6 +38,9 @@ pub struct Theater {
     /// Planes in service: (count, class without `air.`).
     pub planes: Vec<(u32, String)>,
     pub ops: Vec<Op>,
+    /// `[Links]`: (operation flown, next after success, next after failure); `None` for
+    /// `oNone`, the normal choice.
+    pub links: Vec<(String, Option<String>, Option<String>)>,
 }
 
 fn latin1(d: &[u8]) -> String {
@@ -77,6 +80,7 @@ pub fn load(root: &Path, name: &str) -> Result<Theater, String> {
         schedule: Vec::new(),
         planes: Vec::new(),
         ops: Vec::new(),
+        links: Vec::new(),
     };
     let mut sect = String::new();
     for line in lines {
@@ -120,6 +124,13 @@ pub fn load(root: &Path, name: &str) -> Result<Theater, String> {
                 }
             }
             "Operations" => t.ops.extend(ops(l)),
+            "Links" => {
+                let f: Vec<&str> = l.split_whitespace().collect();
+                if f.len() >= 4 && f[0].starts_with('o') {
+                    let op = |n: &str| (n != "oNone").then(|| n.to_owned());
+                    t.links.push((f[0].to_owned(), op(f[1]), op(f[3])));
+                }
+            }
             _ => {}
         }
     }
@@ -444,6 +455,29 @@ fn choose_operation(
     }
 }
 
+/// DGen's `[Links]`: the operation that follows `previous`, when the theater links one to it
+/// and it is possible somewhere. One of the links of `previous` is drawn; its next operation is
+/// the one after success (`won`, the primary target complete) or after failure.
+fn linked_operation(
+    links: &[(String, Option<String>, Option<String>)],
+    previous: &str,
+    won: bool,
+    names: &[&str],
+    weights: &[usize],
+    rng: &mut Rng,
+) -> Option<usize> {
+    let mine: Vec<_> = links.iter().filter(|l| l.0 == previous).collect();
+    if mine.is_empty() {
+        return None;
+    }
+    let l = mine[rng.below(mine.len())];
+    let next = if won { l.1.as_ref() } else { l.2.as_ref() }?;
+    names
+        .iter()
+        .zip(weights)
+        .position(|(n, &w)| *n == next.as_str() && w > 0)
+}
+
 /// A small deterministic generator for one sortie.
 struct Rng(u64);
 
@@ -572,6 +606,7 @@ pub fn generate(
     sortie: u32,
     seed: u64,
     previous: &str,
+    won: bool,
 ) -> Result<(String, String, String), String> {
     let mut rng = Rng(seed | 1);
     let me = (army as usize).clamp(1, 2) - 1;
@@ -824,7 +859,10 @@ pub fn generate(
         ops.iter().map(|&o| (o, cands_for(o))).collect();
     let weights: Vec<usize> = options.iter().map(|(_, c)| c.len()).collect();
     let names: Vec<&str> = options.iter().map(|(o, _)| o.name.as_str()).collect();
-    let (oi, ti) = choose_operation(&names, &weights, previous, &mut rng);
+    let (oi, ti) = match linked_operation(&t.links, previous, won, &names, &weights, &mut rng) {
+        Some(i) => (i, Some(rng.below(weights[i]))),
+        None => choose_operation(&names, &weights, previous, &mut rng),
+    };
     let op = options[oi].0;
     let (initiator, attack, kind) = op_shape(&op.name);
     let (target_chief, target): (Option<String>, (f64, f64)) = match ti {
@@ -1082,6 +1120,7 @@ mod front_tests {
             schedule: vec![(10701, 15), (10702, 20), (10703, -10)],
             planes: Vec::new(),
             ops: Vec::new(),
+            links: Vec::new(),
         };
         assert_eq!(super::town_owners(&t, 10701), vec![2, 1, 1]);
         assert_eq!(super::town_owners(&t, 10702), vec![2, 2, 2]);
@@ -1108,6 +1147,35 @@ mod tests {
         // Only the previous one is possible: it is flown again.
         assert_eq!(choose_operation(&names, &[2, 0, 0], "oA", &mut rng).0, 0);
         // No targets anywhere: any operation.
+        let links = vec![
+            ("oA".to_string(), Some("oB".to_string()), None),
+            (
+                "oC".to_string(),
+                Some("oA".to_string()),
+                Some("oC".to_string()),
+            ),
+        ];
+        assert_eq!(
+            linked_operation(&links, "oA", true, &names, &[1, 1, 1], &mut rng),
+            Some(1)
+        );
+        assert_eq!(
+            linked_operation(&links, "oA", false, &names, &[1, 1, 1], &mut rng),
+            None
+        );
+        // Not possible anywhere: the normal choice.
+        assert_eq!(
+            linked_operation(&links, "oA", true, &names, &[1, 0, 1], &mut rng),
+            None
+        );
+        assert_eq!(
+            linked_operation(&links, "oC", false, &names, &[1, 1, 1], &mut rng),
+            Some(2)
+        );
+        assert_eq!(
+            linked_operation(&links, "oB", true, &names, &[1, 1, 1], &mut rng),
+            None
+        );
         assert!(choose_operation(&names, &[0, 0, 0], "", &mut rng)
             .1
             .is_none());

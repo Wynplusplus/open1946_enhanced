@@ -159,6 +159,22 @@ A sortie (own design except where marked DGen):
    or the objects around the target when attacking, defend them when defending, otherwise fly
    over it.
 
+### Linked operations
+A theater's `.DB` may have a `[Links]` section. Its lines are
+`previous success flag failure flag`: three operation names and two flags (0 or 1). `oNone`
+stands for no operation. After a sortie DGen looks for the links of the operation just flown.
+If there are any, it draws one at random. The next operation is that link's second column
+when the primary target was completed (`Target 0 Complete` in the log), and its fourth column
+otherwise. DGen then looks for a place where that operation is possible, starting from a
+random place. When it is possible nowhere, or the column is `oNone`, the normal choice is made.
+
+The flags choose how DGen sets up the next sortie. With 0, the player's side flies it at once.
+With 1, the side flies it, or under a condition not yet decoded the other side's generator
+does. OpenIL2 ignores the flags. It counts the flight as a success, as everywhere else,
+when the mission's result is a success.
+
+Only the Pacific theaters in v4.13.4 have links: Coral Sea, Midway, Santa Cruz and Wake.
+
 ### Pacific operations
 DGen decides which Pacific operations are possible at each place. Names have the form
 `o{Us|Jp}{Action}{Target}`: Us is red (1) and Japan blue (2). An operation is possible at a

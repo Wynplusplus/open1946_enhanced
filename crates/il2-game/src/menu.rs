@@ -218,6 +218,8 @@ struct Dynamic {
     last: String,
     /// The operation of the last sortie generated (DGen does not repeat it).
     last_op: String,
+    /// The last sortie's result (the `[Links]` choice of the next operation).
+    last_won: bool,
     /// The squadron roster of the theater and side shown (`roster`), its key, the date of the
     /// last sortie generated, and the news from the last flight.
     roster: Vec<crate::roster::Pilot>,
@@ -799,6 +801,7 @@ impl Menu {
                             "sorties" => d.sorties = v.parse().unwrap_or(0),
                             "won" => d.won = v.parse().unwrap_or(0),
                             "op" => d.last_op = v.to_owned(),
+                            "last" => d.last_won = v == "won",
                             _ => {}
                         }
                     }
@@ -3237,6 +3240,7 @@ impl Menu {
             self.dynamic.sorties,
             seed,
             &previous,
+            self.dynamic.last_won,
         ) {
             Ok((text, summary, op)) => {
                 self.dynamic.last_op = op;
@@ -4579,12 +4583,16 @@ impl Menu {
             self.update_roster(&text);
             self.dynamic.sorties += 1;
             self.dynamic.won += success as u32;
+            self.dynamic.last_won = success;
             let _ = std::fs::create_dir_all(data_dir());
             let _ = std::fs::write(
                 dgen_path(),
                 format!(
-                    "sorties {}\nwon {}\nop {}\n",
-                    self.dynamic.sorties, self.dynamic.won, self.dynamic.last_op
+                    "sorties {}\nwon {}\nop {}\nlast {}\n",
+                    self.dynamic.sorties,
+                    self.dynamic.won,
+                    self.dynamic.last_op,
+                    if success { "won" } else { "lost" }
                 ),
             );
         }
@@ -4733,6 +4741,7 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
             0,
             seed,
             "",
+            false,
         ) {
             Ok((text, summary, _)) => {
                 let path = std::env::temp_dir().join("openil2_dynamic.mis");
