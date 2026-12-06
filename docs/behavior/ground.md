@@ -27,15 +27,97 @@ yet. OpenIL2's columns:
   `2·Speed/3.6`), waiting at points with a wait time. Units follow at `1.6·BestSpace` (at least
   12.8 m; ships 250 m; trains 18 m), on the terrain (ships at sea level), facing along the road.
 - Gunfire: a round with kinetic energy above `1.5·10⁸·PanzerBodyTop²` J destroys a vehicle one
-  time in four. Ships ignore gunfire.
+  time in four.
 - Blasts: TNT received (the realistic bomb-sight falloff, `damage.md`, radius 3 m) above
-  `40·PanzerBodyTop` kg (at least 0.08 kg) destroys a vehicle; ships need 30 kg.
+  `40·PanzerBodyTop` kg (at least 0.08 kg) destroys a vehicle.
 - Wrecks stay, sunk a little and tilted. The rest of the column drives on.
+
+## Ship damage (`BigshipGeneric`, `ShipGeneric`)
+
+**Strengths** (`StrengthProperties`). Each comes from six numbers in a `ships.ini` section,
+read first from the section named by `strengthBasedOnThisSection`, then from the part's own:
+- `MinShotCaliber`: the least round that hurts. Its energy is taken from a fixed table:
+
+  | Calibre (m) | Energy (J) |
+  |---|---|
+  | 0.004 | 511.225 |
+  | 0.00762 | 2453.88 |
+  | 0.0127 | 10140 |
+  | 0.02 | 23400 |
+  | 0.03 | 75600 |
+  | 0.037 | 131400 |
+  | 0.045 | 252000 |
+  | 0.05 | 369000 |
+  | 0.075 | 1224000 |
+  | 0.1 | 3295500 |
+  | 0.203 | 5120000 |
+
+- `NumShots`: that energy times this does full damage.
+- `MinHitExplTNT` × `NumHitExpl`: the same for a blast on the part (kg TNT).
+- `MinNearExplTNT` × `NumNearExpl`: the same for a blast near it.
+
+**Big ships** have parts `[Type:Part0]`, `[Type:Part1]`, …:
+- `BaseChunk` and up to four `AdditionalCollisionChunk`s.
+- The part's centre is the base chunk's origin, and its radius how far that chunk's geometry
+  reaches.
+- `Vital` parts keep the ship afloat. Their `damageDepth` (m), `damagePitch`, `damageRoll` (°)
+  and `damageTime` (s) say how their loss settles the ship.
+
+Damage adds up per part:
+- **Round** on a part's chunk: energy·U(1, 1.1). At least the part's least energy, it adds
+  that over the full-damage energy.
+- **Blast on a part.** A burst inside a chunk's box (1 m margin) counts as on the part:
+  `power·U(0.5, 1.6)·hpDiv`. At least `MinHitExplTNT`, it adds
+  `(that − MinHitExplTNT)/(full-damage TNT)`.
+  - `hpDiv` is 1/`MAIN ShipHP`.
+  - Bombs pass through ships to burst at sea level inside the hull.
+  - Torpedoes burst 3 m in from where they meet the hull's outline, at the waterline.
+- **Blast near a part:** every other part takes the TNT reaching it, `tnt_1m(d)·U(1, 1.1)·hpDiv`,
+  with `d` = distance to the part's centre − its radius:
+  - `tnt_1m(d)` = `power` within 1 m, else `power/d²`;
+  - from a burst under water, on a hull part, with more than 2 kg: `tnt_water(d, depth)` =
+    `min(power·(6.2 + 1.75·depth)/d^1.5, power)`, depth at most 15 m.
+
+  At least `MinNearExplTNT`, it adds the TNT over the full-damage TNT. OpenIL2 has no cut-off
+  radius here.
+- **A vital part with damage over 0.2** slows the ship (`computeSpeedReduction`). The speed is
+  capped at `round(0.4·S + (1 − q)·2·S)`, where S is the `Speed` and
+  `q = clamp(⌊128·damage⌋ − 1, 0, 127)/128`. The slowest ship of a column sets its pace.
+- **A vital part reaching 2/3 damage**, other parts 1, is *damaged*; at 1 it is *destroyed*.
+  - Each time a vital part changes state, the ship settles further:
+    - by `U(0.8, 1)·damageDepth` m, plus the same share of `damagePitch`;
+    - by `U(0.8, 1)·damageRoll`, rolled away from the side hit;
+    - over `U(0.7, 1.3)·damageTime` s, at most 1200.
+  - The runtime's destruction of chunks hanging below a destroyed one is left out.
+
+**Small ships** (types without parts) have one life of 1 with their type's strengths:
+- a round takes `energy·U(1, 1.1)/full`;
+- a blast on the hull takes `(power·U(0.5, 1.6) − MinHitExplTNT)/full`;
+- a blast beside it takes `(tnt_water(d, depth)·U(0.5, 1.6) − MinHitExplTNT)/(near full)`, once
+  at least `MinNearExplTNT` arrives. `d` is from the ship's outline.
+
+**Sinking** (`computeSinkingParams`) starts when a vital part is destroyed, or a small ship's
+life runs out.
+
+The sea depth comes from the first land found in rings every 10 m out to 355 m (every 30°).
+It is `scale·r/355` (big ships 150, small 50), or 1000 m with no land.
+
+A big ship:
+- Depth = sea depth·U(1, 1.25), at most 400. `k` = U(0.2, 0.25).
+- In deep water (from 200 m) it takes `t` = U(90, 110) s. It pitches a further 30–50° and
+  rolls a further 15–32° (in the direction already taken), and `k` grows ×1.6 after the first
+  phase.
+- In shallow water `t` = U(30, 40) s, with 2–4.5° more pitch and 6–13° more roll.
+- First it sinks `t·k` m over 10·t s, pitch and roll capped at ±80°. Then it goes on down to
+  the bottom at `k` m/s.
+
+A small ship takes 40 s to pitch to ±(30–50)° and roll up to ±30°, and sinks at 0.55 m/s to
+the bottom (sea depth·U(1, 1.2)).
 
 `[NStationary]` vehicles, guns and ships (`vehicles.stationary.Stationary$…`,
 `vehicles.artillery.Artillery$…`, `ships.Ship$…`) are fixed units of one each, named after the
-object, with the object's army. They take hits and blasts like column units; a destroyed gun
-stops firing. A unit is *armoured* (proof against rifle-calibre rounds, the runtime's
+object, with the object's army. They take hits and blasts like column units (ships as above);
+a destroyed gun stops firing. A unit is *armoured* (proof against rifle-calibre rounds, the runtime's
 `HITBY_MASK` −2) when its thinnest plate (`PanzerBodyBack`, `…Top`, `…Side`, `PanzerHeadTop`,
 0.001 m when not given) is over 15 mm; ships always are.
 

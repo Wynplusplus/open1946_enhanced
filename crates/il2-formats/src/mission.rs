@@ -130,6 +130,8 @@ pub struct Mission {
     /// `[MAIN] CloudType` (0 clear … 6) and `CloudHeight` (m, 1000 without it).
     pub cloud_type: i32,
     pub cloud_height: f64,
+    /// `[MAIN] ShipHP` (0.001–100, 1 without it): big ships' hit points scale.
+    pub ship_hp: f64,
     pub player_wing: Option<String>,
     /// The player's plane in the wing (`playerNum`).
     pub player_num: u32,
@@ -215,6 +217,11 @@ impl Mission {
                 .map_or(1940, |v| v as u32),
             cloud_type: get("CloudType").and_then(atof).map_or(0, |v| v as i32),
             cloud_height: get("CloudHeight").and_then(atof).map_or(1000.0, f64::from),
+            ship_hp: get("ShipHP")
+                .and_then(atof)
+                .map(f64::from)
+                .filter(|v| (0.001..=100.0).contains(v))
+                .unwrap_or(1.0),
             player_wing: get("player").map(str::to_owned),
             player_num: get("playerNum").and_then(atof).map_or(0, |v| v as u32),
             wings,

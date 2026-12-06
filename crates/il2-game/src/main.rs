@@ -434,19 +434,20 @@ fn aircraft_blasts(
 fn ground_hits(combat: &mut Combat, ground: &mut ground::Ground, view: &mut view::WorldView) {
     let mut killed = Vec::new();
     for (b, h) in &combat.hits {
-        let weapons::Hit::Aircraft(id, _, _, _) = h else {
+        let weapons::Hit::Aircraft(id, node, _, _) = h else {
             continue;
         };
         if *id >= ground::ID_BASE {
             let ty = b.ty();
             let v = b.vel.length();
-            if let Some(at) = ground.shot(*id, 0.5 * ty.mass * v * v, &mut combat.rng) {
+            let e = 0.5 * ty.mass * v * v;
+            if let Some(at) = ground.shot(*id, *node, b.vel, e, &mut combat.rng) {
                 killed.push(at);
             }
         }
     }
     for &(at, power) in &combat.tick_booms {
-        killed.extend(ground.explode(at, power));
+        killed.extend(ground.explode(at, power, &mut combat.rng));
     }
     for at in killed {
         eprintln!("ground unit destroyed at {:.0?}", at);
@@ -1160,7 +1161,7 @@ impl Game {
                 g.step(&self.field, dt / n as f64);
             }
             for &(at, power, _) in &booms {
-                g.explode(at, power);
+                g.explode(at, power, &mut self.combat.rng);
             }
         }
         for (at, power, _) in booms {
@@ -1583,7 +1584,7 @@ impl Game {
                 for (at, power) in std::mem::take(&mut t.booms) {
                     eprintln!("aircraft explosion of {power:.1} kg TNT at {at:.0?}");
                     if let Some(g) = self.ground.as_mut() {
-                        for k in g.explode(at, power) {
+                        for k in g.explode(at, power, &mut self.combat.rng) {
                             eprintln!("ground unit destroyed at {k:.0?}");
                         }
                     }

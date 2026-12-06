@@ -29,6 +29,118 @@ struct UnitClass {
     armoured: bool,
     /// Flight deck of airport ships (carriers).
     deck: Option<crate::deck::Deck>,
+    /// Ships: the parts of a big ship (`BigshipGeneric`), or the one strength of a small one
+    /// (`ShipGeneric`), and the ship's speed (`Speed`, m/s) for the slowing from damage.
+    parts: Vec<ShipPart>,
+    strength: Option<Strength>,
+    ship_speed: f64,
+    /// Node names (`BaseChunk` lookups).
+    names: Vec<String>,
+}
+
+/// `StrengthProperties`: a shot's least energy (J) and the energy that does full damage, and the
+/// same in kg TNT for a blast on the part and one near it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Strength {
+    pub shot_min: f64,
+    pub shot_max: f64,
+    pub hit_min: f64,
+    pub hit_max: f64,
+    pub near_min: f64,
+    pub near_max: f64,
+}
+
+/// The energy a round of each calibre carries (`caliber2energy`): calibre m, J.
+const CALIBER_ENERGY: [(f64, f64); 11] = [
+    (0.004, 511.22504),
+    (0.00762, 2453.8801),
+    (0.0127, 10140.0),
+    (0.02, 23400.0),
+    (0.03, 75599.99),
+    (0.037, 131400.0),
+    (0.045, 252000.0),
+    (0.05, 369000.0),
+    (0.075, 1224000.0),
+    (0.1, 3295500.0),
+    (0.203, 5120000.0),
+];
+
+/// `StrengthProperties.read`: the six numbers from section `sect`, else from `base`
+/// (`strengthBasedOnThisSection`); all must be there and the calibre one of the table's.
+pub fn read_strength(ini: &SectFile, base: Option<&str>, sect: &str) -> Option<Strength> {
+    let keys = [
+        "MinShotCaliber",
+        "NumShots",
+        "MinHitExplTNT",
+        "NumHitExpl",
+        "MinNearExplTNT",
+        "NumNearExpl",
+    ];
+    let mut v = [None; 6];
+    for sec in base.into_iter().chain(std::iter::once(sect)) {
+        let Some(sx) = ini.section(sec) else { continue };
+        for (i, k) in keys.iter().enumerate() {
+            if let Some(x) = sx.get(k).and_then(il2_formats::sectfile::atof) {
+                v[i] = Some(x as f64);
+            }
+        }
+    }
+    let [cal, n_shots, hit, n_hit, near, n_near] = v.map(|x| x);
+    let (cal, n_shots, hit, n_hit, near, n_near) = (cal?, n_shots?, hit?, n_hit?, near?, n_near?);
+    let shot_min = CALIBER_ENERGY
+        .iter()
+        .find(|(c, _)| (c - cal).abs() < 1e-6)?
+        .1;
+    Some(Strength {
+        shot_min,
+        shot_max: shot_min * n_shots,
+        hit_min: hit,
+        hit_max: hit * n_hit,
+        near_min: near,
+        near_max: near * n_near,
+    })
+}
+
+/// A part of a big ship (`ShipPartProperties`): its chunks (`BaseChunk`, then any
+/// `AdditionalCollisionChunk`), its centre and radius in the ship's frame, strength, and for a
+/// vital part (`Vital`) how its loss settles the ship: depth (m), pitch and roll (°) and over
+/// how long (s).
+#[derive(Clone, Debug)]
+struct ShipPart {
+    nodes: Vec<usize>,
+    hull: bool,
+    offs: DVec3,
+    r: f64,
+    stre: Strength,
+    vital: Option<[f64; 4]>,
+}
+
+/// How a ship lies in the water: sunk by `depth` m, pitched and rolled (°).
+#[derive(Clone, Copy, Debug, Default)]
+struct Body {
+    depth: f64,
+    pitch: f64,
+    roll: f64,
+}
+
+#[derive(Clone, Debug, Default)]
+struct ShipState {
+    /// Per part: damage (0..1), state (0 whole, 1 damaged, 2 destroyed), hit from the right.
+    parts: Vec<(f64, u8, bool)>,
+    /// Small ships: life left.
+    life: f64,
+    /// The settling under way: from `b0` at `t0` to `b1` at `t1` (s of the ground clock),
+    /// then on down to `sink_depth` at `t_stop`.
+    b0: Body,
+    b1: Body,
+    t0: f64,
+    t1: f64,
+    sink_depth: Option<f64>,
+    t_stop: f64,
+    /// Dying: the sinking still to be worked out (needs the sea depth).
+    dying: bool,
+    /// The speed it can still make, m/s (`CURRSPEED`).
+    speed_cap: Option<f64>,
 }
 
 pub struct Unit {
@@ -39,6 +151,7 @@ pub struct Unit {
     /// World velocity over the last step, m/s.
     pub vel: DVec3,
     gpu: Option<GpuMesh>,
+    ship: ShipState,
 }
 
 pub struct Column {
@@ -57,6 +170,10 @@ pub struct Column {
 pub struct Ground {
     classes: Vec<UnitClass>,
     pub columns: Vec<Column>,
+    /// Seconds since the start (ships settling and sinking).
+    clock: f64,
+    /// `MAIN ShipHP`: big ships' hit points scale (`bigShipHpDiv` = 1/ShipHP).
+    hp_div: f64,
 }
 
 /// The terrain as the flight model feels it: heights, open water and the ships' decks.
@@ -119,6 +236,8 @@ impl Ground {
         let mut g = Ground {
             classes: Vec::new(),
             columns: Vec::new(),
+            clock: 0.0,
+            hp_div: 1.0 / m.ship_hp,
         };
         let mut by_name: HashMap<String, Option<usize>> = HashMap::new();
         let mut skipped = 0;
@@ -143,6 +262,7 @@ impl Ground {
                         yaw: 0.0,
                         vel: DVec3::ZERO,
                         gpu: None,
+                        ship: ShipState::default(),
                     });
                 }
             }
@@ -207,6 +327,7 @@ impl Ground {
                     yaw,
                     vel: DVec3::ZERO,
                     gpu: None,
+                    ship: ShipState::default(),
                 }],
                 fixed: true,
             });
@@ -217,6 +338,13 @@ impl Ground {
             g.columns.len(),
             g.classes.len()
         );
+        for col in &mut g.columns {
+            for u in &mut col.units {
+                let c = &g.classes[u.class];
+                u.ship.parts = vec![(0.0, 0, false); c.parts.len()];
+                u.ship.life = 1.0;
+            }
+        }
         g.place_all(field);
         // Moving from the start (ships carry the aircraft on their decks).
         for col in g.columns.iter_mut().filter(|c| !c.fixed) {
@@ -277,6 +405,17 @@ impl Ground {
 
     /// Moves every column along its road.
     pub fn step(&mut self, field: &HeightField, dt: f64) {
+        self.clock += dt;
+        // Dead ships start going down (`computeSinkingParams` needs the sea depth).
+        let mut rng = crate::weapons::Rng::new(self.clock.to_bits());
+        for col in &mut self.columns {
+            for u in &mut col.units {
+                if u.ship.dying {
+                    let c = &self.classes[u.class];
+                    start_sinking(u, c, field, self.clock, &mut rng);
+                }
+            }
+        }
         for col in &mut self.columns {
             if col.units.iter().all(|u| !u.alive) {
                 continue;
@@ -291,7 +430,20 @@ impl Ground {
             }
             let (i, _) = segment_at(&col.road, col.s);
             let lead = &self.classes[col.units[0].class];
-            let speed = col.road[i].speed.unwrap_or(lead.speed).max(0.5);
+            let mut speed = col.road[i].speed.unwrap_or(lead.speed).max(0.5);
+            // A ship slowed by damage holds the column back.
+            if let Some(cap) = col
+                .units
+                .iter()
+                .filter(|u| u.alive)
+                .filter_map(|u| u.ship.speed_cap)
+                .reduce(f64::min)
+            {
+                speed = speed.min(cap.max(0.0));
+            }
+            if col.units[0].ship.speed_cap.is_some() && !col.units[0].alive {
+                continue;
+            }
             let before = col.s;
             col.s = (col.s + speed * dt).min(len);
             // Waits at points passed.
@@ -418,7 +570,7 @@ impl Ground {
         (lo.x <= hi.x).then_some((lo, hi))
     }
 
-    /// The centre of the live ship whose hull footprint (2 m wider) holds `p`.
+    /// Where a torpedo at `p` meets a live ship: inside its hull footprint (2 m wider).
     pub fn ship_at(&self, p: DVec3) -> Option<DVec3> {
         for u in self.columns.iter().flat_map(|c| c.units.iter()) {
             let c = &self.classes[u.class];
@@ -428,7 +580,10 @@ impl Ground {
             let q = (DQuat::from_rotation_z(-u.yaw) * (p - u.pos)).truncate();
             if let Some((lo, hi)) = Self::footprint(c) {
                 if q.cmpge(lo - 2.0).all() && q.cmple(hi + 2.0).all() {
-                    return Some(u.pos);
+                    // The torpedo bursts on the hull where it meets it, at the waterline
+                    // (3 m in from the footprint's edge: a hit on that hull chunk).
+                    let inward = (u.pos - p).truncate().normalize_or_zero() * 3.0;
+                    return Some(DVec3::new(p.x + inward.x, p.y + inward.y, 0.0));
                 }
             }
         }
@@ -599,23 +754,60 @@ impl Ground {
         None
     }
 
-    /// A round of kinetic energy `e` (J) hit unit `id`. Returns where it was destroyed.
-    pub fn shot(&mut self, id: usize, e: f64, rng: &mut crate::weapons::Rng) -> Option<DVec3> {
+    /// A round of kinetic energy `e` (J) hit unit `id` in node `node`, travelling along `dir`.
+    /// Returns where the unit was destroyed.
+    pub fn shot(
+        &mut self,
+        id: usize,
+        node: usize,
+        dir: DVec3,
+        e: f64,
+        rng: &mut crate::weapons::Rng,
+    ) -> Option<DVec3> {
+        let clock = self.clock;
+        let hp_div = self.hp_div;
         let (u, c) = self.unit_mut(id)?;
-        if !u.alive || c.ship {
+        if !u.alive {
             return None;
         }
-        // OpenIL2: a round that can pierce the top armour kills one time in four.
-        if e > 1.5e8 * c.armour * c.armour && rng.uniform() < 0.25 {
-            u.alive = false;
-            return Some(u.pos);
+        if !c.ship {
+            // OpenIL2: a round that can pierce the top armour kills one time in four.
+            if e > 1.5e8 * c.armour * c.armour && rng.uniform() < 0.25 {
+                u.alive = false;
+                return Some(u.pos);
+            }
+            return None;
         }
-        None
+        let _ = hp_div;
+        let got = e * rng.range(1.0, 1.1);
+        if let Some(st) = c.strength {
+            // `ShipGeneric.msgShot`.
+            if got >= st.shot_min {
+                u.ship.life -= got / st.shot_max;
+                if u.ship.life <= 0.0 {
+                    return kill_ship(u, clock);
+                }
+            }
+            return None;
+        }
+        // `BigshipGeneric.msgShot`: the part the round struck.
+        let k = (0..c.parts.len())
+            .find(|&k| u.ship.parts[k].1 != 2 && c.parts[k].nodes.contains(&node))?;
+        let st = c.parts[k].stre;
+        if got < st.shot_min {
+            return None;
+        }
+        let right = (DQuat::from_rotation_z(-u.yaw) * dir).y > 0.0;
+        u.ship.parts[k].2 = right;
+        u.ship.parts[k].0 += got / st.shot_max;
+        injure(u, c, k, clock, rng)
     }
 
     /// A blast of `power` kg TNT at `at`; returns the units it destroyed.
-    pub fn explode(&mut self, at: DVec3, power: f64) -> Vec<DVec3> {
+    pub fn explode(&mut self, at: DVec3, power: f64, rng: &mut crate::weapons::Rng) -> Vec<DVec3> {
         let mut out = Vec::new();
+        let clock = self.clock;
+        let hp_div = self.hp_div;
         for col in &mut self.columns {
             for u in &mut col.units {
                 if !u.alive {
@@ -623,16 +815,20 @@ impl Ground {
                 }
                 let c = &self.classes[u.class];
                 let d = (u.pos - at).length();
+                if c.ship {
+                    if d > 1000.0 {
+                        continue;
+                    }
+                    if let Some(k) = ship_blast(u, c, at, power, hp_div, clock, rng) {
+                        out.push(k);
+                    }
+                    continue;
+                }
                 if d > 200.0 {
                     continue;
                 }
                 let got = crate::damage::received_power_realistic(power, d, 3.0);
-                let needed = if c.ship {
-                    30.0
-                } else {
-                    (40.0 * c.armour).max(0.08)
-                };
-                if got > needed {
+                if got > (40.0 * c.armour).max(0.08) {
                     u.alive = false;
                     out.push(u.pos);
                 }
@@ -658,18 +854,23 @@ impl Ground {
                     continue;
                 }
                 let g = u.gpu.get_or_insert_with(|| r.instance_of(base));
-                // Wrecks sink a little and lean.
-                let rot = if u.alive {
-                    DQuat::from_rotation_z(u.yaw)
+                // Ships settle and sink as their damage has it; wrecked vehicles sink a little
+                // and lean.
+                let (rot, sink) = if c.ship {
+                    let b = current_body(&u.ship, self.clock);
+                    (
+                        DQuat::from_rotation_z(u.yaw)
+                            * DQuat::from_rotation_y(b.pitch.to_radians())
+                            * DQuat::from_rotation_x(b.roll.to_radians()),
+                        -b.depth,
+                    )
+                } else if u.alive {
+                    (DQuat::from_rotation_z(u.yaw), 0.0)
                 } else {
-                    DQuat::from_rotation_z(u.yaw) * DQuat::from_rotation_x(0.15)
-                };
-                let sink = if u.alive {
-                    0.0
-                } else if c.ship {
-                    -3.0
-                } else {
-                    -0.3
+                    (
+                        DQuat::from_rotation_z(u.yaw) * DQuat::from_rotation_x(0.15),
+                        -0.3,
+                    )
                 };
                 r.set_transform(
                     g,
@@ -783,10 +984,9 @@ fn unit_class(
     let mut loader = Loader::new(vfs);
     let mut mesh = loader.load_hier(&him, false).ok()?;
     mesh.textures = loader.take_images();
-    let nodes = loader
-        .hier_rig(&him)
-        .map(|r| r.pose(&[]))
-        .unwrap_or_default();
+    let rig = loader.hier_rig(&him);
+    let names: Vec<String> = rig.as_ref().map(|r| r.names.clone()).unwrap_or_default();
+    let nodes = rig.map(|r| r.pose(&[])).unwrap_or_default();
     let mut boxes: Vec<Option<(Vec3, Vec3)>> = vec![None; nodes.len().max(1)];
     for v in &mesh.vertices {
         let Some(b) = boxes.get_mut(v.node as usize) else {
@@ -810,7 +1010,75 @@ fn unit_class(
     } else {
         None
     };
+    // The ship's parts and strengths (`ships.ini` `[Type:PartN]`, or the type's own section).
+    let (parts, strength, ship_speed) = if ship {
+        let mut parts = Vec::new();
+        for k in 0.. {
+            let sect = format!("{short}:Part{k}");
+            let Some(sx) = ships.section(&sect) else {
+                break;
+            };
+            let get = |key: &str| sx.get(key).map(|v| v.trim().to_owned());
+            let numk = |key: &str| {
+                sx.get(key)
+                    .and_then(il2_formats::sectfile::atof)
+                    .map(f64::from)
+            };
+            let find = |n: &str| names.iter().position(|x| x.eq_ignore_ascii_case(n));
+            let Some(base) = get("BaseChunk") else {
+                continue;
+            };
+            let Some(bi) = find(&base) else { continue };
+            let mut chunk_nodes = vec![bi];
+            for a in 0..4 {
+                if let Some(i) = get(&format!("AdditionalCollisionChunk{a}")).and_then(|n| find(&n))
+                {
+                    chunk_nodes.push(i);
+                }
+            }
+            let based = get("strengthBasedOnThisSection");
+            let Some(stre) = read_strength(ships, based.as_deref(), &sect) else {
+                continue;
+            };
+            let vital = sx.get("Vital").is_some().then(|| {
+                [
+                    numk("damageDepth").unwrap_or(0.0),
+                    numk("damagePitch").unwrap_or(0.0),
+                    numk("damageRoll").unwrap_or(0.0),
+                    numk("damageTime").unwrap_or(1.0),
+                ]
+            });
+            let m = nodes.get(bi).copied().unwrap_or(Mat4::IDENTITY);
+            let offs = m.w_axis.truncate().as_dvec3();
+            // `getChunkVisibilityR`: how far the chunk's geometry reaches from its origin.
+            let r = boxes_r(&mesh, bi).unwrap_or(1.0);
+            parts.push(ShipPart {
+                nodes: chunk_nodes,
+                hull: base.to_ascii_lowercase().starts_with("hull"),
+                offs,
+                r,
+                stre,
+                vital,
+            });
+        }
+        let strength = parts
+            .is_empty()
+            .then(|| read_strength(ships, None, short))
+            .flatten();
+        let sp = ships
+            .section(short)
+            .and_then(|s| s.get("Speed"))
+            .and_then(il2_formats::sectfile::atof)
+            .map_or(5.0, |v| v as f64 / 3.6);
+        (parts, strength, sp)
+    } else {
+        (Vec::new(), None, 0.0)
+    };
     Some(UnitClass {
+        parts,
+        strength,
+        ship_speed,
+        names,
         mesh: Some(mesh),
         gpu: None,
         nodes,
@@ -822,4 +1090,283 @@ fn unit_class(
         armoured,
         deck,
     })
+}
+
+/// The farthest vertex of node `node` from the node's origin (`getChunkVisibilityR`).
+fn boxes_r(mesh: &MeshData, node: usize) -> Option<f64> {
+    mesh.vertices
+        .iter()
+        .filter(|v| v.node as usize == node)
+        .map(|v| Vec3::from(v.pos).length() as f64)
+        .reduce(f64::max)
+}
+
+/// `Explosion.receivedTNT_1meter`: the TNT reaching something `d` m from a burst (no cut-off
+/// radius in OpenIL2).
+fn tnt_1m(power: f64, d: f64) -> f64 {
+    if d < 1.0 {
+        power
+    } else {
+        power / (d * d)
+    }
+}
+
+/// `Explosion.receivedTNT_1meterWater`: the same through water, from a burst `depth` m down
+/// (at most 15).
+fn tnt_1m_water(power: f64, d: f64, depth: f64) -> f64 {
+    let depth = depth.min(15.0);
+    let k = 6.2 + depth * 1.75;
+    if d < 1.0 {
+        power
+    } else {
+        (power * k / (d * d * d).sqrt()).min(power)
+    }
+}
+
+/// Whether ship-frame point `q` lies in node `node`'s geometry box (1 m margin): a burst on
+/// that chunk.
+fn in_chunk(c: &UnitClass, node: usize, q: Vec3) -> bool {
+    let (Some(Some((lo, hi))), Some(m)) = (c.boxes.get(node), c.nodes.get(node)) else {
+        return false;
+    };
+    let l = m.inverse().transform_point3(q);
+    l.cmpge(*lo - Vec3::ONE).all() && l.cmple(*hi + Vec3::ONE).all()
+}
+
+/// A blast on a ship (`msgExplosion`): a burst on a part's chunk hits that part, and every
+/// other part takes what reaches it. Returns the ship's position if this sank it.
+fn ship_blast(
+    u: &mut Unit,
+    c: &UnitClass,
+    at: DVec3,
+    power: f64,
+    hp_div: f64,
+    clock: f64,
+    rng: &mut crate::weapons::Rng,
+) -> Option<DVec3> {
+    let rot = DQuat::from_rotation_z(u.yaw);
+    let q = (rot.inverse() * (at - u.pos)).as_vec3();
+    if let Some(st) = c.strength {
+        // `ShipGeneric`: one life.
+        let on = (0..c.nodes.len()).any(|n| in_chunk(c, n, q));
+        let hurt = if on {
+            let v = power * rng.range(0.5, 1.6);
+            (v >= st.hit_min).then(|| (v - st.hit_min) / st.hit_max)
+        } else {
+            let r = Ground::footprint(c).map_or(10.0, |(lo, hi)| (hi - lo).length() / 2.0);
+            let d = (at - u.pos).length() - r;
+            let v = tnt_1m_water(power, d, -at.z) * rng.range(0.5, 1.6);
+            // The runtime takes the hit threshold off here too.
+            (v >= st.near_min).then(|| (v - st.hit_min) / st.near_max)
+        };
+        if let Some(h) = hurt {
+            u.ship.life -= h;
+            if u.ship.life <= 0.0 {
+                return kill_ship(u, clock);
+            }
+        }
+        return None;
+    }
+    let right = q.y < 0.0;
+    let direct = (0..c.parts.len())
+        .find(|&k| u.ship.parts[k].1 != 2 && c.parts[k].nodes.iter().any(|&n| in_chunk(c, n, q)));
+    let mut sunk = None;
+    if let Some(k) = direct {
+        let st = c.parts[k].stre;
+        let v = power * rng.range(0.5, 1.6) * hp_div;
+        if v >= st.hit_min {
+            u.ship.parts[k].2 = right;
+            u.ship.parts[k].0 += (v - st.hit_min) / st.hit_max;
+            sunk = sunk.or(injure(u, c, k, clock, rng));
+        }
+    }
+    for k in 0..c.parts.len() {
+        if Some(k) == direct || u.ship.parts[k].1 == 2 || !u.alive {
+            continue;
+        }
+        let part = &c.parts[k];
+        let centre = u.pos + rot * part.offs;
+        let d = (centre - at).length() - part.r;
+        let v = if at.z < 0.0 && part.hull && power > 2.0 {
+            tnt_1m_water(power, d, -at.z)
+        } else {
+            tnt_1m(power, d)
+        } * rng.range(1.0, 1.1)
+            * hp_div;
+        if v >= part.stre.near_min {
+            u.ship.parts[k].2 = right;
+            u.ship.parts[k].0 += v / part.stre.near_max;
+            sunk = sunk.or(injure(u, c, k, clock, rng));
+        }
+    }
+    sunk
+}
+
+/// `InjurePart` and `visualsInjurePart`: part `k` damaged (from 2/3 for a vital part) or
+/// destroyed (damage 1). A vital part's damage settles the ship deeper, pitched and rolled
+/// (towards the side hit), and over 0.2 slows it (`computeSpeedReduction`). The ship sinks when
+/// a vital part is destroyed.
+fn injure(
+    u: &mut Unit,
+    c: &UnitClass,
+    k: usize,
+    clock: f64,
+    rng: &mut crate::weapons::Rng,
+) -> Option<DVec3> {
+    let part = &c.parts[k];
+    let (dmg, state, right) = u.ship.parts[k];
+    if let Some(v) = part.vital {
+        if dmg > 0.2 {
+            let q = (((dmg * 128.0) as i32 - 1).clamp(0, 127)) as f64 / 128.0;
+            let sp = c.ship_speed;
+            let cap = (0.4 * sp + (1.0 - q) * 2.0 * sp).round();
+            u.ship.speed_cap = Some(u.ship.speed_cap.map_or(cap, |c| c.min(cap)));
+        }
+        let black = 2.0 / 3.0;
+        if dmg < black {
+            return None;
+        }
+        let _ = v;
+    } else if dmg < 1.0 {
+        return None;
+    }
+    if dmg < 1.0 {
+        if state == 1 {
+            return None;
+        }
+        u.ship.parts[k].1 = 1;
+    } else {
+        u.ship.parts[k] = (1.0, 2, right);
+    }
+    if std::env::var_os("IL2_TRACE").is_some() {
+        eprintln!(
+            "ship part {k} {} at {:.0?}{}",
+            if dmg < 1.0 { "damaged" } else { "destroyed" },
+            u.pos,
+            if part.vital.is_some() { " (vital)" } else { "" }
+        );
+    }
+    if let Some([depth, pitch, roll, time]) = part.vital {
+        let b = current_body(&u.ship, clock);
+        let side = if right { -1.0 } else { 1.0 };
+        let t = (rng.range(0.7, 1.3) * time).min(1200.0);
+        u.ship.b0 = b;
+        u.ship.b1 = Body {
+            depth: u.ship.b1.depth + rng.range(0.8, 1.0) * depth,
+            pitch: u.ship.b1.pitch + rng.range(0.8, 1.0) * pitch,
+            roll: u.ship.b1.roll + rng.range(0.8, 1.0) * roll * side,
+        };
+        u.ship.t0 = clock;
+        u.ship.t1 = clock + t;
+    }
+    let lost = (0..c.parts.len()).any(|j| c.parts[j].vital.is_some() && u.ship.parts[j].1 == 2);
+    if lost {
+        return kill_ship(u, clock);
+    }
+    None
+}
+
+fn kill_ship(u: &mut Unit, _clock: f64) -> Option<DVec3> {
+    if !u.alive {
+        return None;
+    }
+    u.alive = false;
+    u.ship.dying = true;
+    Some(u.pos)
+}
+
+/// Where the settling stands at `clock`.
+fn current_body(s: &ShipState, clock: f64) -> Body {
+    if clock >= s.t1 {
+        let mut b = s.b1;
+        if let Some(d) = s.sink_depth {
+            let k = ((clock - s.t1) / (s.t_stop - s.t1).max(1e-6)).clamp(0.0, 1.0);
+            b.depth = s.b1.depth + (d - s.b1.depth) * k;
+        }
+        return b;
+    }
+    let k = ((clock - s.t0) / (s.t1 - s.t0).max(1e-6)).clamp(0.0, 1.0);
+    Body {
+        depth: s.b0.depth + (s.b1.depth - s.b0.depth) * k,
+        pitch: s.b0.pitch + (s.b1.pitch - s.b0.pitch) * k,
+        roll: s.b0.roll + (s.b1.roll - s.b0.roll) * k,
+    }
+}
+
+/// `computeSeaDepth`: the first land within 355 m (rings every 10 m, every 30°) makes it
+/// shallow (`scale`·r/355 m); none, 1000 m.
+fn sea_depth(field: &HeightField, at: DVec3, scale: f64) -> f64 {
+    let mut r = 5.0;
+    while r <= 355.0 {
+        for a in (0..12).map(|i| (i as f64 * 30.0).to_radians()) {
+            if !field.is_water(at.x + r * a.cos(), at.y + r * a.sin()) {
+                return scale * (r / 355.0);
+            }
+        }
+        r += 10.0;
+    }
+    1000.0
+}
+
+/// `computeSinkingParams`: a dead ship goes down, in deep water bow or stern first and heeled
+/// hard, in shallow water settling on the bottom.
+fn start_sinking(
+    u: &mut Unit,
+    c: &UnitClass,
+    field: &HeightField,
+    clock: f64,
+    rng: &mut crate::weapons::Rng,
+) {
+    u.ship.dying = false;
+    let b = current_body(&u.ship, clock);
+    if c.strength.is_some() {
+        // `ShipGeneric`: 40 s to roll over to ±(30…50)° pitch and up to ±30° roll, sinking at
+        // 0.55 m/s to the bottom.
+        let mut pitch = 50.0 - rng.range(0.0, 20.0);
+        if rng.uniform() < 0.5 {
+            pitch = -pitch;
+        }
+        let roll = 30.0 - rng.range(0.0, 60.0);
+        let depth = sea_depth(field, u.pos, 50.0) * (1.0 + rng.range(0.0, 0.2));
+        u.ship.b0 = b;
+        u.ship.b1 = Body {
+            depth: b.depth + 0.55 * 40.0,
+            pitch,
+            roll,
+        };
+        u.ship.t0 = clock;
+        u.ship.t1 = clock + 40.0;
+        u.ship.sink_depth = Some(depth.max(u.ship.b1.depth));
+        u.ship.t_stop = u.ship.t1 + (depth - u.ship.b1.depth).max(0.0) / 0.55;
+        return;
+    }
+    let depth = (sea_depth(field, u.pos, 150.0) * rng.range(1.0, 1.25)).min(400.0);
+    let mut k = rng.range(0.2, 0.25);
+    let (t, pitch, roll);
+    if depth >= 200.0 {
+        t = rng.range(90.0, 110.0);
+        pitch = 50.0 - rng.range(0.0, 20.0);
+        roll = rng.range(15.0, 32.0);
+    } else {
+        t = rng.range(30.0, 40.0);
+        pitch = 4.5 - rng.range(0.0, 2.5);
+        roll = rng.range(6.0, 13.0);
+    }
+    let first = t * k;
+    if depth >= 200.0 {
+        k *= 1.6;
+    }
+    let rest = ((depth - first) / k).max(1.0);
+    let sgn = |x: f64| if x > 0.0 { 1.0 } else { -1.0 };
+    let b1 = u.ship.b1;
+    u.ship.b0 = b;
+    u.ship.b1 = Body {
+        depth: b1.depth + first,
+        pitch: (b1.pitch + sgn(b1.pitch) * pitch).clamp(-80.0, 80.0),
+        roll: (b1.roll + sgn(b1.roll) * roll).clamp(-80.0, 80.0),
+    };
+    u.ship.t0 = clock;
+    u.ship.t1 = clock + t * 10.0;
+    u.ship.sink_depth = Some(u.ship.b1.depth + rest * k);
+    u.ship.t_stop = u.ship.t1 + rest;
 }
