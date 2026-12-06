@@ -150,6 +150,32 @@ impl Hud {
         );
     }
 
+    /// A solid line `width` pixels wide.
+    pub fn line(&mut self, a: [f32; 2], b: [f32; 2], width: f32, color: [f32; 4]) {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 1e-3 {
+            return;
+        }
+        let (nx, ny) = (-dy / len * width * 0.5, dx / len * width * 0.5);
+        let [sx, sy] = self.solid_scale;
+        let at = ATLAS as f32;
+        let (u, v) = (1.0 / at * sx, 1.0 / at * sy);
+        let p = |x: f32, y: f32| OverlayVertex {
+            pos: [x, y],
+            uv: [u, v],
+            color,
+        };
+        self.verts.extend([
+            p(a[0] + nx, a[1] + ny),
+            p(b[0] + nx, b[1] + ny),
+            p(b[0] - nx, b[1] - ny),
+            p(a[0] + nx, a[1] + ny),
+            p(b[0] - nx, b[1] - ny),
+            p(a[0] - nx, a[1] - ny),
+        ]);
+    }
+
     /// Text with a dark shadow, top-left at (x, y).
     pub fn text(&mut self, x: f32, y: f32, s: &str, color: [f32; 4]) {
         for (dx, dy, c) in [
@@ -233,6 +259,20 @@ impl Hud {
             height,
             rgba,
         });
+    }
+
+    /// Overwrites the top-left part of picture `name`'s place with `img` (clipped to the place);
+    /// the atlas must be uploaded again afterwards.
+    pub fn blit_image(&mut self, name: &str, img: &Image) {
+        let (Some(at), Some(a)) = (self.images.get(name).copied(), self.atlas.as_mut()) else {
+            return;
+        };
+        let w = img.width.min(at[2]);
+        for r in 0..img.height.min(at[3]) {
+            let src = &img.rgba[(r * img.width * 4) as usize..][..(w * 4) as usize];
+            let o = (((at[1] + r) * a.width + at[0]) * 4) as usize;
+            a.rgba[o..o + (w * 4) as usize].copy_from_slice(src);
+        }
     }
 
     /// Whether picture `name` is in the atlas.

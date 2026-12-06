@@ -2,6 +2,7 @@ mod ai;
 mod airframe;
 mod audio;
 mod blast;
+mod briefing;
 mod cockpit;
 mod collide;
 mod damage;

@@ -4,7 +4,7 @@
 `i18n/gui.properties`, or `gui_<lang>.properties` for the language in `IL2_LANG` or `LANG`
 (`de`, `fr`, `pl`, …). Text uses `lib/fonts/LucidaSansRegular.ttf` with Latin-1 and Latin
 Extended-A. A chosen flight runs as a child process (`openil2 --mission …`); the menu window hides
-until it ends. The main menu, Single Missions, the Quick Mission Builder, Play Track and Pilot Career reproduce the original's (below). The other screens are OpenIL2's
+until it ends. The main menu, Single Missions, the Quick Mission Builder, Play Track, Pilot Career and the briefing reproduce the original's (below). The other screens are OpenIL2's
 own layout, set on the original background and panel.
 
 ## Original look
@@ -182,3 +182,30 @@ has a `[r0100]` section, the regiments are `r01`/`g01`, else `usa01`/`ja01`. Fli
 
 Not ported: saved setups (Load/Save), difficulty, statistics, the arming screen (skins, nose art,
 fuel), custom plane lists (`QMBair_n.ini`); their buttons are dimmed.
+
+## Briefing
+Single missions and career missions open the runtime's briefing (`GUIBriefing`) before the flight.
+Layout (panel 0,32 1024×736):
+- The map in a sunken box at 32,32 528×560; the description (black text, scrolled with the wheel) in
+  one at 592,32 400×560.
+- Lamps: Back 85,689 (red), Difficulty 298,689 (dimmed), Fly 512,689 (green, framed by separators
+  at 457/537,686 30 wide and 457/567,640 47 high) and Arming 768,689 (dimmed). Their labels sit at
+  y 633 over 0/170, 194/208, 427/170 and 680/176.
+- A separator at 32,624, 924 wide.
+
+The map:
+- The picture is one of the map's `[MAP2D]` files (`load.ini`, relative to the map's folder; lines
+  starting with `;` are off). The runtime keeps several scales and draws the one nearest the zoom;
+  OpenIL2 takes the one nearest 1024 pixels wide and scales it to fit.
+- It covers the whole world: the height map's size times 200 m. Map y grows north.
+- The wheel zooms and dragging moves it; it opens on the route and the objectives.
+- The player's route: the waypoints of the player's wing (`<wing>_Way`), leaving out `TRIGGERS`,
+  `TAKEOFF_004` and `TAKEOFF_005`. A black 2-pixel line joins them; each waypoint gets its icon in
+  yellow: `icons/normfly.mat`, or `takeoff`, `landing` and `gattack` for `TAKEOFF*`, `LANDING*`
+  and `GATTACK*`. The last is numbered (`9.`).
+- Objectives (`[Target]`) are drawn in yellow with `icons/<t…>.mat` by kind: 0 `tdestroyair`
+  (`tdestroychief` when it names a `[Chiefs]` entry), 1 `tdestroyground`, 2 `tdestroybridge`,
+  3 `tinspect`, 4 `tescort`, 5 `tdefence`, 6 `tdefenceground`, 7 `tdefencebridge`.
+
+Not ported: the target tooltips, the beacons (shown with realistic navigation), the front line,
+the map's place names, the waypoint headings, the Difficulty and Arming screens.

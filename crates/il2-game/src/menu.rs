@@ -198,6 +198,8 @@ enum Screen {
     CareerStats,
     Tracks,
     Dynamic,
+    /// `GUIBriefing` before a single or career mission.
+    Briefing,
 }
 
 /// The dynamic campaign's choices and progress.
@@ -346,8 +348,37 @@ fn gui_art(vfs: &Vfs, root: &Path) -> Vec<(String, il2_render::Image)> {
         })
         .collect();
     out.append(&mut icons);
+    // The briefing map's place (`blit_image`) and the map icons (`icons/<name>.mat`).
+    out.push((
+        "map2d".into(),
+        il2_render::Image {
+            width: MAP2D,
+            height: MAP2D,
+            rgba: vec![0; (MAP2D * MAP2D * 4) as usize],
+        },
+    ));
+    for name in crate::briefing::ICONS {
+        let tex = vfs.read(&format!("icons/{name}.mat")).ok().and_then(|d| {
+            SectFile::parse(&d)
+                .sections
+                .iter()
+                .find_map(|s| s.get_ci("TextureName").map(|t| t.trim().to_owned()))
+        });
+        let Some(tex) = tex else { continue };
+        let path = format!("icons/{tex}");
+        if let Some(img) = vfs
+            .read(&path)
+            .ok()
+            .and_then(|d| il2_render::scene::decode_image(&d, &path).ok())
+        {
+            out.push((format!("i_{name}"), img));
+        }
+    }
     out
 }
+
+/// The briefing map's size in the atlas.
+const MAP2D: u32 = 1024;
 
 /// Writes `squadron.dat` and appends the pilots lost to `archive.dat`.
 fn save_roster(dir: &Path, pilots: &[crate::roster::Pilot], gone: &[crate::roster::Pilot]) {
@@ -680,6 +711,12 @@ pub struct Menu {
     cnew: [usize; 3],
     /// A delete or overwrite waiting for a second click (the career's key).
     confirm: Option<String>,
+    /// The briefing shown (`briefing.rs`), and whether the atlas changed and must be uploaded.
+    brief: Option<crate::briefing::Brief>,
+    atlas_dirty: bool,
+    /// The left button is held (dragging the briefing map), and the cursor at the last frame.
+    held: bool,
+    last_cursor: (f32, f32),
     /// Awards per career key: (best score, count).
     award_counts: HashMap<String, (i32, usize)>,
     /// The result file of the running flight, and whether it is a career mission.
@@ -728,6 +765,10 @@ impl Menu {
             cnew: [0; 3],
             confirm: None,
             award_counts: HashMap::new(),
+            brief: None,
+            atlas_dirty: false,
+            held: false,
+            last_cursor: (0.0, 0.0),
             pending: None,
             dynamic: {
                 let mut d = Dynamic {
@@ -961,6 +1002,10 @@ impl Menu {
             self.draw_quick(w, h);
             return;
         }
+        if self.screen == Screen::Briefing {
+            self.draw_briefing(w, h);
+            return;
+        }
         if matches!(
             self.screen,
             Screen::Career | Screen::CareerNew | Screen::CareerStats
@@ -1009,6 +1054,7 @@ impl Menu {
             }
             Screen::Tracks => self.s("main.PlayTrack", "Play Track"),
             Screen::Dynamic => "Dynamic Campaign".to_owned(),
+            Screen::Briefing => self.s("brief.info", "Briefing"),
         };
         self.hud.text(
             24.0,
@@ -1020,7 +1066,7 @@ impl Menu {
             Screen::Main => self.draw_main(w, h),
             Screen::Single => self.draw_single(w, h),
             Screen::Quick => self.draw_quick(w, h),
-            Screen::Career | Screen::CareerNew | Screen::CareerStats => {}
+            Screen::Career | Screen::CareerNew | Screen::CareerStats | Screen::Briefing => {}
             Screen::Tracks => self.draw_tracks(w, h),
             Screen::Dynamic => self.draw_dynamic(w, h),
         }
@@ -1543,14 +1589,14 @@ impl Menu {
             .get(self.sel[0])
             .and_then(|c| c.items.get(self.sel[1]))
             .and_then(|p| p.missions.get(self.sel[2]))
-            .map(|m| (m.path.clone(), m.short.clone()));
+            .map(|m| (m.path.clone(), m.short.clone(), m.briefing.clone()));
         let (dx, dy, dw, dh) = (
             px + x1024(448.0),
             py + y1024(312.0),
             x1024(354.0),
             y1024(212.0),
         );
-        if let Some((_, short)) = &mission {
+        if let Some((_, short, _)) = &mission {
             let lines = self.wrap(short, dw / fs);
             let mut y = dy;
             for l in lines {
@@ -1605,8 +1651,8 @@ impl Menu {
             self.screen = Screen::Main;
         }
         if next {
-            if let Some((path, _)) = mission {
-                self.launch(&["--mission".into(), path]);
+            if let Some((path, _, text)) = mission {
+                self.open_briefing(&path, text, false);
             }
         }
     }
@@ -1728,7 +1774,198 @@ impl Menu {
             .map_or(0, |d| d.as_millis()) as usize)
             % alts.len().max(1);
         let mission = format!("{dir}/{}", alts[pick]);
-        self.launch_with(&["--mission".into(), mission], true);
+        let props = properties_file(
+            &self.root.join(mission.trim_end_matches(".mis")),
+            &language(),
+        );
+        let text = props.get("Description").cloned().unwrap_or_default();
+        self.open_briefing(&mission, text, true);
+    }
+
+    /// Shows the briefing of `mission` (as `--mission` takes it).
+    fn open_briefing(&mut self, mission: &str, text: String, career: bool) {
+        let b = crate::briefing::load(&self.vfs, &self.root, mission, text, career, MAP2D);
+        if let Some(img) = &b.image {
+            self.hud.blit_image("map2d", img);
+            self.atlas_dirty = true;
+        }
+        self.brief = Some(b);
+        self.scroll[2] = 0;
+        self.combo_open = None;
+        self.screen = Screen::Briefing;
+    }
+
+    /// `GUIBriefing`: the map with the player's route and the objectives, and the description.
+    fn draw_briefing(&mut self, w: f32, h: f32) {
+        self.background(w, h);
+        let x1024 = |v: f32| v * w / 1024.0;
+        let y1024 = |v: f32| v * h / 768.0;
+        let (px, py) = (0.0, y1024(32.0));
+        self.panel(px, py, x1024(1024.0), y1024(736.0));
+        self.fs = (h / 768.0) * 0.62;
+        let gray = [207.0 / 255.0, 208.0 / 255.0, 208.0 / 255.0, 1.0];
+        let Some(mut b) = self.brief.take() else {
+            self.screen = Screen::Main;
+            return;
+        };
+        for r in [
+            [32.0, 624.0, 924.0, 2.5],
+            [457.0, 686.0, 30.0, 2.0],
+            [537.0, 686.0, 30.0, 2.0],
+            [457.0, 640.0, 1.0, 47.0],
+            [567.0, 640.0, 1.0, 47.0],
+        ] {
+            self.sep1024(px, py, w, h, r);
+        }
+        for (x, wd, k, d) in [
+            (0.0, 170.0, "brief.Back", "Back"),
+            (194.0, 208.0, "brief.Difficulty", "Difficulty"),
+            (427.0, 170.0, "brief.Fly", "Fly"),
+            (680.0, 176.0, "brief.Arming", "Arming"),
+        ] {
+            let t = self.s(k, d);
+            self.label(
+                px + x1024(x),
+                py + y1024(633.0),
+                x1024(wd),
+                y1024(48.0),
+                1,
+                &t,
+                gray,
+            );
+        }
+        let size = 48.0 * h / 768.0;
+        let back = self.lamp(px + x1024(85.0), py + y1024(689.0), size, 96.0, true);
+        self.lamp(px + x1024(298.0), py + y1024(689.0), size, 48.0, false);
+        let fly = self.lamp(px + x1024(512.0), py + y1024(689.0), size, 192.0, true);
+        self.lamp(px + x1024(768.0), py + y1024(689.0), size, 48.0, false);
+        // The map.
+        let (mx, my, mw, mh) = (
+            px + x1024(32.0),
+            py + y1024(32.0),
+            x1024(528.0),
+            y1024(560.0),
+        );
+        self.bevel("combo_down", mx, my, mw, mh);
+        let r = [mx + 3.0, my + 3.0, mx + mw - 3.0, my + mh - 3.0];
+        self.hud
+            .rect(r[0], r[1], r[2], r[3], [0.12, 0.16, 0.2, 1.0]);
+        let (bw, bh) = ((r[2] - r[0]) as f64, (r[3] - r[1]) as f64);
+        let (cx, cy) = self.cursor;
+        let inside = cx >= r[0] && cx <= r[2] && cy >= r[1] && cy <= r[3];
+        // The view: centre and the world width shown across the box.
+        let (mut vx, mut vy, mut span) = b.view;
+        let max_span = b.world.0.max(b.world.1) * 1.2;
+        if inside && self.wheel != 0.0 {
+            span = (span * 0.8f64.powf(self.wheel as f64)).clamp(2_000.0, max_span);
+        }
+        let mpp = span / bw;
+        if inside && self.held {
+            vx -= (cx - self.last_cursor.0) as f64 * mpp;
+            vy += (cy - self.last_cursor.1) as f64 * mpp;
+        }
+        vx = vx.clamp(0.0, b.world.0);
+        vy = vy.clamp(0.0, b.world.1);
+        b.view = (vx, vy, span);
+        let to_screen = |x: f64, y: f64| -> [f32; 2] {
+            [
+                (r[0] as f64 + bw / 2.0 + (x - vx) / mpp) as f32,
+                (r[1] as f64 + bh / 2.0 - (y - vy) / mpp) as f32,
+            ]
+        };
+        if b.map_px.0 > 0 {
+            // The visible part of the world, as map texels and screen pixels.
+            let wx0 = (vx - bw / 2.0 * mpp).max(0.0);
+            let wx1 = (vx + bw / 2.0 * mpp).min(b.world.0);
+            let wy0 = (vy - bh / 2.0 * mpp).max(0.0);
+            let wy1 = (vy + bh / 2.0 * mpp).min(b.world.1);
+            if wx0 < wx1 && wy0 < wy1 {
+                let (tw, th) = (b.map_px.0 as f64 / b.world.0, b.map_px.1 as f64 / b.world.1);
+                let src = [
+                    (wx0 * tw) as f32,
+                    ((b.world.1 - wy1) * th) as f32,
+                    ((wx1 - wx0) * tw) as f32,
+                    ((wy1 - wy0) * th) as f32,
+                ];
+                let a = to_screen(wx0, wy1);
+                let c = to_screen(wx1, wy0);
+                self.hud
+                    .image("map2d", src, a[0], a[1], c[0], c[1], [1.0; 4]);
+            }
+        }
+        // The route: black lines, yellow waypoint icons, the last one numbered.
+        let pts: Vec<[f32; 2]> = b.path.iter().map(|p| to_screen(p.x, p.y)).collect();
+        for s2 in pts.windows(2) {
+            if let Some((a, c)) = crate::briefing::clip(s2[0], s2[1], r) {
+                self.hud.line(a, c, 2.0, [0.0, 0.0, 0.0, 1.0]);
+            }
+        }
+        let isz = 24.0 * h / 768.0;
+        let yellow = [1.0, 1.0, 0.0, 1.0];
+        let in_box = |p: [f32; 2]| p[0] >= r[0] && p[0] <= r[2] && p[1] >= r[1] && p[1] <= r[3];
+        let mut icons: Vec<(usize, [f32; 2])> =
+            b.path.iter().zip(&pts).map(|(p, q)| (p.icon, *q)).collect();
+        icons.extend(b.targets.iter().map(|t| (t.icon, to_screen(t.x, t.y))));
+        for (icon, q) in icons {
+            if in_box(q) {
+                let name = format!("i_{}", crate::briefing::ICONS[icon]);
+                let hs = isz / 2.0;
+                self.hud.image(
+                    &name,
+                    [0.0, 0.0, 1e4, 1e4],
+                    q[0] - hs,
+                    q[1] - hs,
+                    q[0] + hs,
+                    q[1] + hs,
+                    yellow,
+                );
+            }
+        }
+        if let Some(q) = pts.last().filter(|q| in_box(**q)) {
+            let t = format!("{}.", pts.len());
+            let lh = self.hud.line_height() * self.fs;
+            self.hud.text_sized(
+                q[0] + isz / 2.0 + 2.0,
+                q[1] - isz / 2.0 - lh,
+                &t,
+                self.fs,
+                [0.0, 0.0, 0.0, 1.0],
+            );
+        }
+        // The description: black text in a sunken box; the wheel scrolls it.
+        let (dx, dy, dw, dh) = (
+            px + x1024(592.0),
+            py + y1024(32.0),
+            x1024(400.0),
+            y1024(560.0),
+        );
+        self.bevel("combo_down", dx, dy, dw, dh);
+        let lh = self.hud.line_height() * self.fs;
+        let lines = self.wrap(&b.text, (dw - 14.0) / self.fs);
+        let rows = ((dh - 10.0) / lh) as usize;
+        let over_text = cx >= dx && cx <= dx + dw && cy >= dy && cy <= dy + dh;
+        if over_text && self.wheel != 0.0 {
+            let s2 = self.scroll[2] as i64 - self.wheel.signum() as i64 * 3;
+            self.scroll[2] = s2.clamp(0, lines.len().saturating_sub(rows) as i64) as usize;
+        }
+        let mut y = dy + 5.0;
+        for l in lines.iter().skip(self.scroll[2]).take(rows) {
+            self.hud
+                .text_sized(dx + 6.0, y, l, self.fs, [0.0, 0.0, 0.0, 1.0]);
+            y += lh;
+        }
+        let (career, mission) = (b.career, b.mission.clone());
+        self.brief = Some(b);
+        if back {
+            self.screen = if career {
+                Screen::Career
+            } else {
+                Screen::Single
+            };
+        }
+        if fly {
+            self.launch_with(&["--mission".into(), mission], career);
+        }
     }
 
     fn sep1024(&mut self, px: f32, py: f32, w: f32, h: f32, r: [f32; 4]) {
@@ -3650,6 +3887,15 @@ impl ApplicationHandler for Menu {
                 ..
             } => {
                 self.clicked = true;
+                self.held = true;
+                self.request();
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => {
+                self.held = false;
                 self.request();
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -3682,7 +3928,13 @@ impl ApplicationHandler for Menu {
                 self.draw(w, h);
                 self.clicked = false;
                 self.wheel = 0.0;
+                self.last_cursor = self.cursor;
                 let r = self.renderer.as_mut().expect("renderer");
+                if std::mem::take(&mut self.atlas_dirty) {
+                    if let Some(a) = &self.hud.atlas {
+                        r.set_overlay_atlas(a);
+                    }
+                }
                 r.set_overlay(self.hud.finish());
                 r.render(glam::Mat4::IDENTITY, 1.0, None, &[], &[], None);
             }
@@ -3884,6 +4136,19 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
         "career-stats" => Screen::CareerStats,
         "tracks" => Screen::Tracks,
         "dynamic" => Screen::Dynamic,
+        "briefing" => {
+            // The first single mission's briefing.
+            let first = menu
+                .single
+                .first()
+                .and_then(|c| c.items.first())
+                .and_then(|p| p.missions.first())
+                .map(|m| (m.path.clone(), m.briefing.clone()));
+            if let Some((path, text)) = first {
+                menu.open_briefing(&path, text, false);
+            }
+            Screen::Briefing
+        }
         _ => Screen::Main,
     };
     let (w, h) = (1280, 720);
