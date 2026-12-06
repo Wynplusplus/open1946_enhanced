@@ -137,8 +137,8 @@ A sortie (own design except where marked DGen):
    possible. OpenIL2 applies this to its own targets from step 2: each operation counts as
    many times as it has targets. The previous operation is kept in `dynamic.ini` (`op`).
       DGen decides what is possible at a place from the player aircraft's roles and the targets
-   within 20 km. For Pacific operations this is ported (see "Pacific operations"). The
-   European rules are not.
+   within 20 km. This is ported for both: see "Pacific operations" and "European
+   operations".
 2. The target is over the defender's ground for attacks, bombing, reconnaissance, verification,
    free hunts, intercepts and rescues, otherwise over the starter's own ground. The name's ending
    picks it: `AF` the side's airfield (the runway nearest its forces), `Armor`/`Soft`/`Cluster`
@@ -158,6 +158,123 @@ A sortie (own design except where marked DGen):
 4. Both sides' ground forces are included. The player's objective: destroy half the target column
    or the objects around the target when attacking, defend them when defending, otherwise fly
    over it.
+
+### Target clusters and paradrop zones
+DGen groups the statics of a theater's `Red`, `Blue` and `Topo` files into clusters. It goes
+through the statics in file order, and each one may start a cluster:
+- **Distance:** it must be at least 3 km from every airfield and 2 km from every cluster
+  already made.
+- **Size:** at least 10 statics of its side must stand within 1 km. The count includes the
+  starting static twice, as DGen counts it once on its own and once in the search.
+
+The cluster's type depends on what those statics include, checked in this order:
+1. **port:** any ship;
+2. **rail station:** any wagon;
+3. **HQ:** any radio;
+4. **artillery:** at least four guns;
+5. **depot:** at least five `vehicles.stationary.Stationary` objects;
+6. **troops:** otherwise.
+
+A gun is a `vehicles.artillery.Artillery` class that is not anti-aircraft (`Zenit` or `Flak`
+in its name) and not a tank. OpenIL2 takes a class whose `technics.ini` section has
+`PanzerType Tank` as a tank. DGen keeps a list of tank classes instead. On the Normandy map
+DGen also has a convoy type for a few fixed places; OpenIL2 does not make these. At most 400
+clusters are made.
+
+A paradrop zone is a `Campfire` static with no other kind of static within 5 km and no zone
+within 2 km. It belongs to the side whose front marker is nearest. Zones are both the
+paradrop sites and the places where downed pilots wait for rescue.
+
+The Pacific rules count these too. Stations, ports, depots, HQs, batteries and troops are
+cluster types.
+
+### European operations
+In the European theaters (operations `oRu…` and `oDe…`) DGen first chooses a place, then an
+operation there.
+
+**The place.**
+1. Distances are measured from the player's home airfield. The preferred distance is 60 km.
+2. DGen takes the places nearer than 60 km. While there are fewer than 7, it widens this by
+   1 km at a time, up to 120 km.
+3. If there are still none, it starts again from 60 km and widens up to 400 km. This time it
+   stops at 7 places, or as soon as there is one and the distance passes 120 km.
+4. A place counts when one of these holds:
+   - the aircraft has role bit 2 and a draw allows any place (two times in three);
+   - the enemy holds the place, and either the aircraft has role bit 2 or the holder has
+     targets within 20 km. Targets here are clusters, trains, other columns and airfields.
+5. DGen picks one of the places at random.
+
+**The operation.** DGen draws one of 34 slots at random, or 35 when red holds the place, and
+draws again until one fits. Each slot has an acting side and the other side:
+- **Acting side:** the Russians when the place is not red, the Germans when it is.
+- **Other side:** the one defending.
+
+The player flies the slot's operation for their own side: `o{Ru|De}{action}`. A slot fits
+when:
+- that side has a part in it;
+- the aircraft has the role bit;
+- the operation is in the theater's operation list;
+- the needed target, if any, belongs to the place's holder and is near enough.
+
+The target is one of those found, at random. Slots without a target use the place itself.
+
+| Need (holder's, within 20 km) | Acting side (bit) | Other side (bit) |
+|---|---|---|
+| column | AttackSoft (4) | DefendSoft (2) |
+| train | AttackSoft (4) | DefendSoft (2) |
+| column | BombSoft (2) | PatrolSoft (2) |
+| train | BombSoft (2) | PatrolSoft (2) |
+| — | BombTown (2) | PatrolTown (2) |
+| armour column | AttackArmor (8) | — |
+| armour column | BombArmor (2) | PatrolArmor (2) |
+| airfield | AttackAF (4) | DefendAF (2) |
+| airfield | BombAF (2) | PatrolAF (2) |
+| bridge | BombBridge (2) | PatrolBridge (2) |
+| bridge | AttackBridge (16) | — |
+| — | FreeHunt (2) | Patrol (2) |
+| — | ReconEscort (2) | ReconIntercept (2) |
+| ships | AttackShips (16) | — |
+| ships | BombShips (2) | PatrolShips (2) |
+| paradrop zone | ParadropEscort (2) | ParadropIntercept (2) |
+| each cluster type: artillery, rail, depot, port, HQ, troops | AttackCluster (4; troops 8) | DefendCluster (2) |
+| the same | BombCluster (2) | PatrolCluster (2) |
+| HQ within 10 km | Recon (1) | — |
+| artillery within 10 km | Recon (1) | — |
+| depot within 10 km | Recon (1) | — |
+| paradrop zone within 10 km | Rescue (1) | Verify (1) |
+| airfield | ReconAF (1) | — |
+
+When the Germans act there is one more slot, TranIntercept (2) at an airfield, for them only.
+When the Russians act, one slot is empty. The paradrop slot is the 16th or the 17th.
+
+Because DGen draws again until a slot fits, every fitting slot is equally likely. OpenIL2
+draws once among the fitting slots.
+
+Bridges are not recognised yet. DGen's recon, rescue and verify slots also need a value above
+3 that is not decoded. DGen has special cases before the draw that OpenIL2 does not have:
+- balloons;
+- scrambles on some dates;
+- Lake Ladoga;
+- D-Day;
+- Berlin.
+
+When the draw finds nothing, OpenIL2 falls back to its own target lists.
+
+Role bits come from the aircraft's roles in `EuroPlanes.txt` and `PacificPlanes.txt`:
+
+| Roles in the file | Bits |
+|---|---|
+| fighters | 1, 2 |
+| reconnaissance | 1 |
+| fighter-bombers | 1, 2, 4 |
+| `aSoft` | 4 |
+| `FAttack`, `aTank` | 4, 8 |
+| `Attack` | 4, 8, 16 |
+| bombers, `aShip`, `aHeavy` | 16 |
+
+These approximate DGen's own classes, which give a fighter 1 and 2, a light attack aircraft 1,
+2 and 4, a tank buster 4 and 8, a ground attacker 4, 8 and 16, and a fighter-bomber
+(`JABO`) 1, 4, 8 and 16.
 
 ### Linked operations
 A theater's `.DB` may have a `[Links]` section. Its lines are
@@ -208,13 +325,12 @@ How OpenIL2 recognises the targets:
 - convoys: the other ships;
 - Armor, cars and trains: columns by class;
 - airfields: the runways, held by the side whose forces are nearer;
-- batteries: artillery statics;
-- stations, ports, depots, HQs and troops: the stationary statics. DGen tells these apart;
-  OpenIL2 does not;
+- stations, ports, depots, HQs, batteries and troops: the target clusters of those types;
+- paradrop zones: see "Target clusters and paradrop zones";
 - points of pilots in the water: the `PilotWater` statics of `<Theater>Topo.mis`.
 
-Bridges, paradrop zones and amphibious groups are not recognised yet, so those operations
-are never possible. The places are the theater's towns. DGen's own list of places is not
+Bridges and amphibious groups are not recognised yet, so those operations are never
+possible. The places are the theater's towns. DGen's own list of places is not
 decoded and may hold more. The target is the nearest one of its kind to the place.
 
 The dynamic campaign setup offers each theater's aircraft of the side, and the sorties flown and won

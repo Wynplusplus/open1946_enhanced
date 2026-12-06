@@ -231,6 +231,350 @@ fn ops(text: &str) -> Vec<Op> {
     out
 }
 
+/// A static object of the theater's files: class, army, position.
+struct Static {
+    class: String,
+    army: u8,
+    pos: (f64, f64),
+}
+
+/// The target kinds of DGen's static clusters, by cluster type.
+const CLUSTER_KINDS: [&str; 7] = ["Station", "Port", "Depot", "Battery", "HQ", "Troops", "Con"];
+
+/// A DGen target cluster: a group of statics of one side.
+struct Cluster {
+    pos: (f64, f64),
+    army: u8,
+    /// Index into `CLUSTER_KINDS`.
+    kind: u8,
+}
+
+/// DGen's static clusters (`docs/behavior/campaign.md`, "Target clusters"). Each static, in
+/// file order, may start one: when it is at least 3 km from every airfield and 2 km from every
+/// cluster, and at least 10 statics of its side (counting itself twice, as DGen does) stand
+/// within 1 km. Its type follows what they include.
+fn clusters(
+    statics: &[Static],
+    fields: &[(f64, f64)],
+    is_tank: &dyn Fn(&str) -> bool,
+) -> Vec<Cluster> {
+    let has = |c: &str, k: &str| c.contains(k);
+    let gun = |c: &str| {
+        has(c, "vehicles.artillery.Artillery") && !has(c, "Zenit") && !has(c, "Flak") && !is_tank(c)
+    };
+    let mut out: Vec<Cluster> = Vec::new();
+    for s in statics {
+        if fields.iter().any(|&f| dist(f, s.pos) < 3000.0)
+            || out.iter().any(|c| dist(c.pos, s.pos) < 2000.0)
+        {
+            continue;
+        }
+        let tally = |c: &str| {
+            [
+                1,
+                has(c, "vehicles.stationary.Stationary") as u32,
+                gun(c) as u32,
+                has(c, "Wagon") as u32,
+                has(c, "radio") as u32,
+                has(c, "ships.Ship") as u32,
+            ]
+        };
+        let mut n = tally(&s.class);
+        for o in statics {
+            if o.army == s.army && dist(o.pos, s.pos) < 1000.0 {
+                for (a, b) in n.iter_mut().zip(tally(&o.class)) {
+                    *a += b;
+                }
+            }
+        }
+        let [total, stationary, guns, wagons, radios, ships] = n;
+        if total < 10 {
+            continue;
+        }
+        let kind = if ships > 0 {
+            1
+        } else if wagons > 0 {
+            0
+        } else if radios > 0 {
+            4
+        } else if guns >= 4 {
+            3
+        } else if stationary >= 5 {
+            2
+        } else {
+            5
+        };
+        out.push(Cluster {
+            pos: s.pos,
+            army: s.army,
+            kind,
+        });
+        if out.len() >= 400 {
+            break;
+        }
+    }
+    out
+}
+
+/// DGen's paradrop zones: `Campfire` statics with no other static within 5 km and no zone
+/// within 2 km, of the side of the nearest front marker (`front`: position, army).
+fn camp_zones(statics: &[Static], front: &[((f64, f64), u8)]) -> Vec<((f64, f64), u8)> {
+    let mut out: Vec<((f64, f64), u8)> = Vec::new();
+    for s in statics.iter().filter(|s| s.class.contains("Campfire")) {
+        let lonely = !statics
+            .iter()
+            .any(|o| !o.class.contains("Campfire") && dist(o.pos, s.pos) < 5000.0);
+        if !lonely || out.iter().any(|z| dist(z.0, s.pos) < 2000.0) {
+            continue;
+        }
+        let near = |a: u8| {
+            front
+                .iter()
+                .filter(|m| m.1 == a)
+                .map(|m| dist(m.0, s.pos))
+                .fold(f64::MAX, f64::min)
+        };
+        out.push((s.pos, if near(1) < near(2) { 1 } else { 2 }));
+    }
+    out
+}
+
+/// What a slot of DGen's European draw counts at the place (targets of the place's holder).
+#[derive(Clone, Copy)]
+enum Need {
+    /// Nothing: the place itself is the target.
+    Place,
+    /// Targets of this kind within 20 km.
+    Near(&'static str),
+    /// Within 10 km.
+    Close(&'static str),
+}
+
+/// A slot of DGen's European draw: what it needs, and for the acting side and the other side
+/// the role bit and the action (`o{side}{action}`); `None` when that side has no part.
+struct Slot {
+    need: Need,
+    act: Option<(u8, &'static str)>,
+    other: Option<(u8, &'static str)>,
+}
+
+const fn slot(
+    need: Need,
+    act: Option<(u8, &'static str)>,
+    other: Option<(u8, &'static str)>,
+) -> Slot {
+    Slot { need, act, other }
+}
+
+/// DGen's European draw (`docs/behavior/campaign.md`, "European operations"): 34 slots when
+/// the Russians act (the place is not held by red), 35 when the Germans act. The first 15 and
+/// the last 18 are the same for both; `None` slots are empty.
+fn euro_slots(germans_act: bool) -> Vec<Option<Slot>> {
+    use Need::*;
+    let mut v = vec![
+        Some(slot(
+            Near("Cars"),
+            Some((4, "AttackSoft")),
+            Some((2, "DefendSoft")),
+        )),
+        Some(slot(
+            Near("Train"),
+            Some((4, "AttackSoft")),
+            Some((2, "DefendSoft")),
+        )),
+        Some(slot(
+            Near("Cars"),
+            Some((2, "BombSoft")),
+            Some((2, "PatrolSoft")),
+        )),
+        Some(slot(
+            Near("Train"),
+            Some((2, "BombSoft")),
+            Some((2, "PatrolSoft")),
+        )),
+        Some(slot(Place, Some((2, "BombTown")), Some((2, "PatrolTown")))),
+        Some(slot(Near("Armor"), Some((8, "AttackArmor")), None)),
+        Some(slot(
+            Near("Armor"),
+            Some((2, "BombArmor")),
+            Some((2, "PatrolArmor")),
+        )),
+        Some(slot(
+            Near("AF"),
+            Some((4, "AttackAF")),
+            Some((2, "DefendAF")),
+        )),
+        Some(slot(Near("AF"), Some((2, "BombAF")), Some((2, "PatrolAF")))),
+        Some(slot(
+            Near("Bridge"),
+            Some((2, "BombBridge")),
+            Some((2, "PatrolBridge")),
+        )),
+        Some(slot(Near("Bridge"), Some((16, "AttackBridge")), None)),
+        Some(slot(Place, Some((2, "FreeHunt")), Some((2, "Patrol")))),
+        Some(slot(
+            Place,
+            Some((2, "ReconEscort")),
+            Some((2, "ReconIntercept")),
+        )),
+        Some(slot(Near("Ships"), Some((16, "AttackShips")), None)),
+        Some(slot(
+            Near("Ships"),
+            Some((2, "BombShips")),
+            Some((2, "PatrolShips")),
+        )),
+    ];
+    let para = Some(slot(
+        Near("Para"),
+        Some((2, "ParadropEscort")),
+        Some((2, "ParadropIntercept")),
+    ));
+    if germans_act {
+        v.push(Some(slot(Near("AF"), Some((2, "TranIntercept")), None)));
+        v.push(para);
+    } else {
+        v.push(para);
+        v.push(None);
+    }
+    for kind in ["Battery", "Station", "Depot", "Port", "HQ", "Troops"] {
+        let attack = if kind == "Troops" { 8 } else { 4 };
+        v.push(Some(slot(
+            Near(kind),
+            Some((attack, "AttackCluster")),
+            Some((2, "DefendCluster")),
+        )));
+        v.push(Some(slot(
+            Near(kind),
+            Some((2, "BombCluster")),
+            Some((2, "PatrolCluster")),
+        )));
+    }
+    v.push(Some(slot(Close("HQ"), Some((1, "Recon")), None)));
+    v.push(Some(slot(Close("Battery"), Some((1, "Recon")), None)));
+    v.push(Some(slot(Close("Depot"), Some((1, "Recon")), None)));
+    v.push(Some(slot(
+        Close("Para"),
+        Some((1, "Rescue")),
+        Some((1, "Verify")),
+    )));
+    v.push(Some(slot(Near("AF"), Some((1, "ReconAF")), None)));
+    if germans_act {
+        v.push(None);
+    }
+    v
+}
+
+/// DGen's choice of the European place: the theater's places at the preferred distance
+/// (60 km) from the player's home airfield, widened 1 km at a time up to 120 km until there
+/// are 7, then from 0 up to 400 km if there are none. A place counts when the aircraft escorts
+/// (role 2) and the draw allows any place (two times in three), or when the enemy holds it
+/// and the aircraft escorts or there are targets there.
+fn euro_place(
+    roles: u8,
+    me: u8,
+    home: (f64, f64),
+    places: &[((f64, f64), u8)],
+    targets: &[PacTarget],
+    rng: &mut Rng,
+) -> Option<((f64, f64), u8)> {
+    let any_place = rng.below(3) != 1;
+    let escort = roles & 2 != 0;
+    let counted = [
+        "Station", "Port", "Depot", "Battery", "HQ", "Troops", "Con", "Train", "Cars", "AF",
+    ];
+    let ok = |&(p, holder): &((f64, f64), u8)| {
+        let has_targets = targets
+            .iter()
+            .any(|t| t.army == holder && counted.contains(&t.kind) && dist(t.pos, p) < 20_000.0);
+        (any_place && escort) || (holder != me && (escort || has_targets))
+    };
+    let fit: Vec<_> = places.iter().filter(|p| ok(p)).collect();
+    let pref = 60_001.0;
+    let within = |r: f64| -> Vec<((f64, f64), u8)> {
+        fit.iter()
+            .filter(|p| dist(p.0, home) < r)
+            .map(|p| **p)
+            .collect()
+    };
+    let mut cands = Vec::new();
+    let mut r = pref;
+    while r <= 2.0 * pref {
+        cands = within(r);
+        if cands.len() >= 7 {
+            break;
+        }
+        r += 1000.0;
+    }
+    if cands.is_empty() {
+        let mut r = pref;
+        while r <= 400_000.0 && !(!cands.is_empty() && r > 2.0 * pref) {
+            cands = within(r);
+            if cands.len() >= 7 {
+                break;
+            }
+            r += 1000.0;
+        }
+    }
+    (!cands.is_empty()).then(|| cands[rng.below(cands.len())])
+}
+
+/// DGen's European operation at a place held by `holder`: slots are drawn until one fits the
+/// player's side, its role, the theater's operations (`available`) and the targets. Returns
+/// the operation's name and its target.
+fn euro_operation(
+    roles: u8,
+    me: u8,
+    place: ((f64, f64), u8),
+    targets: &[PacTarget],
+    available: &dyn Fn(&str) -> bool,
+    rng: &mut Rng,
+) -> Option<(String, Option<String>, (f64, f64))> {
+    let (p, holder) = place;
+    let germans_act = holder == 1;
+    let (actor, other) = if germans_act {
+        ("De", "Ru")
+    } else {
+        ("Ru", "De")
+    };
+    let acting = if germans_act { 2 } else { 1 };
+    let slots = euro_slots(germans_act);
+    let fits = |s: &Slot| -> Option<(String, Vec<(Option<String>, (f64, f64))>)> {
+        let ((role, action), side) = if me == acting {
+            (s.act?, actor)
+        } else {
+            (s.other?, other)
+        };
+        let name = format!("o{side}{action}");
+        if roles & role == 0 || !available(&name) {
+            return None;
+        }
+        let found: Vec<(Option<String>, (f64, f64))> = match s.need {
+            Need::Place => vec![(None, p)],
+            Need::Near(k) | Need::Close(k) => {
+                let r = if matches!(s.need, Need::Near(_)) {
+                    20_000.0
+                } else {
+                    10_000.0
+                };
+                targets
+                    .iter()
+                    .filter(|t| t.kind == k && t.army == holder && dist(t.pos, p) < r)
+                    .map(|t| (t.chief.clone(), t.pos))
+                    .collect()
+            }
+        };
+        (!found.is_empty()).then_some((name, found))
+    };
+    // DGen draws until a slot fits; this is the same as a uniform choice among those that do.
+    let fitting: Vec<_> = slots.iter().flatten().filter_map(fits).collect();
+    if fitting.is_empty() {
+        return None;
+    }
+    let (name, found) = &fitting[rng.below(fitting.len())];
+    let (chief, pos) = found[rng.below(found.len())].clone();
+    Some((name.clone(), chief, pos))
+}
+
 /// A target DGen's Pacific rules look for near a place.
 struct PacTarget {
     kind: &'static str,
@@ -315,8 +659,8 @@ fn pacific_rule(name: &str) -> Option<PacRule> {
 }
 
 /// The player aircraft's DGen role bits from `DGen/PacificPlanes.txt` and `EuroPlanes.txt`
-/// (lines `alliance country role class …`): 1 reconnaissance and fighters, 2 fighters (escort,
-/// patrol), 4 attack, 16 bombing.
+/// (lines `alliance country role class …`): 1 reconnaissance, 2 escort and patrol, 4 attack,
+/// 8 attack on armour and troops, 16 heavy attack and bombing.
 fn plane_roles(root: &Path, class: &str) -> u8 {
     let short = class.trim_start_matches("air.");
     let mut bits = 0;
@@ -332,9 +676,12 @@ fn plane_roles(root: &Path, class: &str) -> u8 {
             bits |= match t[2] {
                 "Fighter" | "Interceptor" | "CFighter" | "AFighter" | "FighterLR" => 1 | 2,
                 "Reconplane" | "FRecon" | "HyRecon" => 1,
-                "Attack" | "FAttack" | "FBomber" | "FBomberL" | "FBomberM" | "aSoft" => 4,
+                "FBomber" | "FBomberL" | "FBomberM" => 1 | 2 | 4,
+                "aSoft" => 4,
+                "FAttack" | "aTank" => 4 | 8,
+                "Attack" => 4 | 8 | 16,
                 "LBomber" | "HBomber" | "MBomber" | "DBomber" | "CBomber" | "TBomber"
-                | "CTBomber" | "Antiship" | "aShip" | "aTank" | "aHeavy" | "Kamikaze" => 16,
+                | "CTBomber" | "Antiship" | "aShip" | "aHeavy" | "Kamikaze" => 16,
                 _ => 0,
             };
         }
@@ -691,6 +1038,18 @@ pub fn generate(
     // Pacific operations (`docs/behavior/campaign.md`, "Pacific operations"): the places, the
     // targets of each kind, and the player aircraft's roles.
     let topo = base(w.root, &t.name, "Topo");
+    let technics = w
+        .vfs
+        .read("com/maddox/il2/objects/technics.ini")
+        .map(|d| SectFile::parse(&d))
+        .unwrap_or_default();
+    let is_tank = |class: &str| {
+        let short = class.rsplit('$').next().unwrap_or(class);
+        technics
+            .section(short)
+            .and_then(|s| s.get("PanzerType"))
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("Tank"))
+    };
     let roles = plane_roles(w.root, class);
     let pac_targets = {
         let mut v: Vec<PacTarget> = Vec::new();
@@ -732,6 +1091,7 @@ pub fn generate(
                 }
             }
         }
+        let mut statics: Vec<Static> = Vec::new();
         for b in [&red, &blue, &topo] {
             for l in &b.stationary {
                 let f: Vec<&str> = l.split_whitespace().collect();
@@ -743,24 +1103,44 @@ pub fn generate(
                 ) else {
                     continue;
                 };
-                let kinds: &[&str] = if cls.contains("PilotWater") {
-                    &["Near40"]
-                } else if cls.starts_with("vehicles.artillery.") {
-                    &["Battery"]
-                } else if cls.starts_with("vehicles.stationary.") {
-                    &["Station", "Port", "Depot", "HQ", "Troops"]
-                } else {
-                    &[]
-                };
-                for k in kinds {
+                if cls.contains("PilotWater") {
                     v.push(PacTarget {
-                        kind: k,
+                        kind: "Near40",
                         army,
                         pos: (x, y),
                         chief: None,
                     });
                 }
+                statics.push(Static {
+                    class: cls.to_string(),
+                    army,
+                    pos: (x, y),
+                });
             }
+        }
+        let field_pos: Vec<(f64, f64)> = fields.iter().map(|f| (f.0, f.1)).collect();
+        for c in clusters(&statics, &field_pos, &is_tank) {
+            v.push(PacTarget {
+                kind: CLUSTER_KINDS[c.kind as usize],
+                army: c.army,
+                pos: c.pos,
+                chief: None,
+            });
+        }
+        let front: Vec<((f64, f64), u8)> = t
+            .towns
+            .iter()
+            .zip(&owners)
+            .filter_map(|((_, n), &a)| towns.get(n).map(|&p| (p, a)))
+            .filter(|p| p.1 != 0)
+            .collect();
+        for (pos, army) in camp_zones(&statics, &front) {
+            v.push(PacTarget {
+                kind: "Para",
+                army,
+                pos,
+                chief: None,
+            });
         }
         for f in &fields {
             let army = if dist((f.0, f.1), centre[0]) < dist((f.0, f.1), centre[1]) {
@@ -859,15 +1239,52 @@ pub fn generate(
         ops.iter().map(|&o| (o, cands_for(o))).collect();
     let weights: Vec<usize> = options.iter().map(|(_, c)| c.len()).collect();
     let names: Vec<&str> = options.iter().map(|(o, _)| o.name.as_str()).collect();
-    let (oi, ti) = match linked_operation(&t.links, previous, won, &names, &weights, &mut rng) {
-        Some(i) => (i, Some(rng.below(weights[i]))),
-        None => choose_operation(&names, &weights, previous, &mut rng),
+    // European theaters: DGen's place and operation draw (`docs/behavior/campaign.md`,
+    // "European operations").
+    let european = names
+        .iter()
+        .any(|n| n.starts_with("oRu") || n.starts_with("oDe"));
+    let euro = if european {
+        let h = home(me);
+        euro_place(
+            roles,
+            me as u8 + 1,
+            (h.0, h.1),
+            &places,
+            &pac_targets,
+            &mut rng,
+        )
+        .and_then(|pl| {
+            euro_operation(
+                roles,
+                me as u8 + 1,
+                pl,
+                &pac_targets,
+                &|n: &str| names.contains(&n),
+                &mut rng,
+            )
+        })
+        .and_then(|(n, c, pos)| names.iter().position(|x| *x == n).map(|i| (i, (c, pos))))
+    } else {
+        None
+    };
+    let (oi, ti, euro_target) = match (
+        linked_operation(&t.links, previous, won, &names, &weights, &mut rng),
+        euro,
+    ) {
+        (Some(i), _) => (i, Some(rng.below(weights[i])), None),
+        (None, Some((i, target))) => (i, None, Some(target)),
+        (None, None) => {
+            let (i, t) = choose_operation(&names, &weights, previous, &mut rng);
+            (i, t, None)
+        }
     };
     let op = options[oi].0;
     let (initiator, attack, kind) = op_shape(&op.name);
-    let (target_chief, target): (Option<String>, (f64, f64)) = match ti {
-        Some(i) => options[oi].1[i].clone(),
-        None => {
+    let (target_chief, target): (Option<String>, (f64, f64)) = match (euro_target, ti) {
+        (Some(t), _) => t,
+        (None, Some(i)) => options[oi].1[i].clone(),
+        (None, None) => {
             let ground_side = if attack { 1 - initiator } else { initiator };
             (None, centre[ground_side])
         }
@@ -1179,6 +1596,58 @@ mod tests {
         assert!(choose_operation(&names, &[0, 0, 0], "", &mut rng)
             .1
             .is_none());
+        // Clusters: ten statics within 1 km of one side make one, typed by what they hold.
+        let st = |c: &str, x: f64| Static {
+            class: c.into(),
+            army: 2,
+            pos: (x, 0.0),
+        };
+        let mut statics: Vec<Static> = (0..9)
+            .map(|i| {
+                st(
+                    "vehicles.stationary.Stationary$House",
+                    50_000.0 + i as f64 * 10.0,
+                )
+            })
+            .collect();
+        statics.push(st("vehicles.stationary.Stationary$Wagon1", 50_100.0));
+        let no_tank = |_: &str| false;
+        let c = clusters(&statics, &[], &no_tank);
+        assert_eq!(c.len(), 1);
+        assert_eq!(
+            (c[0].army, CLUSTER_KINDS[c[0].kind as usize]),
+            (2, "Station")
+        );
+        // Near an airfield: none.
+        assert!(clusters(&statics, &[(51_000.0, 0.0)], &no_tank).is_empty());
+        // Too few: none (nine, the first counted twice).
+        assert!(clusters(&statics[..8], &[], &no_tank).is_empty());
+        // Campfires far from other statics are paradrop zones of the nearer front's side.
+        let camps = [st("vehicles.stationary.Campfire$CampfireAirfield", 0.0)];
+        let front = [((1000.0, 0.0), 1), ((9000.0, 0.0), 2)];
+        assert_eq!(camp_zones(&camps, &front), vec![((0.0, 0.0), 1)]);
+        // The European draw: a red Il-2 at a German-held place with a column attacks it.
+        let targets = [PacTarget {
+            kind: "Cars",
+            army: 2,
+            pos: (5000.0, 0.0),
+            chief: Some("b0_Chief".into()),
+        }];
+        let all = |_: &str| true;
+        let mut rng = Rng(7);
+        for _ in 0..20 {
+            let (name, chief, _) =
+                euro_operation(4 | 8 | 16, 1, ((0.0, 0.0), 2), &targets, &all, &mut rng).unwrap();
+            assert_eq!(name, "oRuAttackSoft");
+            assert_eq!(chief.as_deref(), Some("b0_Chief"));
+        }
+        // A German fighter there defends.
+        let (name, _, _) =
+            euro_operation(1 | 2, 2, ((0.0, 0.0), 2), &targets, &all, &mut rng).unwrap();
+        assert!(name.starts_with("oDe"), "{name}");
+        // The operation must be in the theater's list.
+        let none = |_: &str| false;
+        assert!(euro_operation(1 | 2, 2, ((0.0, 0.0), 2), &targets, &none, &mut rng).is_none());
         let r = pacific_rule("oJpAttackCarrier").unwrap();
         assert_eq!(
             (r.side, r.own, r.role, r.target),

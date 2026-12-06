@@ -61,9 +61,9 @@ What works today through OpenIL2's own designs, and would be replaced by ports o
   format are in (`campaign.md`); DGen's sorties of the pilots who stay behind, its awards and its
   promotions (with transfers) are ported; as are the player flight's killed, missing and wounded and the
   player's hospital stay. DGen's draw over (operation, target) pairs and its date windows
-  are in. DGen's rules for which Pacific operations are possible at a place are ported (with
-  approximate target kinds). Still OpenIL2's own: the European rules (DGen's 5,700-line
-  chooser), the mission building,
+  are in. DGen's choice of operation and target is ported for both the Pacific and Europe
+  (`campaign.md`), with approximate roles and without bridges and DGen's special cases.
+  Still OpenIL2's own: the mission building,
   and the campaign's dates. The Pacific theaters read their macro operation files, and naval
   flights fly from carriers;
 - the original GUI screens: the main menu, Single Missions, the Quick Mission Builder (with
