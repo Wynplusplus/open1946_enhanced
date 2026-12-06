@@ -278,6 +278,8 @@ pub struct Ground {
     pub actors: Vec<(UnitKind, Option<(usize, usize)>)>,
     /// Units on recorded paths (track playback): column, unit, (clock s, x, y) points.
     paths: Vec<(usize, usize, Vec<(f64, glam::DVec2)>)>,
+    /// The mission's `CloudType`: how far big ships rock.
+    cloud_type: i32,
 }
 
 /// The terrain as the flight model feels it: heights, open water and the ships' decks.
@@ -360,6 +362,7 @@ impl Ground {
             hp_div: 1.0 / m.ship_hp,
             actors: Vec::new(),
             paths: Vec::new(),
+            cloud_type: m.cloud_type,
         };
         let mut by_name: HashMap<String, Option<usize>> = HashMap::new();
         let mut skipped = 0;
@@ -976,7 +979,7 @@ impl Ground {
     }
 
     /// The carrier deck under `p` (within 20 m below it): its height and velocity there
-    /// (the ship's, plus its turn).
+    /// (the ship's, plus its turn and rocking).
     pub fn deck_at(&self, p: DVec3) -> Option<(f64, DVec3)> {
         let mut best: Option<(f64, DVec3)> = None;
         for col in &self.columns {
@@ -984,22 +987,50 @@ impl Ground {
                 let Some(deck) = &self.classes[u.class].deck else {
                     continue;
                 };
-                let rel = p - u.pos;
-                if !u.alive || rel.truncate().length() > deck.radius() as f64 {
+                if !u.alive || (p - u.pos).truncate().length() > deck.radius() as f64 {
                     continue;
                 }
-                let local = DQuat::from_rotation_z(-u.yaw) * rel;
+                let (o, rot, spin) = self.ship_pose(u);
+                let local = rot.inverse() * (p - o);
                 if let Some(h) = deck.surface(local.x as f32, local.y as f32, local.z as f32) {
-                    let z = u.pos.z + h as f64;
-                    if best.is_none_or(|(b, _)| z > b) {
-                        // The deck turns with the ship.
-                        let spin = DVec3::new(-rel.y, rel.x, 0.0) * u.yaw_rate;
-                        best = Some((z, u.vel + spin));
+                    let at = o + rot * DVec3::new(local.x, local.y, h as f64);
+                    if best.is_none_or(|(b, _)| at.z > b) {
+                        best = Some((at.z, u.vel + spin.cross(at - o)));
                     }
                 }
             }
         }
         best
+    }
+
+    /// A ship's pose: its origin, attitude (heading, then settling plus rocking) and world
+    /// rotation rate. `BigshipGeneric.setPosition` rocks big ships by the mission's cloud
+    /// type: roll `0.7·type`° over 12.345 s and pitch `0.1·type`° over 23.456 s, both scaled
+    /// by `0.05·(20 − |settled pitch|)` (none beyond 20°).
+    fn ship_pose(&self, u: &Unit) -> (DVec3, DQuat, DVec3) {
+        let b = current_body(&u.ship, self.clock);
+        let c = &self.classes[u.class];
+        let (mut roll, mut pitch, mut wx, mut wy) = (b.roll, b.pitch, 0.0, 0.0);
+        if c.ship && !c.parts.is_empty() && self.cloud_type > 0 {
+            use std::f64::consts::TAU;
+            let k = (0.05 * (20.0 - b.pitch.abs())).max(0.0);
+            let ct = self.cloud_type as f64;
+            let ms = self.clock * 1000.0;
+            for (amp, period, angle, rate) in [
+                (0.7 * ct, 12_345.0, &mut roll, &mut wx),
+                (0.1 * ct, 23_456.0, &mut pitch, &mut wy),
+            ] {
+                let ph = TAU * (ms % period) / period;
+                *angle += amp * k * ph.sin();
+                *rate = (amp * k).to_radians() * ph.cos() * TAU * 1000.0 / period;
+            }
+        }
+        let yaw = DQuat::from_rotation_z(u.yaw);
+        let rot = yaw
+            * DQuat::from_rotation_y(pitch.to_radians())
+            * DQuat::from_rotation_x(roll.to_radians());
+        let spin = yaw * DVec3::new(wx, wy, 0.0) + DVec3::new(0.0, 0.0, u.yaw_rate);
+        (u.pos - DVec3::new(0.0, 0.0, b.depth), rot, spin)
     }
 
     /// Where aircraft `slot` (`length` × `span` m) of a flight taking off from unit `unit` of
@@ -1041,8 +1072,8 @@ impl Ground {
         } else {
             deck.takeoff.or(deck.landing)
         }?;
-        let rot = DQuat::from_rotation_z(u.yaw);
-        let at = u.pos + rot * f.w_axis.truncate().as_dvec3();
+        let (o, rot, _) = self.ship_pose(u);
+        let at = o + rot * f.w_axis.truncate().as_dvec3();
         let x = (rot * f.x_axis.truncate().as_dvec3())
             .truncate()
             .normalize_or(glam::DVec2::X);
@@ -1209,13 +1240,10 @@ impl Ground {
                 if !u.alive || (p - u.pos).truncate().length() > deck.radius() as f64 + 50.0 {
                     continue;
                 }
-                let rot = DQuat::from_rotation_z(u.yaw);
+                let (o, rot, spin) = self.ship_pose(u);
                 for (a, b) in &deck.wires {
-                    out.push((
-                        u.pos + rot * a.as_dvec3(),
-                        u.pos + rot * b.as_dvec3(),
-                        u.vel,
-                    ));
+                    let (a, b) = (o + rot * a.as_dvec3(), o + rot * b.as_dvec3());
+                    out.push((a, b, u.vel + spin.cross(a.lerp(b, 0.5) - o)));
                 }
             }
         }
@@ -1250,19 +1278,10 @@ impl Ground {
             for u in &col.units {
                 let c = &self.classes[u.class];
                 if c.ship && !c.hulls.is_empty() {
-                    let b = current_body(&u.ship, self.clock);
-                    let rot = DQuat::from_rotation_z(u.yaw)
-                        * DQuat::from_rotation_y(b.pitch.to_radians())
-                        * DQuat::from_rotation_x(b.roll.to_radians());
+                    let (o, rot, _) = self.ship_pose(u);
                     out.push(
-                        crate::hitbox::Target::new(
-                            id,
-                            u.pos - DVec3::new(0.0, 0.0, b.depth),
-                            rot,
-                            &c.nodes,
-                            &c.boxes,
-                        )
-                        .with_hulls(&c.hulls),
+                        crate::hitbox::Target::new(id, o, rot, &c.nodes, &c.boxes)
+                            .with_hulls(&c.hulls),
                     );
                 }
                 id += 1;
@@ -1552,37 +1571,37 @@ impl Ground {
                 }
             }
         }
+        // Ships settle, sink and rock; wrecked vehicles sink a little and lean.
+        let poses: Vec<(DVec3, DQuat)> = self
+            .columns
+            .iter()
+            .flat_map(|c| c.units.iter())
+            .map(|u| {
+                if self.classes[u.class].ship {
+                    let (o, rot, _) = self.ship_pose(u);
+                    (o, rot)
+                } else if u.alive {
+                    (u.pos, DQuat::from_rotation_z(u.yaw))
+                } else {
+                    (
+                        u.pos - DVec3::new(0.0, 0.0, 0.3),
+                        DQuat::from_rotation_z(u.yaw) * DQuat::from_rotation_x(0.15),
+                    )
+                }
+            })
+            .collect();
+        let mut k = 0;
         for col in &mut self.columns {
             for u in &mut col.units {
+                let (at, rot) = poses[k];
+                k += 1;
                 let c = &self.classes[u.class];
                 let Some(base) = &c.gpu else { continue };
                 if (u.pos - eye).length() > 12_000.0 {
                     continue;
                 }
                 let g = u.gpu.get_or_insert_with(|| r.instance_of(base));
-                // Ships settle and sink as their damage has it; wrecked vehicles sink a little
-                // and lean.
-                let (rot, sink) = if c.ship {
-                    let b = current_body(&u.ship, self.clock);
-                    (
-                        DQuat::from_rotation_z(u.yaw)
-                            * DQuat::from_rotation_y(b.pitch.to_radians())
-                            * DQuat::from_rotation_x(b.roll.to_radians()),
-                        -b.depth,
-                    )
-                } else if u.alive {
-                    (DQuat::from_rotation_z(u.yaw), 0.0)
-                } else {
-                    (
-                        DQuat::from_rotation_z(u.yaw) * DQuat::from_rotation_x(0.15),
-                        -0.3,
-                    )
-                };
-                r.set_transform(
-                    g,
-                    DMat4::from_rotation_translation(rot, u.pos + DVec3::new(0.0, 0.0, sink) - eye)
-                        .as_mat4(),
-                );
+                r.set_transform(g, DMat4::from_rotation_translation(rot, at - eye).as_mat4());
                 r.set_nodes(g, &c.nodes);
             }
         }

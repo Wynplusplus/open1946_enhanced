@@ -77,5 +77,17 @@ CVE-55 and park on the deck.
 
 Aircraft strike the ship's collision hulls (`damage.md`, "Collisions").
 
+## Rocking
+`BigshipGeneric.setPosition` rocks every big ship by the mission's `CloudType`:
+- **Roll:** amplitude `0.7·CloudType`°, period 12.345 s.
+- **Pitch:** amplitude `0.1·CloudType`°, period 23.456 s.
+- Both are sines of the server clock, scaled by `0.05·(20 − |settled pitch|)` (none past 20°),
+  on top of the settling attitude.
+- The rotation rates are the sines' derivatives. The gear feels them as deck velocity
+  (`addRockingSpeed`: `ω × r`).
+
+OpenIL2 rocks the drawn ship, its collision hulls, deck, wires and take-off and landing spots
+alike. The ship's turn rate is part of `ω`.
+
 Not yet in OpenIL2: deck parking after landing (the runtime removes landed AI after 25 s
-anyway), the drawn wire and ship rocking.
+anyway) and the drawn wire.
