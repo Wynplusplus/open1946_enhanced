@@ -14,6 +14,10 @@ use std::collections::HashMap;
 pub const ID_BASE: usize = 1_000_000;
 
 struct UnitClass {
+    /// Vehicles: the `technics.ini` section, and whether it is an artillery class (whose guns
+    /// fire at aircraft unless its `PanzerType` is `Tank`).
+    tech: Option<String>,
+    artillery: bool,
     mesh: Option<MeshData>,
     gpu: Option<GpuMesh>,
     nodes: Vec<Mat4>,
@@ -399,6 +403,11 @@ impl Ground {
             let mut back = 0.0;
             for u in &mut col.units {
                 let c = &self.classes[u.class];
+                // Wrecks stay where they were lost.
+                if !u.alive && u.pos != DVec3::ZERO {
+                    back += c.spacing;
+                    continue;
+                }
                 let (p, dir) = point_at(&col.road, (col.s - back).max(0.0));
                 let z = if c.ship {
                     0.0
@@ -440,18 +449,17 @@ impl Ground {
             let (i, _) = segment_at(&col.road, col.s);
             let lead = &self.classes[col.units[0].class];
             let mut speed = col.road[i].speed.unwrap_or(lead.speed).max(0.5);
-            // A ship slowed by damage holds the column back.
+            // A ship slowed by damage holds the column back (the cap is in the runtime's
+            // `Speed`; the column's speed scale may differ).
             if let Some(cap) = col
                 .units
                 .iter()
                 .filter(|u| u.alive)
-                .filter_map(|u| u.ship.speed_cap)
+                .filter_map(|u| u.ship.speed_cap.map(|c| (c, &self.classes[u.class])))
+                .map(|(c, uc)| c.max(0.0) / uc.ship_speed.max(0.1) * uc.speed)
                 .reduce(f64::min)
             {
-                speed = speed.min(cap.max(0.0));
-            }
-            if col.units[0].ship.speed_cap.is_some() && !col.units[0].alive {
-                continue;
+                speed = speed.min(cap);
             }
             let before = col.s;
             col.s = (col.s + speed * dt).min(len);
@@ -767,14 +775,31 @@ impl Ground {
         out
     }
 
-    /// Where a ship gun stands: the ship's position and heading (rad), and whether the gun is
-    /// still there (ship afloat, its part not destroyed).
-    pub fn ship_gun_at(&self, id: usize, part: usize) -> Option<(DVec3, f64, bool)> {
+    /// Every vehicle with a `technics.ini` section: (unit id, army, section, artillery class).
+    pub fn vehicles(&self) -> Vec<(usize, u8, String, bool)> {
+        let mut out = Vec::new();
+        let mut id = ID_BASE;
+        for col in &self.columns {
+            for u in &col.units {
+                let c = &self.classes[u.class];
+                if let Some(t) = &c.tech {
+                    out.push((id, col.army, t.clone(), c.artillery));
+                }
+                id += 1;
+            }
+        }
+        out
+    }
+
+    /// Where a gun on unit `id` stands: the unit's position and heading (rad), and whether the
+    /// gun is still there (unit alive, and on a ship its part not destroyed).
+    pub fn gun_at(&self, id: usize, part: Option<usize>) -> Option<(DVec3, f64, bool)> {
         let mut k = id.checked_sub(ID_BASE)?;
         for col in &self.columns {
             if k < col.units.len() {
                 let u = &col.units[k];
-                let ok = u.alive && u.ship.parts.get(part).is_some_and(|p| p.1 != 2);
+                let ok =
+                    u.alive && part.is_none_or(|p| u.ship.parts.get(p).is_some_and(|p| p.1 != 2));
                 return Some((u.pos, u.yaw, ok));
             }
             k -= col.units.len();
@@ -1126,7 +1151,11 @@ fn unit_class(
     } else {
         (Vec::new(), None, 0.0)
     };
+    let tech = (!ship && technics.section(short).is_some() && class.contains('$'))
+        .then(|| short.to_owned());
     Some(UnitClass {
+        tech,
+        artillery: class.contains(".artillery."),
         parts,
         strength,
         ship_speed,

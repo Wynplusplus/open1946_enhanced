@@ -3,8 +3,6 @@
 
 use crate::weapons::{self, Bullet, GunSpec, Rng};
 use glam::DVec3;
-use il2_formats::map::HeightField;
-use il2_formats::mission::Mission;
 use il2_formats::SectFile;
 use il2_vfs::Vfs;
 use std::sync::Arc;
@@ -24,17 +22,17 @@ pub struct Battery {
     count: u32,
     /// Owner id of its rounds (`hitbox::Target::id` space).
     pub id: usize,
-    /// The mission object's name; a destroyed gun stops firing.
-    pub name: String,
     pub alive: bool,
-    /// Ship guns: the ship (ground unit id) and part, the head's place on the ship, the ship's
-    /// heading, the traverse limits (° from the bow, anticlockwise) and the least elevation.
-    mount: Option<Mount>,
+    /// The unit carrying it (a destroyed one stops firing).
+    mount: Mount,
 }
 
+/// A gun's carrier: the ground unit (and ship part), the head's place on it, the unit's
+/// heading, the traverse limits (° from the bow, anticlockwise) and the elevation limits.
 struct Mount {
     unit: usize,
-    part: usize,
+    /// The ship part carrying it (none for a vehicle).
+    part: Option<usize>,
     head: DVec3,
     yaw: f64,
     yaw_lim: (f64, f64),
@@ -51,11 +49,14 @@ impl Battery {
 /// First owner id of anti-aircraft rounds.
 pub const ID_BASE: usize = 2_000_000;
 
+/// The guns of armed vehicles, column or fixed, that fire at aircraft. Guns are `Gun`,
+/// `Gun_1`, `Gun_2`, … with the other keys suffixed alike. Artillery classes fire at aircraft
+/// unless `FireFastTargets` says no or their `PanzerType` is `Tank`; tanks and others only
+/// with `FireFastTargets` (`ArtilleryGeneric`, `TankGeneric`).
 pub fn batteries(
     vfs: &Vfs,
     fms: &il2_data::FlightModels,
-    m: &Mission,
-    field: &HeightField,
+    ground: &crate::ground::Ground,
 ) -> Vec<Battery> {
     let technics = vfs
         .read("com/maddox/il2/objects/technics.ini")
@@ -64,48 +65,71 @@ pub fn batteries(
     let classes = il2_data::Classes::new(vfs, &fms.keys);
     let mut armoury = weapons::Armoury::default();
     let mut out = Vec::new();
-    for s in &m.stationary {
-        let Some(short) = s.class.strip_prefix("vehicles.artillery.Artillery$") else {
+    for (unit, army, short, artillery) in ground.vehicles() {
+        let Some(sect) = technics.section(&short) else {
             continue;
         };
-        let Some(sect) = technics.section(short) else {
-            continue;
-        };
-        let num = |k: &str, d: f64| {
-            sect.get(k)
+        let tank = sect
+            .get("PanzerType")
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case("Tank"));
+        for k in 0.. {
+            let sfx = if k == 0 {
+                String::new()
+            } else {
+                format!("_{k}")
+            };
+            let Some(gun) = sect
+                .get(&format!("Gun{sfx}"))
+                .and_then(|g| g.split_whitespace().next())
+            else {
+                break;
+            };
+            let num = |key: &str, d: f64| {
+                sect.get(&format!("{key}{sfx}"))
+                    .and_then(il2_formats::sectfile::atof)
+                    .map_or(d, f64::from)
+            };
+            let fast = match sect
+                .get(&format!("FireFastTargets{sfx}"))
                 .and_then(il2_formats::sectfile::atof)
-                .map_or(d, f64::from)
-        };
-        let Some(gun) = sect.get("Gun").and_then(|g| g.split_whitespace().next()) else {
-            continue;
-        };
-        let Some(spec) = armoury.gun(&classes, gun) else {
-            continue;
-        };
-        // Anti-aircraft guns point up at least 45° (field guns and tanks keep to the ground).
-        if num("GunMaxPitch", 0.0) < 45.0 {
-            continue;
+            {
+                Some(v) => v > 0.5,
+                None => artillery && !tank,
+            };
+            if !fast {
+                continue;
+            }
+            let Some(spec) = armoury.gun(&classes, gun) else {
+                continue;
+            };
+            let half = num("HeadYawHalfRange", 180.0);
+            out.push(Battery {
+                pos: DVec3::ZERO,
+                army,
+                alive: true,
+                spec,
+                reach: num("AttackMaxRadius", num("AttackMaxDistance", 2000.0)),
+                ceiling: num("AttackMaxHeight", 2000.0),
+                chainfire: num("ChainfireTime", 0.0),
+                delay: num("DelayAfterShoot", 2.0).max(0.2),
+                burst_left: 0.0,
+                cooldown: 0.0,
+                next_shot: 0.0,
+                count: 0,
+                id: ID_BASE + out.len(),
+                mount: Mount {
+                    unit,
+                    part: None,
+                    head: DVec3::new(0.0, 0.0, 1.5),
+                    yaw: 0.0,
+                    yaw_lim: (-half, half),
+                    min_pitch: num("GunMinPitch", -10.0),
+                    max_pitch: num("GunMaxPitch", 89.0),
+                },
+            });
         }
-        let z = field.height_at(s.x, s.y) + 1.5;
-        out.push(Battery {
-            pos: DVec3::new(s.x, s.y, z),
-            army: s.flag.clamp(0, 255) as u8,
-            name: s.name.clone(),
-            alive: true,
-            spec,
-            reach: num("AttackMaxDistance", 2000.0),
-            ceiling: num("AttackMaxHeight", 2000.0),
-            chainfire: num("ChainfireTime", 0.0),
-            delay: num("DelayAfterShoot", 2.0).max(0.2),
-            burst_left: 0.0,
-            cooldown: 0.0,
-            next_shot: 0.0,
-            count: 0,
-            id: ID_BASE + out.len(),
-            mount: None,
-        });
     }
-    eprintln!("flak: {} anti-aircraft guns", out.len());
+    eprintln!("flak: {} anti-aircraft guns on vehicles", out.len());
     out
 }
 
@@ -148,7 +172,6 @@ pub fn ship_batteries(
         out.push(Battery {
             pos: DVec3::ZERO,
             army,
-            name: String::new(),
             alive: true,
             spec,
             reach: num("AttackMaxRadius", num("AttackMaxDistance", 2000.0)),
@@ -160,15 +183,15 @@ pub fn ship_batteries(
             next_shot: 0.0,
             count: 0,
             id: ID_BASE + first + out.len(),
-            mount: Some(Mount {
+            mount: Mount {
                 unit,
-                part,
+                part: Some(part),
                 head: g.head,
                 yaw: 0.0,
                 yaw_lim,
                 min_pitch: num("GunMinPitch", 0.0),
                 max_pitch: num("GunMaxPitch", 90.0),
-            }),
+            },
         });
     }
     eprintln!("flak: {} ship guns", out.len());
@@ -179,18 +202,14 @@ pub fn ship_batteries(
 /// stationary gun whose mission object was destroyed.
 pub fn follow(batteries: &mut [Battery], ground: &crate::ground::Ground) {
     for b in batteries.iter_mut() {
-        match &mut b.mount {
-            Some(m) => match ground.ship_gun_at(m.unit, m.part) {
-                Some((pos, yaw, ok)) => {
-                    b.pos = pos + glam::DQuat::from_rotation_z(yaw) * m.head;
-                    m.yaw = yaw;
-                    b.alive = b.alive && ok;
-                }
-                None => b.alive = false,
-            },
-            None => {
-                b.alive = b.alive && (ground.column(&b.name).is_none() || ground.alive(&b.name));
+        let m = &mut b.mount;
+        match ground.gun_at(m.unit, m.part) {
+            Some((pos, yaw, ok)) => {
+                b.pos = pos + glam::DQuat::from_rotation_z(yaw) * m.head;
+                m.yaw = yaw;
+                b.alive = b.alive && ok;
             }
+            None => b.alive = false,
         }
     }
 }
@@ -215,23 +234,26 @@ pub fn step(
                 if rel.length() >= b.reach || rel.z >= b.ceiling {
                     return false;
                 }
-                match &b.mount {
-                    // Ship guns: within the mount's traverse and elevation.
-                    Some(m) => {
-                        let h = rel.truncate().length();
-                        let pitch = rel.z.atan2(h).to_degrees();
-                        let bearing = (rel.y.atan2(rel.x) - m.yaw).to_degrees();
-                        let bearing = (bearing + 540.0).rem_euclid(360.0) - 180.0;
-                        let (lo, hi) = m.yaw_lim;
-                        let in_arc = hi - lo >= 359.0
-                            || (lo..=hi).contains(&bearing)
-                            || (lo..=hi).contains(&(bearing + 360.0))
-                            || (lo..=hi).contains(&(bearing - 360.0));
-                        rel.z > 10.0 && in_arc && pitch >= m.min_pitch && pitch <= m.max_pitch
-                    }
-                    // Up in the sky: more than 50 m above the gun and 8° over the horizon, so
-                    // the rounds don't sweep the ground around it.
-                    None => rel.z > 50.0 && rel.z > rel.truncate().length() * 0.14,
+                {
+                    // Within the mount's traverse and elevation.
+                    let m = &b.mount;
+                    let h = rel.truncate().length();
+                    let pitch = rel.z.atan2(h).to_degrees();
+                    let bearing = (rel.y.atan2(rel.x) - m.yaw).to_degrees();
+                    let bearing = (bearing + 540.0).rem_euclid(360.0) - 180.0;
+                    let (lo, hi) = m.yaw_lim;
+                    let in_arc = hi - lo >= 359.0
+                        || (lo..=hi).contains(&bearing)
+                        || (lo..=hi).contains(&(bearing + 360.0))
+                        || (lo..=hi).contains(&(bearing - 360.0));
+                    // Ships fire at anything 10 m up; vehicles keep their rounds off the
+                    // ground around them (20 m up, 8° over the horizon).
+                    let up = if m.part.is_some() {
+                        rel.z > 10.0
+                    } else {
+                        rel.z > 20.0 && pitch > 8.0
+                    };
+                    up && in_arc && pitch >= m.min_pitch && pitch <= m.max_pitch
                 }
             })
             .min_by(|x, y| (x.0 - b.pos).length().total_cmp(&(y.0 - b.pos).length()));

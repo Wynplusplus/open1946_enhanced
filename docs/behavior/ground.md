@@ -30,7 +30,7 @@ yet. OpenIL2's columns:
   time in four.
 - Blasts: TNT received (the realistic bomb-sight falloff, `damage.md`, radius 3 m) above
   `40·PanzerBodyTop` kg (at least 0.08 kg) destroys a vehicle.
-- Wrecks stay, sunk a little and tilted. The rest of the column drives on.
+- Wrecks stay where they were lost, sunk a little and tilted. The rest of the column drives on.
 
 ## Ship damage (`BigshipGeneric`, `ShipGeneric`)
 
@@ -121,11 +121,30 @@ a destroyed gun stops firing. A unit is *armoured* (proof against rifle-calibre 
 `HITBY_MASK` −2) when its thinnest plate (`PanzerBodyBack`, `…Top`, `…Side`, `PanzerHeadTop`,
 0.001 m when not given) is over 15 mm; ships always are.
 
-## Anti-aircraft fire (OpenIL2's own design)
-Stationary artillery of `[NStationary]` (`vehicles.artillery.Artillery$…`) whose `technics.ini`
-entry has a `Gun` and `GunMaxPitch` of 45° or more is anti-aircraft. The army is the object's army
-field. A battery engages the nearest enemy aircraft within `AttackMaxDistance`, below
-`AttackMaxHeight` above the gun and more than 20 m above it.
+## Anti-aircraft fire
+Which guns fire at aircraft follows the runtime (`ArtilleryGeneric`, `TankGeneric`); how they
+aim is OpenIL2's own design.
+
+Every vehicle with a `technics.ini` section may carry guns: `Gun`, `Gun_1`, `Gun_2`, … with
+their other keys suffixed alike (`AttackMaxDistance_1`, …). This covers fixed `[NStationary]`
+units and column units alike.
+
+A gun engages aircraft:
+- if `FireFastTargets` is over 0.5;
+- without that key, if the class is artillery (`vehicles.artillery.Artillery$…`) whose
+  `PanzerType` is not `Tank`.
+
+Tanks and other classes fire at aircraft only with the key. The army is the unit's.
+
+A gun engages the nearest enemy aircraft:
+- within `AttackMaxRadius` (else `AttackMaxDistance`);
+- below `AttackMaxHeight` above the gun;
+- more than 20 m up and 8° over the horizon;
+- inside `±HeadYawHalfRange` of the unit's heading;
+- between `GunMinPitch` and `GunMaxPitch`.
+
+Guns move with their unit and stop when it is destroyed. Wrecked vehicles and sunk ships stay
+where they were lost while the column moves on.
 
 - **Aim**: at the target's position after the round's time of flight (two refinements), raised
   for the drop, with a gaussian scatter of three times the gun's dispersion (at least 0.3°).

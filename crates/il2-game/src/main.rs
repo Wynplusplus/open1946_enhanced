@@ -2622,11 +2622,7 @@ fn main() {
         .map(|c| c.flight_model)
         .unwrap_or_default();
     let mut field = world::load_heights(&vfs, &args.map).unwrap_or_else(|e| fail(e));
-    let mut batteries = mission
-        .as_ref()
-        .filter(|_| !args.no_ai)
-        .map(|m| flak::batteries(&vfs, &fms, m, &field))
-        .unwrap_or_default();
+
     let player_army = {
         let armies = traffic::armies(&vfs);
         mission
@@ -2641,7 +2637,9 @@ fn main() {
             ground::Ground::from_mission(&vfs, &fms, m, &field, &objects::season(&vfs, &args.map))
         });
     let units_in_ground = columns.is_some();
+    let mut batteries = Vec::new();
     if let Some(g) = columns.as_ref() {
+        batteries = flak::batteries(&vfs, &fms, g);
         let n = batteries.len();
         batteries.extend(flak::ship_batteries(&vfs, &fms, g, n));
     }
