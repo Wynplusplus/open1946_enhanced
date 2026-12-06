@@ -3,7 +3,7 @@
 ## M1: archives and asset viewer (done, see README)
 Open items carried forward:
 
-- Name recovery for the remaining ~19% of entries: mostly classes (`cod/…`) whose names the
+- Name recovery for the remaining ~17% of entries: mostly classes (`cod/…`) whose names the
   game builds at run time (inner classes), and model files no other file names.
 
 

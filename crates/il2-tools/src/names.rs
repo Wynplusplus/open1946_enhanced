@@ -172,6 +172,18 @@ pub fn class_seeds(vfs: &Vfs) -> Vec<String> {
 }
 
 /// Suffixes of language, season and online variants (`_ru`, `_winter`, …).
+/// The skin prefix of a camouflage folder in `path` (lower case): `…/fi_summer/…` → `fi_`.
+fn skin_prefix(path: &str) -> Option<String> {
+    let mut parts = path.split('/').rev();
+    parts.next()?;
+    let dir = parts.next()?;
+    SEASONS.iter().find_map(|s| {
+        dir.strip_suffix(s)
+            .filter(|p| !p.is_empty() && p.ends_with('_'))
+            .map(str::to_owned)
+    })
+}
+
 const VARIANTS: &[&str] = &[
     "ru", "de", "fr", "cs", "pl", "hu", "ja", "jp", "it", "es", "en", "us", "uk", "fi", "ro", "sk",
     "online", "winter", "summer", "autumn", "desert", "w", "s", "a", "d",
@@ -262,7 +274,13 @@ struct Crawl<'a> {
     dir_set: HashSet<String>,
     queue: Vec<String>,
     vfs: &'a Vfs,
+    /// Model directories (holding a `hier.him`) and skin prefixes seen (`fi_`, `41_`, …).
+    model_dirs: Vec<String>,
+    skin_prefixes: Vec<String>,
 }
+
+/// The camouflage folders an aircraft model may hold (`<prefix><season>/skin1o.tga`).
+const SEASONS: &[&str] = &["summer", "winter", "desert", "pacific", "eto", "mto", "cbi"];
 
 impl Crawl<'_> {
     fn try_add(&mut self, cand: &str) -> bool {
@@ -286,6 +304,28 @@ impl Crawl<'_> {
         }
         self.found.insert(h, cand.to_owned());
         self.queue.push(cand.to_owned());
+        // Aircraft skins: `<model dir>/<prefix><season>/skin1o.tga` (`docs/formats/vfs.md`).
+        let lower = cand.to_ascii_lowercase();
+        if let Some(dir) = lower
+            .ends_with("/hier.him")
+            .then(|| cand[..cand.len() - "hier.him".len()].to_owned())
+        {
+            self.model_dirs.push(dir.clone());
+            let prefixes: Vec<String> = std::iter::once(String::new())
+                .chain(self.skin_prefixes.iter().cloned())
+                .collect();
+            for pre in prefixes {
+                self.try_skins(&dir, &pre);
+            }
+        }
+        if let Some(pre) = skin_prefix(&lower) {
+            if !self.skin_prefixes.contains(&pre) {
+                self.skin_prefixes.push(pre.clone());
+                for dir in self.model_dirs.clone() {
+                    self.try_skins(&dir, &pre);
+                }
+            }
+        }
         // Language and season variants of a file found (`gui.properties` → `gui_ru.properties`).
         if let Some((stem, ext)) = cand.rsplit_once('.').filter(|(s, _)| !s.ends_with('/')) {
             for v in VARIANTS {
@@ -293,6 +333,14 @@ impl Crawl<'_> {
             }
         }
         true
+    }
+
+    fn try_skins(&mut self, dir: &str, prefix: &str) {
+        for season in SEASONS {
+            for skin in ["skin1o", "skin1p", "skin1q"] {
+                self.try_add(&format!("{dir}{prefix}{season}/{skin}.tga"));
+            }
+        }
     }
 
     fn try_with_extensions(&mut self, cand: &str) {
@@ -316,6 +364,8 @@ impl Names {
             dir_set: HashSet::new(),
             queue: Vec::new(),
             vfs,
+            model_dirs: Vec::new(),
+            skin_prefixes: Vec::new(),
         };
         for s in std::iter::once(".rc".to_owned())
             .chain(ROOTS.iter().map(|s| s.to_string()))
@@ -328,6 +378,7 @@ impl Names {
         let mut names: Vec<String> = Vec::new();
         let mut name_set: HashSet<String> = HashSet::new();
         let (mut dirs_done, mut names_done) = (0usize, 0usize);
+        let mut scanned_unnamed = false;
         loop {
             while let Some(path) = c.queue.pop() {
                 let Some(loc) = vfs.lookup_hash(path_hash(&path)).copied() else {
@@ -393,7 +444,40 @@ impl Names {
                 names.len()
             );
             if c.found.len() == before && c.queue.is_empty() && c.dirs.len() == dirs_done {
-                break;
+                // Last resort, once: unnamed text files name their neighbours as `../X/f`. The
+                // file's own folder is unknown, but its parent is likely a folder already found.
+                if scanned_unnamed {
+                    break;
+                }
+                scanned_unnamed = true;
+                let mut rel: HashSet<String> = HashSet::new();
+                for (h, loc) in vfs.entries() {
+                    if c.found.contains_key(&h) || loc.entry.is_dir() || loc.entry.size > MAX_SCAN {
+                        continue;
+                    }
+                    let Ok(data) = vfs.read_location(loc) else {
+                        continue;
+                    };
+                    let text = data
+                        .iter()
+                        .take(64)
+                        .all(|&b| matches!(b, b'\n' | b'\r' | b'\t') || (32..127).contains(&b));
+                    if !text {
+                        continue;
+                    }
+                    for t in tokens(&data) {
+                        let t = t.replace('\\', "/");
+                        if let Some(r) = t.strip_prefix("../").filter(|r| r.len() > 1) {
+                            rel.insert(r.to_owned());
+                        }
+                    }
+                }
+                let dirs = c.dirs.clone();
+                for d in &dirs {
+                    for r in &rel {
+                        c.try_add(&format!("{d}{r}"));
+                    }
+                }
             }
         }
         // Per archive: entries named of all.

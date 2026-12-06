@@ -48,6 +48,13 @@ those whose hash an archive holds:
   `[NoNe]` for side `None`) is tried as `PaintSchemes/<side>/<name>`, the regiment's
   definition, and as `PaintSchemes/<side>/<name>.tga`, its emblem. This is how the game
   forms the path.
+- Aircraft skins: next to each `hier.him` found, it tries the camouflage folders the game
+  looks in, `<prefix><season>/skin1o.tga` (and `skin1p`, `skin1q`). The seasons are summer,
+  winter, desert, pacific, eto, mto and cbi. The prefixes (`fi_`, `41_`, …) are learned from
+  the season folders found.
+- Last, once: unnamed text files are read too. Each `../X/file` path in them is tried under
+  every folder found, since the unnamed file's own folder is unknown but its parent is
+  likely known.
 
-On the shipped install this names about 81% of the entries. Most of what stays unnamed is
+On the shipped install this names about 83% of the entries. Most of what stays unnamed is
 classes whose names the game builds at run time, and model files that no other file names.
