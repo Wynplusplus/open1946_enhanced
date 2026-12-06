@@ -1508,9 +1508,7 @@ impl Game {
                     flying.push((self.sim.pos, self.sim.vel, self.player_army));
                 }
                 if let Some(g) = self.ground.as_ref() {
-                    for b in &mut self.flak {
-                        b.alive = b.alive && (g.column(&b.name).is_none() || g.alive(&b.name));
-                    }
+                    flak::follow(&mut self.flak, g);
                 }
                 flak::step(
                     &mut self.flak,
@@ -2643,6 +2641,10 @@ fn main() {
             ground::Ground::from_mission(&vfs, &fms, m, &field, &objects::season(&vfs, &args.map))
         });
     let units_in_ground = columns.is_some();
+    if let Some(g) = columns.as_ref() {
+        let n = batteries.len();
+        batteries.extend(flak::ship_batteries(&vfs, &fms, g, n));
+    }
     let mut traffic = mission.as_ref().filter(|_| !args.no_ai).map(|m| {
         traffic::Traffic::from_mission(
             &vfs,
@@ -2978,9 +2980,7 @@ fn main() {
                     flying.push((sim.pos, sim.vel, player_army));
                 }
                 if let Some(g) = columns.as_ref() {
-                    for b in &mut batteries {
-                        b.alive = b.alive && (g.column(&b.name).is_none() || g.alive(&b.name));
-                    }
+                    flak::follow(&mut batteries, g);
                 }
                 flak::step(
                     &mut batteries,

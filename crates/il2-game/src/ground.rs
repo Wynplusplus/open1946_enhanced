@@ -34,8 +34,6 @@ struct UnitClass {
     parts: Vec<ShipPart>,
     strength: Option<Strength>,
     ship_speed: f64,
-    /// Node names (`BaseChunk` lookups).
-    names: Vec<String>,
 }
 
 /// `StrengthProperties`: a shot's least energy (J) and the energy that does full damage, and the
@@ -113,6 +111,17 @@ struct ShipPart {
     r: f64,
     stre: Strength,
     vital: Option<[f64; 4]>,
+    gun: Option<PartGun>,
+}
+
+/// A gun on a ship part (`gunBasedOnThisSection`): the gun section, its head chunk's place in
+/// the ship's frame and the part's own yaw limits, if any. `TrackingOnly` guns (directors)
+/// carry none.
+#[derive(Clone, Debug)]
+pub struct PartGun {
+    pub section: String,
+    pub head: DVec3,
+    pub yaw: Option<(f64, f64)>,
 }
 
 /// How a ship lies in the water: sunk by `depth` m, pitched and rolled (°).
@@ -741,6 +750,38 @@ impl Ground {
         }
     }
 
+    /// The guns of every ship: (unit id, part, army, gun).
+    pub fn ship_guns(&self) -> Vec<(usize, usize, u8, PartGun)> {
+        let mut out = Vec::new();
+        let mut id = ID_BASE;
+        for col in &self.columns {
+            for u in &col.units {
+                for (k, p) in self.classes[u.class].parts.iter().enumerate() {
+                    if let Some(g) = &p.gun {
+                        out.push((id, k, col.army, g.clone()));
+                    }
+                }
+                id += 1;
+            }
+        }
+        out
+    }
+
+    /// Where a ship gun stands: the ship's position and heading (rad), and whether the gun is
+    /// still there (ship afloat, its part not destroyed).
+    pub fn ship_gun_at(&self, id: usize, part: usize) -> Option<(DVec3, f64, bool)> {
+        let mut k = id.checked_sub(ID_BASE)?;
+        for col in &self.columns {
+            if k < col.units.len() {
+                let u = &col.units[k];
+                let ok = u.alive && u.ship.parts.get(part).is_some_and(|p| p.1 != 2);
+                return Some((u.pos, u.yaw, ok));
+            }
+            k -= col.units.len();
+        }
+        None
+    }
+
     fn unit_mut(&mut self, id: usize) -> Option<(&mut Unit, &UnitClass)> {
         let mut k = id.checked_sub(ID_BASE)?;
         for col in &mut self.columns {
@@ -1052,6 +1093,16 @@ fn unit_class(
             let offs = m.w_axis.truncate().as_dvec3();
             // `getChunkVisibilityR`: how far the chunk's geometry reaches from its origin.
             let r = boxes_r(&mesh, bi).unwrap_or(1.0);
+            let gun = get("gunBasedOnThisSection")
+                .filter(|_| sx.get("TrackingOnly").is_none())
+                .map(|section| {
+                    let head = get("GunHeadChunk")
+                        .and_then(|n| find(&n))
+                        .and_then(|i| nodes.get(i))
+                        .map_or(offs, |m| m.w_axis.truncate().as_dvec3());
+                    let yaw = numk("HeadMinYaw").zip(numk("HeadMaxYaw"));
+                    PartGun { section, head, yaw }
+                });
             parts.push(ShipPart {
                 nodes: chunk_nodes,
                 hull: base.to_ascii_lowercase().starts_with("hull"),
@@ -1059,6 +1110,7 @@ fn unit_class(
                 r,
                 stre,
                 vital,
+                gun,
             });
         }
         let strength = parts
@@ -1078,7 +1130,6 @@ fn unit_class(
         parts,
         strength,
         ship_speed,
-        names,
         mesh: Some(mesh),
         gpu: None,
         nodes,

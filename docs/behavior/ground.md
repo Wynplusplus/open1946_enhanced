@@ -133,6 +133,21 @@ field. A battery engages the nearest enemy aircraft within `AttackMaxDistance`, 
   pause of `DelayAfterShoot` seconds.
 - **Fuses**: high-explosive rounds burst after 90–110 % of the predicted time of flight.
 
+**Ship guns** use the same aiming and rate:
+- They are the ship parts with `gunBasedOnThisSection`, except `TrackingOnly` directors. The
+  gun section (in `ships.ini`) gives:
+  - the `Gun` and its reach: `AttackMaxRadius`, else `AttackMaxDistance`; and `AttackMaxHeight`;
+  - `ChainfireTime` and `DelayAfterShoot`;
+  - `FireFastTargets`: 0 engages only slow targets (under 100 km/h, so never aircraft), 1
+    anything, 2 only fast ones. Guns with 0 hold fire against aircraft.
+- The gun stands at its `GunHeadChunk` and moves with the ship.
+- It engages only aircraft:
+  - more than 10 m above it;
+  - inside its traverse, `HeadMinYaw`…`HeadMaxYaw` (from the part's section, else the gun
+    section's) measured from the bow;
+  - between `GunMinPitch` and `GunMaxPitch`.
+- A gun falls silent when its part is destroyed or the ship sinks.
+
 A burst, and any other explosion, damages aircraft nearby. Half the TNT reaching the aircraft
 (`damage.md`, the realistic falloff with the aircraft's radius) strikes its chunk nearest the burst
 with the generic chunk damage.
