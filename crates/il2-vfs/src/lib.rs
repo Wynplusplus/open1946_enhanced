@@ -17,7 +17,7 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Top-level directories that never fall back to loose files.
-const PROTECTED_DIRS: &[&str] = &["3do", "maps", "gui", "cod", "com", "effects", "presets"];
+const PROTECTED_DIRS: &[&str] = &["3do", "maps", "gui", "cod", "com", "effects", "presets", "font"];
 
 #[derive(Clone, Copy, Debug)]
 pub struct Location {

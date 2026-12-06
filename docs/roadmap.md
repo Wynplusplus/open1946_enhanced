@@ -5,7 +5,7 @@ Open items carried forward:
 
 - Name recovery for the remaining ~22% of entries: mostly classes (`cod/…`) whose names the
   game builds at run time (inner classes), and model files no other file names.
-- `0xCA` archives beyond `filesserver.SFS`; the one unidentified protected directory in `vfs.md`.
+
 
 ## M2: world (done)
 Done: land-type texturing, water, sky gradient and fog, map objects (`*.static` houses, tree lines, plates),

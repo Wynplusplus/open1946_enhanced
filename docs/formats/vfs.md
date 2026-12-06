@@ -17,9 +17,9 @@ This is how the `…p.sfs` patch archives override their base archives.
 `open(path)`:
 1. Look up `hash(path)` in the archive table. If found, use it.
 2. If not found, fall back to the real file system, relative to the game directory, **unless**:
-   - the first path component is a protected top-level directory. Known ones: `3do`, `maps`, `gui`, `cod`,
-     `com`, `effects`, `presets`; one more is not yet identified. These are compared via their
-     `LongFN` hash, case-insensitively.
+   - the first path component is a protected top-level directory. They are `3do`, `maps`, `gui`, `cod`,
+     `com`, `effects`, `presets` and `font`, compared via the `LongFN` hash of the path up to
+     the first separator, case-insensitively.
    - the path has no directory component and starts with `.rc`.
 
 So, unlike most games, loose files **cannot override** archived assets in the stock runtime.
