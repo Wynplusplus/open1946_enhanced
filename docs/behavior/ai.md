@@ -759,7 +759,17 @@ target's collision radius `r`.
    holds 20 m behind with speed mode 2. After 600 control steps it breaks off.
 
 OpenIL2 takes engine positions from the `_Engine<n>Smoke` hooks and the collision radius as
-half the larger of span and length. `fighterUnderBomber` (upward-firing guns) is not ported.
+half the larger of span and length. **`fighterUnderBomber`** (upward-firing guns) is not ported, because the runtime cannot reach
+it in practice:
+- It runs instead of `fighterVsBomber` when the attack's target vector `TargV` lies more than
+  100 m below the bomber.
+- No bomber attack type sets such a vector. Type 10 would, but it needs a `TypeJazzPlayer`
+  class, and no aircraft class implements that interface.
+- Wingman attack type 7 (`setWingmanAttackType`, from `wingmanAttacks`) sets `TargV` =
+  (100, 0, −400). Its maneuver 81, though, leads to `ATTACK` (27), the fighter-versus-fighter
+  attack.
+- The vector would reach 63 only in a bomber attack the player ordered (`bFromPlayer`), which
+  skips choosing a new attack type.
 
 ### Wingmen in a fight (`isWingman`, `wingmanAttacks`, `COVER`)
 
