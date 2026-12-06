@@ -181,6 +181,25 @@ impl Look {
         }
     }
 
+    /// Adds the AI gunners keeping watch (`obsDir`): each operable turret raises the factor of
+    /// the side its gun faces at rest by 0.2, up to 2. `dirs` are 1 front, 2 rear, 3 left,
+    /// 4 right.
+    pub fn with_gunners(mut self, dirs: impl Iterator<Item = u8>) -> Look {
+        for d in dirs {
+            let f = match d {
+                1 => &mut self.front,
+                2 => &mut self.rear,
+                3 => &mut self.left,
+                4 => &mut self.right,
+                _ => continue,
+            };
+            if *f < 2.0 {
+                *f += 0.2;
+            }
+        }
+        self
+    }
+
     /// `seekCheck`: hunting a lost target, mostly ahead.
     pub const SEEK: Look = Look {
         front: 3.0,
@@ -326,5 +345,37 @@ mod tests {
         let l = Light::new(12.0, (1943, 6, 21), 50.0, 0, 0.0);
         let at = DVec3::new(0.0, 0.0, 1000.0) + l.to_sun * 1000.0;
         assert!(!l.in_view(DVec3::new(0.0, 0.0, 1000.0), at, false));
+    }
+}
+
+/// `Turret.setObservingDirection`: the side a turret's gun (`Turret<n>B_D0`) faces at rest, from
+/// its azimuth clockwise from the nose: within 45° of the nose front (1), 45–135° right (4),
+/// 225–315° left (3), else rear (2). `dir` is the gun's rest direction in the body frame.
+pub fn obs_dir(dir: glam::DVec3) -> u8 {
+    let yaw = dir.y.atan2(dir.x).to_degrees();
+    let az = (360.0 - yaw).rem_euclid(360.0);
+    if !(45.0..=315.0).contains(&az) {
+        1
+    } else if az > 45.0 && az < 135.0 {
+        4
+    } else if az > 225.0 && az < 315.0 {
+        3
+    } else {
+        2
+    }
+}
+
+#[cfg(test)]
+mod obs_tests {
+    use super::obs_dir;
+    use glam::DVec3;
+
+    #[test]
+    fn sides() {
+        assert_eq!(obs_dir(DVec3::X), 1);
+        assert_eq!(obs_dir(-DVec3::X), 2);
+        // Body y points left.
+        assert_eq!(obs_dir(DVec3::Y), 3);
+        assert_eq!(obs_dir(-DVec3::Y), 4);
     }
 }

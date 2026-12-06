@@ -395,8 +395,18 @@ at a random member of each enemy flight it hasn't seen (`commonCheck`):
 
 - The look factors `m` are 1 each. Fishtailing (88/89) makes rear 2. Looking down (90/91)
   takes the directions in the world frame and makes down 3.
-- Gunners watching a side raise its factor by 0.2 each, up to 2 (`obsDir`). OpenIL2 has no
-  `obsDir` data, so it leaves them at 1.
+- Gunners watching a side raise its factor by 0.2 each, up to 2 (`obsDir`):
+  - Only the AI gunners of operable turrets count. OpenIL2 counts a turret whose guns still
+    have rounds.
+  - A turret's side (`setObservingDirection`) is the direction its gun chunk `Turret<n>B_D0`
+    faces at rest, as an azimuth clockwise from the nose:
+
+    | Azimuth | Side |
+    |---|---|
+    | within 45° of the nose | front |
+    | 45–135° | right |
+    | 225–315° | left |
+    | otherwise | rear |
 - It is noticed when `U(0, 100) ≤ m·(sight·0.3·f + (sight + 1)/2·f·k)`.
 - Then the line must pass these tests (`visCheck`):
   - it is clear of the ground;

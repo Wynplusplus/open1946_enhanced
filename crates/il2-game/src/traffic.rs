@@ -77,6 +77,8 @@ pub struct AiPlane {
 
 pub struct Traffic {
     classes: Vec<ClassAssets>,
+    /// Per class: each turret's watch side (`obsDir`), turret 1 first.
+    obs: HashMap<usize, Vec<u8>>,
     pub planes: Vec<AiPlane>,
     /// The player's side.
     pub player_army: u8,
@@ -220,6 +222,7 @@ impl Traffic {
             .as_deref()
             .map_or(1, |w| wing_army(&armies, w));
         let mut t = Traffic {
+            obs: HashMap::new(),
             classes: Vec::new(),
             planes: Vec::new(),
             player_army,
@@ -468,6 +471,7 @@ impl Traffic {
             assets.gear_chunks.clone(),
         );
         Some(Traffic {
+            obs: HashMap::new(),
             classes: vec![ClassAssets {
                 assets,
                 mesh: Some(mesh),
@@ -952,6 +956,24 @@ impl Traffic {
         }
         let mut seen: Vec<(String, String)> = Vec::new();
         let mut candidates: Vec<(usize, crate::maneuver::Other, String)> = Vec::new();
+        // Each class's turrets and the side their guns watch at rest.
+        for p in &self.planes {
+            let c = &self.classes[p.class].assets;
+            self.obs.entry(p.class).or_insert_with(|| {
+                let names = &c.rig.names;
+                let find = |n: &str| names.iter().position(|s| s.eq_ignore_ascii_case(n));
+                let rest = c.rig.pose(&[]);
+                (1..=9)
+                    .map_while(|k| {
+                        find(&format!("Turret{k}A_D0"))?;
+                        let b = find(&format!("Turret{k}B_D0"))?;
+                        let m = rest.get(b)?;
+                        Some(crate::vis::obs_dir(m.x_axis.truncate().as_dvec3()))
+                    })
+                    .collect::<Vec<u8>>()
+            });
+        }
+        let obs = &self.obs;
         for (n, p) in self.planes.iter_mut().enumerate() {
             p.look += 1;
             if (p.look + n as u32) % 32 != 0 || p.sim.structure.destroyed {
@@ -971,7 +993,19 @@ impl Traffic {
                 let t = members[p.man.rnd.int(0, members.len() as i32 - 1) as usize];
                 let roll = p.man.rnd.range(0.0, 100.0);
                 let m = p.man.get_maneuver();
-                let look = crate::vis::Look::group(m);
+                // Gunners of turrets still able to fight keep watch (`bIsOperable`: its guns
+                // have rounds).
+                let dirs = obs.get(&p.class).map_or(&[][..], |v| &v[..]);
+                let look = crate::vis::Look::group(m).with_gunners(
+                    dirs.iter()
+                        .enumerate()
+                        .filter(|(k, _)| {
+                            p.guns
+                                .iter()
+                                .any(|g| g.trigger == 10 + *k as i32 && g.ammo > 0)
+                        })
+                        .map(|(_, &d)| d),
+                );
                 let seen_t = crate::vis::Seen {
                     pos: t.pos,
                     half_span: t.half_span,
