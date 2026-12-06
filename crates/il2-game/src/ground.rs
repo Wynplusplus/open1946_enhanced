@@ -178,6 +178,60 @@ pub struct Column {
     pub units: Vec<Unit>,
     /// A mission's `[NStationary]` object: one unit that never moves.
     pub fixed: bool,
+    /// Bridges on the road: road distance of the first and last bridge point, the bridge the
+    /// road names and the points themselves; the map bridge it resolves to (`None` until known,
+    /// `Some(None)` if no bridge lies there).
+    bridges: Vec<RoadBridge>,
+}
+
+#[derive(Clone, Debug)]
+struct RoadBridge {
+    a: f64,
+    e: f64,
+    named: usize,
+    pa: DVec2,
+    pe: DVec2,
+    map: Option<Option<usize>>,
+}
+
+/// The map's bridges as columns use them (`objects::MapObjects`).
+pub trait Bridges {
+    /// The deck of bridge `b` at `p`: its height, and whether that part of it is down.
+    fn deck(&self, b: usize, p: DVec2) -> Option<(f64, bool)>;
+    /// Whether some part of bridge `b` is down.
+    fn down(&self, b: usize) -> bool;
+    /// The bridge whose ends lie within `r` m of `p` and `q`, `prefer` first.
+    fn between(&self, p: DVec2, q: DVec2, r: f64, prefer: usize) -> Option<usize>;
+}
+
+/// Bridge crossings of a road (`RoadPath`): two points in a row whose width is negative,
+/// `-(index + 1)` of the map's bridge.
+fn road_bridges(road: &[RoadPoint]) -> Vec<RoadBridge> {
+    let mut out = Vec::new();
+    let mut acc = 0.0;
+    let mut open: Option<(f64, usize, DVec2)> = None;
+    for k in 0..road.len() {
+        if k > 0 {
+            acc += dist(&road[k - 1], &road[k]);
+        }
+        let w = road[k].width;
+        let p = DVec2::new(road[k].x, road[k].y);
+        if w < 0.0 && w == w.trunc() {
+            let idx = (-w) as usize - 1;
+            match open.take() {
+                Some((a, named, pa)) => out.push(RoadBridge {
+                    a,
+                    e: acc,
+                    named,
+                    pa,
+                    pe: p,
+                    map: None,
+                }),
+                None => open = Some((acc, idx, p)),
+            }
+        }
+    }
+    out
 }
 
 pub struct Ground {
@@ -292,6 +346,7 @@ impl Ground {
                 wait_left: 0.0,
                 units,
                 fixed: false,
+                bridges: road_bridges(&c.road),
             };
             // A column starts drawn out behind its first point; a ship starts on it
             // (`BigshipGeneric.setMovablePosition` at mission time 0).
@@ -343,6 +398,7 @@ impl Ground {
                     ship: ShipState::default(),
                 }],
                 fixed: true,
+                bridges: Vec::new(),
             });
         }
         let n: usize = g.columns.iter().map(|c| c.units.len()).sum();
@@ -358,7 +414,7 @@ impl Ground {
                 u.ship.life = 1.0;
             }
         }
-        g.place_all(field);
+        g.place_all(field, None);
         // Moving from the start (ships carry the aircraft on their decks).
         for col in g.columns.iter_mut().filter(|c| !c.fixed) {
             let (i, _) = segment_at(&col.road, col.s);
@@ -390,7 +446,7 @@ impl Ground {
         g
     }
 
-    fn place_all(&mut self, field: &HeightField) {
+    fn place_all(&mut self, field: &HeightField, bridges: Option<&dyn Bridges>) {
         for col in &mut self.columns {
             if col.fixed {
                 for u in &mut col.units {
@@ -408,12 +464,33 @@ impl Ground {
                     back += c.spacing;
                     continue;
                 }
-                let (p, dir) = point_at(&col.road, (col.s - back).max(0.0));
-                let z = if c.ship {
+                let at = (col.s - back).max(0.0);
+                let (p, dir) = point_at(&col.road, at);
+                let mut z = if c.ship {
                     0.0
                 } else {
                     field.height_at(p.x, p.y)
                 };
+                // On a bridge: on its deck, or lost with the part that went down under it
+                // (`BridgeSegmentDestroyed`).
+                if let (Some(br), Some(b)) = (
+                    bridges,
+                    col.bridges
+                        .iter()
+                        .find(|rb| at > rb.a && at < rb.e)
+                        .and_then(|rb| rb.map.flatten()),
+                ) {
+                    if let Some((deck, down)) = br.deck(b, p) {
+                        if down {
+                            if u.alive && std::env::var_os("IL2_TRACE").is_some() {
+                                eprintln!("ground unit lost with bridge {b} at {p:.0?}");
+                            }
+                            u.alive = false;
+                        } else {
+                            z = z.max(deck);
+                        }
+                    }
+                }
                 u.pos = DVec3::new(p.x, p.y, z);
                 u.yaw = dir.y.atan2(dir.x);
                 back += c.spacing;
@@ -422,7 +499,7 @@ impl Ground {
     }
 
     /// Moves every column along its road.
-    pub fn step(&mut self, field: &HeightField, dt: f64) {
+    pub fn step(&mut self, field: &HeightField, bridges: Option<&dyn Bridges>, dt: f64) {
         self.clock += dt;
         // Dead ships start going down (`computeSinkingParams` needs the sea depth).
         let mut rng = crate::weapons::Rng::new(self.clock.to_bits());
@@ -463,6 +540,26 @@ impl Ground {
             }
             let before = col.s;
             col.s = (col.s + speed * dt).min(len);
+            // A column halts short of a bridge that is down (`cantEnterIntoSegment`): the head
+            // waits 10 m before it.
+            if let Some(br) = bridges {
+                for rb in &mut col.bridges {
+                    // Which map bridge the crossing is: the named one if its ends lie at the
+                    // road's bridge points, else whichever does (some shipped missions name
+                    // another index).
+                    let b = *rb
+                        .map
+                        .get_or_insert_with(|| br.between(rb.pa, rb.pe, 200.0, rb.named));
+                    if let Some(b) = b {
+                        if before < rb.e && col.s > rb.a - 10.0 && br.down(b) {
+                            if before < rb.a - 10.0 && std::env::var_os("IL2_TRACE").is_some() {
+                                eprintln!("column {} halts at bridge {b}", col.name);
+                            }
+                            col.s = col.s.min(before.max(rb.a - 10.0));
+                        }
+                    }
+                }
+            }
             // Waits at points passed.
             let mut acc = 0.0;
             for k in 0..col.road.len() {
@@ -481,7 +578,7 @@ impl Ground {
             .iter()
             .flat_map(|c| c.units.iter().map(|u| u.pos))
             .collect();
-        self.place_all(field);
+        self.place_all(field, bridges);
         let mut k = 0;
         for col in &mut self.columns {
             for u in &mut col.units {

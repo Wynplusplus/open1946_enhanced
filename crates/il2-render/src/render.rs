@@ -360,9 +360,18 @@ impl Renderer {
         surface: Option<wgpu::Surface<'static>>,
         config: wgpu::SurfaceConfiguration,
     ) -> Self {
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("request device");
+        // Large maps' terrain meshes outgrow the default 256 MB buffer limit: take what the
+        // adapter offers.
+        let have = adapter.limits();
+        let limits = wgpu::Limits {
+            max_buffer_size: have.max_buffer_size,
+            ..wgpu::Limits::default()
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_limits: limits,
+            ..Default::default()
+        }))
+        .expect("request device");
         if let Some(s) = &surface {
             s.configure(&device, &config);
         }

@@ -1020,7 +1020,11 @@ impl Game {
             if let Some(g) = self.ground.as_mut() {
                 let n = (pb.track.start_time / TICK).ceil() as usize;
                 for _ in 0..n {
-                    g.step(&self.field, pb.track.start_time / n as f64);
+                    g.step(
+                        &self.field,
+                        Some(&self.view.objects),
+                        pb.track.start_time / n as f64,
+                    );
                 }
             }
         }
@@ -1158,7 +1162,7 @@ impl Game {
         if let (true, Some(g)) = (simulate_units, self.ground.as_mut()) {
             let n = (dt / TICK).ceil().max(1.0) as usize;
             for _ in 0..n {
-                g.step(&self.field, dt / n as f64);
+                g.step(&self.field, Some(&self.view.objects), dt / n as f64);
             }
             for &(at, power, _) in &booms {
                 g.explode(at, power, &mut self.combat.rng);
@@ -1557,7 +1561,7 @@ impl Game {
             self.objectives.update(&self.sim, TICK);
             if let Some(g) = self.ground.as_mut() {
                 ground_hits(&mut self.combat, g, &mut self.view);
-                g.step(field, TICK);
+                g.step(field, Some(&self.view.objects), TICK);
             }
             if let Some(t) = self.traffic.as_mut() {
                 let firing = self.combat.guns.iter().any(|g| g.firing && g.trigger < 2);
@@ -2066,7 +2070,7 @@ fn takeoff_test(
         };
         inputs.aileron = (-0.05 * sim.bank_deg() - 0.3 * sim.w.x).clamp(-1.0, 1.0);
         if let Some(g) = ships.as_deref_mut() {
-            g.step(field, TICK);
+            g.step(field, None, TICK);
             if std::env::var_os("IL2_TRACE").is_some()
                 && ((t / TICK).round() as usize).is_multiple_of(33)
             {
@@ -2162,7 +2166,7 @@ fn trap_test(
         let pitch = (sim.ori * DVec3::X).z.asin().to_degrees();
         inputs.elevator = (0.08 * (10.0 - pitch) + 0.3 * sim.w.y).clamp(-1.0, 1.0);
         inputs.aileron = (-0.05 * sim.bank_deg() - 0.3 * sim.w.x).clamp(-1.0, 1.0);
-        ships.step(field, TICK);
+        ships.step(field, None, TICK);
         let v = sim.vel - sim.gear.surface_vel;
         sim.tick(&inputs, &ground::Surface(field, Some(ships)));
         t += TICK;
@@ -2251,7 +2255,7 @@ fn carrier_ai_landing_test(
             eprintln!("  cvland point {} at t={t:.0}", pilot.lcur);
             last_cur = pilot.lcur;
         }
-        ships.step(field, TICK);
+        ships.step(field, None, TICK);
         if pilot.rail {
             sim.ct = inputs;
             pilot.rail_step(&mut sim, g, TICK);
@@ -3019,7 +3023,7 @@ fn main() {
             );
             if let Some(g) = columns.as_mut() {
                 ground_hits(&mut combat, g, &mut view);
-                g.step(&field, TICK);
+                g.step(&field, Some(&view.objects), TICK);
             }
             if let Some(t) = traffic.as_mut() {
                 let firing = combat.guns.iter().any(|g| g.firing && g.trigger < 2);

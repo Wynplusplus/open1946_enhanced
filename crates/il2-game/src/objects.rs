@@ -1225,3 +1225,47 @@ mod tests {
         }
     }
 }
+
+impl crate::ground::Bridges for MapObjects {
+    fn deck(&self, b: usize, p: glam::DVec2) -> Option<(f64, bool)> {
+        let br = self.bridges.get(b)?;
+        let len = br.step.truncate().length();
+        if len < 1e-6 {
+            return None;
+        }
+        let unit = br.step.truncate() / len;
+        // The segment whose span holds `p` along the bridge.
+        let (s, t) = (0..br.pos.len())
+            .map(|s| (s, (p - br.pos[s].truncate()).dot(unit) / len + 0.5))
+            .find(|&(_, t)| (0.0..=1.0).contains(&t))?;
+        let [a, m, c] = br.key_points(s);
+        // Up the ramp to the middle key point, then on to the far end.
+        let ma = ((m - a).truncate().length() / len).clamp(1e-6, 1.0 - 1e-6);
+        let z = if t < ma {
+            a.z + (m.z - a.z) * t / ma
+        } else {
+            m.z + (c.z - m.z) * (t - ma) / (1.0 - ma)
+        };
+        let half = usize::from(t >= 0.5);
+        Some((z, br.life[s][half] <= 0.0))
+    }
+
+    fn down(&self, b: usize) -> bool {
+        self.bridges.get(b).is_some_and(|br| br.damaged)
+    }
+
+    fn between(&self, p: glam::DVec2, q: glam::DVec2, r: f64, prefer: usize) -> Option<usize> {
+        let fits = |b: &Bridge| {
+            let (Some(f), Some(l)) = (b.pos.first(), b.pos.last()) else {
+                return false;
+            };
+            let (f, l) = (f.truncate(), l.truncate());
+            let d = |a: glam::DVec2, b: glam::DVec2| a.distance(b);
+            (d(f, p) < r && d(l, q) < r) || (d(f, q) < r && d(l, p) < r)
+        };
+        if self.bridges.get(prefer).is_some_and(fits) {
+            return Some(prefer);
+        }
+        self.bridges.iter().position(fits)
+    }
+}

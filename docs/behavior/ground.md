@@ -32,6 +32,22 @@ yet. OpenIL2's columns:
   `40·PanzerBodyTop` kg (at least 0.08 kg) destroys a vehicle.
 - Wrecks stay where they were lost, sunk a little and tilted. The rest of the column drives on.
 
+## Bridges on the road (`RoadPath`, `ChiefGround`)
+A road crosses a bridge where two points in a row have a negative width, `-(index + 1)`.
+`index` is the map's bridge, in the order of the map's static file.
+
+Some shipped missions name another index than the bridge lying there. OpenIL2 therefore takes:
+- the named bridge if its end segments lie within 200 m of the two points;
+- else the first bridge that does;
+- else none.
+
+On the crossing:
+- **Height.** Vehicles drive on the deck. It rises up the end segments' ramps to the deck
+  height and back down (the segments' key points, `damage.md` "Bridges").
+- **A bridge with a part down.** The column halts with its head 10 m short of the first
+  bridge point (`cantEnterIntoSegment`), and waits there.
+- **Units on a part that goes down** are lost with it (`BridgeSegmentDestroyed`).
+
 ## Ship damage (`BigshipGeneric`, `ShipGeneric`)
 
 **Strengths** (`StrengthProperties`). Each comes from six numbers in a `ships.ini` section,
