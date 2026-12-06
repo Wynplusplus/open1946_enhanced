@@ -303,6 +303,52 @@ fn roster_country(root: &Path, theater: &str, red: bool) -> String {
     if red { "ru" } else { "de" }.to_owned()
 }
 
+/// The menu font's line height at scale 1 (`hud`), for centring labels.
+const PX_LINE: f32 = 26.0;
+
+/// The original menus' art (`docs/behavior/menus.md`, "Original look"): the background of the
+/// `[window] UIBackground` country (`en`, `ru`, `de`, `jp`; `rnd` picks one of the first three),
+/// normal and wide, and the look-and-feel textures.
+fn gui_art(vfs: &Vfs, root: &Path) -> Vec<(String, il2_render::Image)> {
+    let conf = std::fs::read(root.join("conf.ini")).unwrap_or_default();
+    let conf: String = conf.iter().map(|&b| b as char).collect();
+    let mut country = conf
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("UIBackground="))
+        .map(|v| v.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| "en".into());
+    if !["en", "ru", "de", "jp"].contains(&country.as_str()) {
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        country = ["en", "ru", "de"][(t % 3) as usize].into();
+    }
+    let files = [
+        ("bg", format!("GUI/gui_background_{country}.tga")),
+        ("bg_wide", format!("GUI/wide_gui_background_{country}.tga")),
+        ("basic", "GUI/game/basicelements.tga".into()),
+        ("buttons2", "GUI/game/buttons2.tga".into()),
+        ("static", "GUI/game/staticelements.tga".into()),
+        ("detail", "GUI/game/detail.tga".into()),
+    ];
+    files
+        .iter()
+        .filter_map(|(k, path)| {
+            let d = vfs.read(path).ok()?;
+            let mut img = il2_render::scene::decode_image(&d, path).ok()?;
+            if *k == "detail" {
+                // An 8-bit grey picture that darkens the panel by its value: drawn as black
+                // with the inverse as alpha, blending gives `panel × value`.
+                for px in img.rgba.chunks_mut(4) {
+                    let v = px[3];
+                    px.copy_from_slice(&[0, 0, 0, 255 - v]);
+                }
+            }
+            Some((k.to_string(), img))
+        })
+        .collect()
+}
+
 /// Writes `squadron.dat` and appends the pilots lost to `archive.dat`.
 fn save_roster(dir: &Path, pilots: &[crate::roster::Pilot], gone: &[crate::roster::Pilot]) {
     let _ = std::fs::create_dir_all(dir);
@@ -597,8 +643,10 @@ impl Menu {
             altitude: 4,
             hour: 12,
         };
+        let mut hud = Hud::new(&root.join("lib/fonts/LucidaSansRegular.ttf"));
+        hud.add_images(&gui_art(&vfs, &root));
         Menu {
-            hud: Hud::new(&root.join("lib/fonts/LucidaSansRegular.ttf")),
+            hud,
             root,
             vfs: Arc::new(vfs),
             gui,
@@ -792,8 +840,28 @@ impl Menu {
 
     fn draw(&mut self, w: f32, h: f32) {
         self.hud.begin();
-        self.hud.rect(0.0, 0.0, w, h, [0.12, 0.14, 0.12, 1.0]);
-        self.hud.rect(0.0, 0.0, w, 56.0, [0.06, 0.07, 0.06, 1.0]);
+        if self.screen == Screen::Main && self.hud.has_image("buttons2") {
+            self.draw_main_classic(w, h);
+            if !self.status.is_empty() {
+                let s = self.status.clone();
+                self.hud.text(24.0, h - 36.0, &s, [1.0, 0.6, 0.4, 1.0]);
+            }
+            return;
+        }
+        if self.hud.has_image("basic") {
+            // The original look's background and the full-size dialog panel
+            // (`GUIDialogClient`: 20, 20, 984 × 728 on the 1024 × 768 grid).
+            self.background(w, h);
+            self.panel(
+                w * 20.0 / 1024.0,
+                h * 20.0 / 768.0,
+                w * 984.0 / 1024.0,
+                h * 728.0 / 768.0,
+            );
+        } else {
+            self.hud.rect(0.0, 0.0, w, h, [0.12, 0.14, 0.12, 1.0]);
+            self.hud.rect(0.0, 0.0, w, 56.0, [0.06, 0.07, 0.06, 1.0]);
+        }
         let title = match self.screen {
             Screen::Main => self.s("main.info", "Main Menu"),
             Screen::Single => self.s("single.info", "Single Missions"),
@@ -856,6 +924,274 @@ impl Menu {
                 }
             }
             y += self.hud.line_height() + 24.0;
+        }
+    }
+
+    /// The original main menu (`GUIMainMenu`) on the 1024×768 grid, scaled to the window.
+    fn draw_main_classic(&mut self, w: f32, h: f32) {
+        self.background(w, h);
+        let x1024 = |v: f32| v * w / 1024.0;
+        let y1024 = |v: f32| v * h / 768.0;
+        // The dialog panel (`GUIDialogClient`): bevelled frame, detail texture, bolts.
+        let (px, py, pw, ph) = (x1024(144.0), y1024(80.0), x1024(720.0), y1024(624.0));
+        self.panel(px, py, pw, ph);
+        let gray = [207.0 / 255.0, 208.0 / 255.0, 208.0 / 255.0, 1.0];
+        let m = 12.0;
+        let scale = (h / 768.0).max(0.75) * 0.62;
+        let label = |hud: &mut Hud, x: f32, y: f32, wd: f32, align: u8, s: &str, c: [f32; 4]| {
+            let tw = hud.text_width(s) * scale;
+            let tx = match align {
+                0 => x,
+                1 => x + (wd - tw) * 0.5,
+                _ => x + wd - tw,
+            };
+            hud.text_sized(px + tx, py + y - 0.5 * PX_LINE * scale, s, scale, c);
+        };
+        for (x, y, wd, hgt) in [
+            (32.0, 336.0, 336.0, 0.0),
+            (32.0, 496.0, 336.0, 0.0),
+            (384.0, 32.0, 0.0, 560.0),
+            (400.0, 336.0, 288.0, 0.0),
+            (400.0, 496.0, 288.0, 0.0),
+        ] {
+            let (x0, y0) = (px + x1024(x), py + y1024(y));
+            let (x1, y1) = (
+                x0 + if wd > 0.0 { x1024(wd) } else { 2.0 },
+                y0 + if hgt > 0.0 { y1024(hgt) } else { 2.0 },
+            );
+            self.hud
+                .image("basic", [0.0, 0.0, 1.0, 1.0], x0, y0, x1, y1, gray);
+        }
+        // Buttons: the up and (hovered) down pictures of `buttons2`, 48 px on the 768 grid.
+        let size = 48.0 * h / 768.0;
+        let (cx, cy) = self.cursor;
+        let mut clicked = None;
+        let left = [
+            ("main.SingleMissions", 64.0, 48.0, Some(0)),
+            ("main.PilotCareer", 120.0, 48.0, Some(1)),
+            ("main.Multiplay", 176.0, 48.0, None),
+            ("main.Quick", 232.0, 48.0, Some(3)),
+            ("main.Builder", 288.0, 48.0, None),
+            ("main.Training", 376.0, 192.0, None),
+            ("main.PlayTrack", 457.0, 48.0, Some(4)),
+        ];
+        let right = [
+            ("main.Pilot", 148.0),
+            ("main.Controls", 288.0),
+            ("main.ViewObjects", 376.0),
+            ("main.Credits", 457.0),
+            ("main.Setup", 568.0),
+        ];
+        let mut buttons: Vec<(f32, f32, f32, Option<usize>)> = left
+            .iter()
+            .map(|&(_, y, ty, act)| (56.0, y, ty, act))
+            .collect();
+        buttons.push((120.0, 568.0, 96.0, Some(5)));
+        buttons.extend(right.iter().map(|&(_, y)| (664.0, y, 48.0, None)));
+        for (x, y, ty, act) in buttons {
+            let (bx, by) = (px + x1024(x) - size / 2.0, py + y1024(y) - size / 2.0);
+            let hover = act.is_some() && cx >= bx && cx <= bx + size && cy >= by && cy <= by + size;
+            let tint = if act.is_some() {
+                [1.0; 4]
+            } else {
+                [0.55, 0.55, 0.55, 1.0]
+            };
+            let src_x = if hover { 48.0 } else { 0.0 };
+            self.hud.image(
+                "buttons2",
+                [src_x, ty, 48.0, 48.0],
+                bx,
+                by,
+                bx + size,
+                by + size,
+                tint,
+            );
+            if hover && self.clicked {
+                clicked = act;
+            }
+        }
+        for (k, y, _, act) in left {
+            let t = self.s(k, "");
+            let c = if act.is_some() {
+                gray
+            } else {
+                [0.6, 0.6, 0.6, 1.0]
+            };
+            label(
+                &mut self.hud,
+                x1024(104.0),
+                y1024(y),
+                x1024(256.0),
+                0,
+                &t,
+                c,
+            );
+        }
+        // Quit on its red plate.
+        self.bevel(
+            "red",
+            px + x1024(152.0),
+            py + y1024(560.0) - m,
+            x1024(128.0),
+            y1024(16.0) + 2.0 * m,
+        );
+        let quit = self.s("main.Quit", "Quit");
+        label(
+            &mut self.hud,
+            x1024(168.0),
+            y1024(568.0),
+            x1024(112.0),
+            0,
+            &quit,
+            gray,
+        );
+        // The pilot selector plate and the right-hand column.
+        self.bevel(
+            "black",
+            px + x1024(416.0),
+            py + y1024(40.0),
+            x1024(264.0),
+            y1024(64.0),
+        );
+        let sel = self.s("main.PilotSelector", "");
+        label(
+            &mut self.hud,
+            x1024(416.0),
+            y1024(72.0),
+            x1024(272.0),
+            1,
+            &sel,
+            gray,
+        );
+        for (k, y) in right {
+            let t = self.s(k, "");
+            label(
+                &mut self.hud,
+                x1024(416.0),
+                y1024(y),
+                x1024(200.0),
+                2,
+                &t,
+                [0.6, 0.6, 0.6, 1.0],
+            );
+        }
+        match clicked {
+            Some(0) => self.screen = Screen::Single,
+            Some(1) => {
+                self.screen = Screen::Career;
+                self.sel = [0; 3];
+                self.scroll = [0; 3];
+            }
+            Some(3) => self.screen = Screen::Quick,
+            Some(4) => {
+                self.screen = Screen::Tracks;
+                self.sel = [0; 3];
+                self.scroll = [0; 3];
+            }
+            Some(5) => std::process::exit(0),
+            _ => {}
+        }
+    }
+
+    /// The background picture, stretched over the window (the wide one above 1.5:1).
+    fn background(&mut self, w: f32, h: f32) {
+        let bg = if w / h > 1.5 && self.hud.has_image("bg_wide") {
+            "bg_wide"
+        } else {
+            "bg"
+        };
+        self.hud
+            .image(bg, [0.0, 0.0, 1024.0, 512.0], 0.0, 0.0, w, h, [1.0; 4]);
+    }
+
+    /// `GUIDialogClient`'s panel: the bevel of `basicelements`, the tiled detail texture and
+    /// bolts from `staticelements` around the edge, one per ~156 px.
+    fn panel(&mut self, x: f32, y: f32, w: f32, h: f32) {
+        self.bevel("panel", x, y, w, h);
+        // Detail, one texel per pixel, tiled.
+        let (tw, th) = (128.0, 128.0);
+        let mut ty = 0.0;
+        while ty < h - 6.0 {
+            let mut tx = 0.0;
+            let dh = (h - 6.0 - ty).min(th);
+            while tx < w - 6.0 {
+                let dw = (w - 6.0 - tx).min(tw);
+                self.hud.image(
+                    "detail",
+                    [0.0, 0.0, dw, dh],
+                    x + 3.0 + tx,
+                    y + 3.0 + ty,
+                    x + 3.0 + tx + dw,
+                    y + 3.0 + ty + dh,
+                    [1.0; 4],
+                );
+                tx += tw;
+            }
+            ty += th;
+        }
+        // Bolts: 16 px pictures, centred on the inner edge of the frame.
+        let (l, t) = (15.0, 15.0);
+        let (rx, ry) = (x + l - 8.0, y + t - 8.0);
+        let (rw, rh) = (w - 2.0 * l + 4.0, h - 2.0 * t + 4.0);
+        let nx = ((rw / 156.0).round() as i32).max(1);
+        let ny = ((rh / 156.0).round() as i32).max(1);
+        let mut k = 0;
+        let mut bolt = |hud: &mut Hud, bx: f32, by: f32| {
+            hud.image(
+                "static",
+                [(k % 8) as f32 * 16.0, 32.0, 16.0, 16.0],
+                bx.round(),
+                by.round(),
+                bx.round() + 16.0,
+                by.round() + 16.0,
+                [1.0; 4],
+            );
+            k += 1;
+        };
+        for i in 0..=nx {
+            let bx = rx + i as f32 * rw / nx as f32;
+            bolt(&mut self.hud, bx, ry);
+            bolt(&mut self.hud, bx, ry + rh);
+        }
+        for j in 1..ny {
+            let by = ry + j as f32 * rh / ny as f32;
+            bolt(&mut self.hud, rx, by);
+            bolt(&mut self.hud, rx + rw, by);
+        }
+    }
+
+    /// A bevelled plate from `basicelements` (`GBevel`: outer and inner rectangles; the
+    /// corners keep their size, the edges and middle stretch).
+    fn bevel(&mut self, kind: &str, x: f32, y: f32, w: f32, h: f32) {
+        let (o, i) = match kind {
+            "red" => ([64.0, 192.0, 32.0, 32.0], [69.0, 197.0, 22.0, 22.0]),
+            "black" => ([32.0, 192.0, 32.0, 32.0], [41.0, 201.0, 14.0, 14.0]),
+            _ => ([224.0, 192.0, 32.0, 32.0], [239.0, 207.0, 2.0, 2.0]),
+        };
+        let (l, t) = (i[0] - o[0], i[1] - o[1]);
+        let (r, b) = (o[2] - i[2] - l, o[3] - i[3] - t);
+        let cols = [
+            (o[0], l, x, l),
+            (i[0], i[2], x + l, w - l - r),
+            (i[0] + i[2], r, x + w - r, r),
+        ];
+        let rows = [
+            (o[1], t, y, t),
+            (i[1], i[3], y + t, h - t - b),
+            (i[1] + i[3], b, y + h - b, b),
+        ];
+        for (sy, sh, dy, dh) in rows {
+            for (sx, sw, dx, dw) in cols {
+                self.hud.image(
+                    "basic",
+                    [sx, sy, sw, sh],
+                    dx,
+                    dy,
+                    dx + dw,
+                    dy + dh,
+                    [1.0; 4],
+                );
+            }
         }
     }
 
@@ -965,6 +1301,11 @@ impl Menu {
         let by = h - 80.0;
         if self.button(24.0, by, 200.0, &self.s("quick.BAC", "Back")) {
             self.screen = Screen::Main;
+        }
+        // The DGen campaigns (in the original listed with the career's campaigns).
+        if self.button(244.0, by, 260.0, "Dynamic Campaign") {
+            self.screen = Screen::Dynamic;
+            self.scroll = [0; 3];
         }
         let label = if ours && stage > 0 {
             "Continue"
@@ -1241,7 +1582,7 @@ impl Menu {
         }
         let by = h - 80.0;
         if self.button(24.0, by, 200.0, &self.s("quick.BAC", "Back")) {
-            self.screen = Screen::Main;
+            self.screen = Screen::Career;
         }
         let Some(class) = ours.get(self.dynamic.plane).cloned() else {
             return;

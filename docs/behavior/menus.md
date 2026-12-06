@@ -4,8 +4,49 @@
 `i18n/gui.properties`, or `gui_<lang>.properties` for the language in `IL2_LANG` or `LANG`
 (`de`, `fr`, `pl`, …). Text uses `lib/fonts/LucidaSansRegular.ttf` with Latin-1 and Latin
 Extended-A. A chosen flight runs as a child process (`openil2 --mission …`); the menu window hides
-until it ends. The screens are OpenIL2's own layout; the original's GUI screens and their
-textures are not reproduced.
+until it ends. The main menu reproduces the original's (below). The other screens are OpenIL2's
+own layout, set on the original background and panel.
+
+## Original look
+The runtime's GUI works on a 1024×768 grid scaled to the window: `x1024(v) = v·width/1024`,
+`y1024(v) = v·height/768`. Picture-sized controls (the round buttons) scale with the height
+only (48 grid pixels = `48·height/768`). The look-and-feel textures are in `GUI/game/`:
+- **Background**: `GUI/background_<c>.mat` (`gui_background_<c>.tga`, 1024×512), or
+  `wide_background_<c>` when the window is wider than 1.5:1, stretched over the window. `c` is
+  `conf.ini [window] UIBackground`: `en`, `ru`, `de`, `jp`, or `rnd` (one of the first three at
+  random).
+- **Panel** (`GUIDialogClient`, 20, 20, 984×728 unless a screen sets its own):
+  - a bevel from `basicelements.tga`. A bevel is an outer and an inner rectangle; the corners
+    keep their size, the edges and the middle stretch. The panel's is 224,192 32×32 / 239,207
+    2×2, a dark blue;
+  - `detail.tga` (8-bit grey, 128×128) tiled one texel per pixel inside a 3-pixel margin. The
+    labels are light grey on the panel, so the detail must darken it. OpenIL2 multiplies the
+    panel by the grey value;
+  - bolts: 16×16 pictures from `staticelements.tga` (row 32, eight kinds in turn) along the
+    frame's inner edge, about one per 156 pixels.
+- **Buttons** (`GUIButton`): a 48×48 region of `buttons2.tga`, with the pressed picture 48 to its
+  right. Lamp buttons are at 0,48, the green Training lamp at 0,192, the red Quit lamp at 0,96.
+- **Separators**: `basicelements` texel 0,0 stretched, tinted grey (207, 208, 208), 2 pixels
+  thick.
+- **Plates**: bevels of `basicelements`. Red is 64,192 32×32 / 69,197 22×22; black is
+  32,192 32×32 / 41,201 14×14.
+- **Text**: the runtime draws Windows Arial 10 (`arial10`, bold `arialb10`) in the canvas colour,
+  grey 207,208,208 on panels. OpenIL2 uses the install's Lucida Sans, scaled to match.
+
+Main menu (`GUIMainMenu`): panel 144,80 720×624. The positions below are relative to the panel.
+- Left column: lamps centred at x 56, labels from x 104, for Single Missions (y 64), Pilot
+  Career (120), Multiplay (176), Quick Mission Builder (232), Full Mission Builder (288), Training
+  (376, green lamp) and Play Track (457).
+- Quit: a red lamp at 120,568 and its label on a red plate at 152,548 128×40.
+- Right column: the black Pilot Roster plate at 416,40 264×64, then labels right-aligned to
+  x 616 with lamps at x 664 for Pilot (148), Controls (288), View Objects (376), Credits (457) and
+  Setup (568).
+- Separators: horizontal at y 336 and 496 in both columns, and vertical at x 384.
+
+OpenIL2's own screens answer Single Missions, Pilot Career, Quick Mission Builder, Play Track and
+Quit. The other entries are drawn dimmed and do nothing. Dynamic campaigns are reached from the
+Pilot Career screen, as the original lists DGen campaigns among the careers. A lamp shows its
+pressed picture while the pointer is over it.
 
 ## Single missions
 `Missions/Single/<country>/<aircraft>/*.mis`, three lists (country, aircraft, mission). Each

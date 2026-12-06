@@ -17,6 +17,10 @@ struct Glyph {
 
 pub struct Hud {
     glyphs: HashMap<char, Glyph>,
+    /// Pictures added to the atlas (`add_images`): their texel rectangles in it.
+    images: HashMap<String, [u32; 4]>,
+    /// How much the atlas has grown since the glyphs were placed (solid texel coordinates).
+    solid_scale: [f32; 2],
     line: f32,
     /// Timed messages (text, seconds left).
     messages: Vec<(String, f64)>,
@@ -28,6 +32,8 @@ impl Hud {
     pub fn new(font_path: &std::path::Path) -> Self {
         let mut hud = Hud {
             glyphs: HashMap::new(),
+            images: HashMap::new(),
+            solid_scale: [1.0, 1.0],
             line: PX,
             messages: Vec::new(),
             atlas: None,
@@ -132,13 +138,14 @@ impl Hud {
 
     /// A solid rectangle.
     pub fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, color: [f32; 4]) {
-        let w = 2.0 / ATLAS as f32;
+        let [sx, sy] = self.solid_scale;
+        let a = ATLAS as f32;
         self.quad(
             x0,
             y0,
             x1,
             y1,
-            [0.5 / ATLAS as f32, 0.5 / ATLAS as f32, w, w],
+            [0.5 / a * sx, 0.5 / a * sy, 2.0 / a * sx, 2.0 / a * sy],
             color,
         );
     }
@@ -173,6 +180,110 @@ impl Hud {
     /// Starts a new overlay (menus draw with `rect` and `text`, then `finish`).
     pub fn begin(&mut self) {
         self.verts.clear();
+    }
+
+    /// Adds pictures to the atlas (the menus' art), growing it; the atlas must be uploaded
+    /// again afterwards. Pictures are stacked below the glyphs.
+    pub fn add_images(&mut self, images: &[(String, Image)]) {
+        let Some(old) = self.atlas.take() else { return };
+        let width = images
+            .iter()
+            .map(|i| i.1.width)
+            .max()
+            .unwrap_or(0)
+            .max(old.width);
+        // Shelf packing below the existing content.
+        let (mut x, mut y, mut row) = (0u32, old.height, 0u32);
+        let mut placed = Vec::new();
+        for (name, img) in images {
+            if x + img.width > width {
+                x = 0;
+                y += row;
+                row = 0;
+            }
+            placed.push((name.clone(), [x, y, img.width, img.height]));
+            x += img.width;
+            row = row.max(img.height);
+        }
+        let height = (y + row).max(old.height);
+        let mut rgba = vec![0u8; (width * height * 4) as usize];
+        for r in 0..old.height {
+            let src = &old.rgba[(r * old.width * 4) as usize..][..(old.width * 4) as usize];
+            rgba[(r * width * 4) as usize..][..(old.width * 4) as usize].copy_from_slice(src);
+        }
+        for ((_, img), (_, at)) in images.iter().zip(&placed) {
+            for r in 0..img.height {
+                let src = &img.rgba[(r * img.width * 4) as usize..][..(img.width * 4) as usize];
+                let o = (((at[1] + r) * width + at[0]) * 4) as usize;
+                rgba[o..o + (img.width * 4) as usize].copy_from_slice(src);
+            }
+        }
+        // Normalised coordinates of what was there shrink with the atlas.
+        let (sx, sy) = (
+            old.width as f32 / width as f32,
+            old.height as f32 / height as f32,
+        );
+        for g in self.glyphs.values_mut() {
+            g.uv = [g.uv[0] * sx, g.uv[1] * sy, g.uv[2] * sx, g.uv[3] * sy];
+        }
+        self.solid_scale = [self.solid_scale[0] * sx, self.solid_scale[1] * sy];
+        self.images.extend(placed);
+        self.atlas = Some(Image {
+            width,
+            height,
+            rgba,
+        });
+    }
+
+    /// Whether picture `name` is in the atlas.
+    pub fn has_image(&self, name: &str) -> bool {
+        self.images.contains_key(name)
+    }
+
+    /// Draws the texel rectangle `src` (x, y, width, height) of picture `name` into the screen
+    /// rectangle `x0,y0`–`x1,y1`, tinted by `color`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn image(
+        &mut self,
+        name: &str,
+        src: [f32; 4],
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        color: [f32; 4],
+    ) {
+        let (Some(at), Some(a)) = (self.images.get(name).copied(), self.atlas.as_ref()) else {
+            return;
+        };
+        let (w, h) = (a.width as f32, a.height as f32);
+        let u0 = (at[0] as f32 + src[0].clamp(0.0, at[2] as f32)) / w;
+        let v0 = (at[1] as f32 + src[1].clamp(0.0, at[3] as f32)) / h;
+        let u1 = (at[0] as f32 + (src[0] + src[2]).clamp(0.0, at[2] as f32)) / w;
+        let v1 = (at[1] as f32 + (src[1] + src[3]).clamp(0.0, at[3] as f32)) / h;
+        self.quad(x0, y0, x1, y1, [u0, v0, u1, v1], color);
+    }
+
+    /// Text at `scale` times the normal size, without a shadow.
+    pub fn text_sized(&mut self, x: f32, y: f32, s: &str, scale: f32, color: [f32; 4]) {
+        let mut pen = x;
+        for ch in s.chars() {
+            let Some(g) = self.glyphs.get(&ch) else {
+                continue;
+            };
+            let (uv, size, off, adv) = (g.uv, g.size, g.offset, g.advance);
+            if size[0] > 0.0 {
+                self.quad(
+                    pen + off[0] * scale,
+                    y + off[1] * scale,
+                    pen + (off[0] + size[0]) * scale,
+                    y + (off[1] + size[1]) * scale,
+                    uv,
+                    color,
+                );
+            }
+            pen += adv * scale;
+        }
     }
 
     pub fn finish(&self) -> &[OverlayVertex] {
