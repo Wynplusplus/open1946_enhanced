@@ -17,6 +17,8 @@ pub struct Blast {
     /// The aircraft and node a round struck directly (`chunkName` set): it alone gets the
     /// chunk path; the sphere around the burst then reaches everyone else.
     pub direct: Option<(usize, usize)>,
+    /// Who caused it: 0 the player, 1 + n AI aircraft n (`usize::MAX` unknown).
+    pub owner: usize,
 }
 
 /// The parts a splash hit picks from at random (`partNamesForAll`).
@@ -32,6 +34,8 @@ pub trait Victims {
     fn visible(&self, id: usize, part: &str) -> bool;
     /// `nextDMGLevels(n, chunk)`.
     fn levels(&mut self, id: usize, n: usize, chunk: &str);
+    /// Aircraft `id` is caught by a blast `owner` caused (who damaged it).
+    fn hit_by(&mut self, _id: usize, _owner: usize) {}
     /// TNT into the chunk of node `node` (the runtime's chunk-named explosion).
     fn chunk(&mut self, id: usize, node: usize, tnt: f64);
     /// A splinter through `parts` at `vel` (m/s), as a round of `mass` kg and shot kind.
@@ -91,6 +95,7 @@ pub fn apply(
             if direct.is_none() && (b.radius <= 0.0 || dist - t.radius > b.radius) {
                 continue;
             }
+            v.hit_by(t.id, b.owner);
             if let Some(follow) = explosion(&b, t, direct, dist, v, rng) {
                 queue.push(follow);
             }
@@ -158,6 +163,7 @@ fn explosion(
         radius: b.radius.max(30.0),
         mass: 48.0 * post,
         direct: direct.map(|n| (t.id, n)),
+        owner: b.owner,
     })
 }
 
@@ -260,6 +266,7 @@ mod tests {
             radius: 50.0,
             mass: 250.0,
             direct: None,
+            owner: usize::MAX,
         }
     }
 

@@ -330,6 +330,58 @@ impl<'a> Classes<'a> {
         Some(out)
     }
 
+    /// The score database (`ScoreRegister`'s `ScoreCounter.register` calls): full class name
+    /// (dotted) to its score type (`ScoreItem`: 0 aircraft, 1 tank, … 9 radio) and the
+    /// points for destroying one as an enemy and as a friend. The runtime looks a class up
+    /// through its superclasses.
+    pub fn score_register(&self) -> HashMap<String, (i32, f64, f64)> {
+        let mut pool = self.chain("com.maddox.il2.objects.ScoreRegister");
+        pool.truncate(1);
+        let mut out = HashMap::new();
+        for (_, args) in anim::record_clinit(&pool, &["register"]) {
+            if let (
+                Some(anim::Value::Str(cls)),
+                Some(anim::Value::Num(t)),
+                Some(anim::Value::Num(enemy)),
+                Some(anim::Value::Num(friend)),
+            ) = (args.first(), args.get(1), args.get(2), args.get(3))
+            {
+                out.insert(cls.replace('/', "."), (*t as i32, *enemy, *friend));
+            }
+        }
+        out
+    }
+
+    /// A campaign's awards (`campaign.ini` `awardsClass`, e.g. `il2.game.campaign.AwardsRUfighter`)
+    /// for a best score of `score`: how many the pilot holds (`count`) and their indices
+    /// (`index`, into the country's award list). `None` if the class is not in the install.
+    pub fn awards(&self, class: &str, score: i32) -> Option<(i32, Vec<i32>)> {
+        let full = if class.starts_with("com.") {
+            class.to_owned()
+        } else {
+            format!("com.maddox.{class}")
+        };
+        let pool = self.pool(&full);
+        if pool.is_empty() {
+            return None;
+        }
+        let count = match anim::call_value(&pool, "count", "(I)I", &[anim::Arg::Int(score)]) {
+            Ok(anim::Value::Num(n)) => n as i32,
+            _ => return None,
+        };
+        let index = match anim::call_value(&pool, "index", "(I)[I", &[anim::Arg::Int(score)]) {
+            Ok(anim::Value::List(l)) => l
+                .iter()
+                .filter_map(|v| match v {
+                    anim::Value::Num(n) => Some(*n as i32),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        Some((count, index))
+    }
+
     /// The string constants of a class (e.g. model paths named in its code).
     pub fn class_strings(&self, class: &str) -> Vec<String> {
         let full = if class.starts_with("com.") {

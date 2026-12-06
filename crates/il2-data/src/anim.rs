@@ -1598,6 +1598,20 @@ pub fn call_bool(
     desc: &str,
     args: &[Arg],
 ) -> Result<bool, String> {
+    match call_value(classes, name, desc, args)? {
+        Value::Num(n) => Ok(n != 0.0),
+        _ => Err("no boolean result".into()),
+    }
+}
+
+/// Runs instance method `name desc` of `classes[0]` with `args` and returns its result
+/// (numbers, strings, arrays as lists; lenient: unknown calls answer their defaults).
+pub fn call_value(
+    classes: &[ClassFile],
+    name: &str,
+    desc: &str,
+    args: &[Arg],
+) -> Result<Value, String> {
     let mut m = Machine {
         chain: classes,
         arrays: vec![vec![0.0; 3], vec![0.0; 3]],
@@ -1633,8 +1647,8 @@ pub fn call_bool(
         });
     }
     match m.call(cf, meth, full, 0) {
-        Ok(Some(V::I(i))) => Ok(i != 0),
-        Ok(_) => Err("no boolean result".into()),
+        Ok(Some(v)) => Ok(m.export(&v, 0)),
+        Ok(None) => Ok(Value::Null),
         Err(_) => Err(last_abort()),
     }
 }

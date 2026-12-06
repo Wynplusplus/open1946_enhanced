@@ -275,13 +275,37 @@ fn tracks() -> Vec<PathBuf> {
     v
 }
 
+/// A campaign folder's `campaign.ini` (any letter case).
+fn campaign_ini(dir: &Path) -> Option<Vec<u8>> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .find(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .eq_ignore_ascii_case("campaign.ini")
+        })
+        .and_then(|e| std::fs::read(e.path()).ok())
+}
+
+/// A campaign's `awardsClass` (`[Main]`).
+fn awards_class(dir: &Path) -> Option<String> {
+    let ini = campaign_ini(dir)?;
+    let text: String = ini.iter().map(|&b| b as char).collect();
+    text.lines().find_map(|l| {
+        let (k, v) = l.trim().split_once(char::is_whitespace)?;
+        k.eq_ignore_ascii_case("awardsClass")
+            .then(|| v.trim().to_owned())
+    })
+}
+
 fn campaigns(root: &Path, lang: &Option<String>) -> Vec<Group> {
     let base = root.join("Missions/Campaign");
     let mut out = Vec::new();
     for c in sorted_dirs(&base) {
         let mut items = Vec::new();
         for d in sorted_dirs(&c) {
-            let Ok(ini) = std::fs::read(d.join("campaign.ini")) else {
+            let Some(ini) = campaign_ini(&d) else {
                 continue;
             };
             let text: String = ini.iter().map(|&b| b as char).collect();
@@ -329,13 +353,51 @@ fn campaigns(root: &Path, lang: &Option<String>) -> Vec<Group> {
     out
 }
 
-/// The pilot's progress: campaign directory (install-relative) and the next stage.
+/// The pilot's progress: campaign directory (install-relative) and the next stage, and the
+/// runtime's campaign record (`docs/behavior/campaign.md`, "Score, rank and awards").
 #[derive(Default)]
 struct Career {
     campaign: String,
     stage: usize,
     flown: u32,
     won: u32,
+    /// Total score, the score at the last promotion, the best score (for awards), rank 0..6.
+    score: i32,
+    score_rank: i32,
+    score_award: i32,
+    rank: i32,
+    /// Enemy aircraft (shared ones half) and ground units destroyed, friends destroyed.
+    air: f64,
+    ground: u32,
+    friendly: u32,
+}
+
+/// Score between promotions (`Campaign.rankStep`).
+const RANK_STEP: i32 = 1200;
+
+impl Career {
+    /// `Campaign.currentMissionComplete` with the total score `score` after a successful
+    /// mission: promotion by one rank per 1200 points over the score at the last promotion,
+    /// up to rank 6.
+    fn mission_complete(&mut self, score: i32, air: f64, ground: u32, friendly: u32) {
+        self.score = score;
+        self.air += air;
+        self.ground += ground;
+        self.friendly += friendly;
+        if score >= self.score_rank + RANK_STEP {
+            let rank = self.rank + (score - self.score_rank) / RANK_STEP;
+            if rank >= 6 {
+                if self.rank < 6 {
+                    self.score_rank = score;
+                }
+                self.rank = 6;
+            } else {
+                self.score_rank += (rank - self.rank) * RANK_STEP;
+                self.rank = rank;
+            }
+        }
+        self.score_award = self.score_award.max(score);
+    }
 }
 
 fn career_path() -> PathBuf {
@@ -354,6 +416,13 @@ fn load_career() -> Career {
             "stage" => c.stage = v.parse().unwrap_or(0),
             "flown" => c.flown = v.parse().unwrap_or(0),
             "won" => c.won = v.parse().unwrap_or(0),
+            "score" => c.score = v.parse().unwrap_or(0),
+            "score_rank" => c.score_rank = v.parse().unwrap_or(0),
+            "score_award" => c.score_award = v.parse().unwrap_or(0),
+            "rank" => c.rank = v.parse().unwrap_or(0),
+            "air" => c.air = v.parse().unwrap_or(0.0),
+            "ground" => c.ground = v.parse().unwrap_or(0),
+            "friendly" => c.friendly = v.parse().unwrap_or(0),
             _ => {}
         }
     }
@@ -368,8 +437,19 @@ fn save_career(c: &Career) {
     let _ = std::fs::write(
         p,
         format!(
-            "campaign {}\nstage {}\nflown {}\nwon {}\n",
-            c.campaign, c.stage, c.flown, c.won
+            "campaign {}\nstage {}\nflown {}\nwon {}\nscore {}\nscore_rank {}\nscore_award {}\n\
+             rank {}\nair {}\nground {}\nfriendly {}\n",
+            c.campaign,
+            c.stage,
+            c.flown,
+            c.won,
+            c.score,
+            c.score_rank,
+            c.score_award,
+            c.rank,
+            c.air,
+            c.ground,
+            c.friendly
         ),
     );
 }
@@ -419,6 +499,8 @@ pub struct Menu {
     /// Per aircraft class: side, fighter, a loadout with bombs.
     plane_info: std::cell::RefCell<HashMap<String, (u8, bool, Option<String>)>>,
     fms: Option<il2_data::FlightModels>,
+    /// The career's awards for (campaign, best score).
+    awards_cache: Option<((String, i32), Vec<i32>)>,
 }
 
 impl Menu {
@@ -487,6 +569,7 @@ impl Menu {
             },
             plane_info: Default::default(),
             fms: None,
+            awards_cache: None,
         }
     }
 
@@ -794,6 +877,13 @@ impl Menu {
         };
         self.hud.text(bx, y, &progress, [0.95, 0.8, 0.45, 1.0]);
         y += self.hud.line_height() * 1.5;
+        if ours {
+            for l in self.career_lines(&dir) {
+                self.hud.text(bx, y, &l, [0.9, 0.9, 0.82, 1.0]);
+                y += self.hud.line_height();
+            }
+            y += self.hud.line_height() * 0.5;
+        }
         for l in self
             .wrap(&about, (w - bx - 24.0).max(200.0))
             .iter()
@@ -827,6 +917,64 @@ impl Menu {
             let mission = format!("{dir}/{}", alts[pick]);
             self.launch_with(&["--mission".into(), mission], true);
         }
+    }
+
+    /// The career's rank, score, kills and awards (names from the country folder's
+    /// `rank.properties` and `award.properties`, awards from the campaign's `awardsClass`).
+    fn career_lines(&mut self, dir: &str) -> Vec<String> {
+        let c = &self.career;
+        let path = self.root.join(dir);
+        let country = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        let lang = language();
+        let ranks = properties_file(&country.join("rank"), &lang);
+        let award_names = properties_file(&country.join("award"), &lang);
+        let rank = ranks
+            .get(&c.rank.to_string())
+            .map(|s| s.trim().to_owned())
+            .unwrap_or_else(|| format!("rank {}", c.rank));
+        let mut out = vec![
+            format!("{rank}   score {}", c.score),
+            format!(
+                "Destroyed: {} aircraft, {} ground units   friendly losses {}",
+                c.air, c.ground, c.friendly
+            ),
+        ];
+        let key = (dir.to_owned(), c.score_award);
+        let cached = self
+            .awards_cache
+            .as_ref()
+            .filter(|a| a.0 == key)
+            .map(|a| a.1.clone());
+        let awards = match cached {
+            Some(a) => a,
+            None => {
+                if self.fms.is_none() {
+                    self.fms = il2_data::FlightModels::open(&self.vfs).ok();
+                }
+                let got = match (&self.fms, awards_class(&path)) {
+                    (Some(f), Some(class)) => il2_data::Classes::new(&self.vfs, &f.keys)
+                        .awards(&class, key.1)
+                        .map(|(_, idx)| idx)
+                        .unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+                self.awards_cache = Some((key, got.clone()));
+                got
+            }
+        };
+        if !awards.is_empty() {
+            let names: Vec<String> = awards
+                .iter()
+                .map(|i| {
+                    award_names
+                        .get(&i.to_string())
+                        .map(|s| s.trim().to_owned())
+                        .unwrap_or_else(|| format!("award {i}"))
+                })
+                .collect();
+            out.push(format!("Awards: {}", names.join(", ")));
+        }
+        out
     }
 
     /// Side, fighter, bomb loadout of an aircraft class (cached; needs the flight models' keys).
@@ -1410,6 +1558,30 @@ impl Menu {
         if career {
             self.career.flown += 1;
             if success {
+                let num = |k: &str| -> Vec<f64> {
+                    text.lines()
+                        .find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix(' ')))
+                        .map(|r| {
+                            r.split_whitespace()
+                                .filter_map(|x| x.parse().ok())
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                let score = num("score").first().copied().unwrap_or(0.0) as i32;
+                let kills = num("kills");
+                let friendly = num("friendly").first().copied().unwrap_or(0.0) as u32;
+                let rank = self.career.rank;
+                self.career.mission_complete(
+                    self.career.score + score,
+                    kills.first().copied().unwrap_or(0.0),
+                    kills.get(1).copied().unwrap_or(0.0) as u32,
+                    friendly,
+                );
+                self.status += &format!("   Score {score:+}");
+                if self.career.rank > rank {
+                    self.status += "   Promoted!";
+                }
                 self.career.won += 1;
                 self.career.stage += 1;
             }
@@ -1515,4 +1687,25 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
     r.set_overlay(menu.hud.finish());
     let px = r.screenshot(glam::Mat4::IDENTITY, 1.0, None, &[], &[], None);
     image::save_buffer(out, &px, w, h, image::ExtendedColorType::Rgba8).expect("png");
+}
+
+#[cfg(test)]
+mod career_tests {
+    use super::Career;
+
+    #[test]
+    fn promotion_and_cap() {
+        let mut c = Career::default();
+        c.mission_complete(1100, 1.0, 2, 0);
+        assert_eq!((c.rank, c.score_rank), (0, 0));
+        c.mission_complete(2500, 0.5, 0, 0);
+        assert_eq!((c.rank, c.score_rank), (2, 2400));
+        c.mission_complete(3500, 0.0, 0, 0);
+        assert_eq!(c.rank, 2);
+        c.mission_complete(20000, 0.0, 0, 0);
+        assert_eq!((c.rank, c.score_rank), (6, 20000));
+        c.mission_complete(15000, 0.0, 0, 0);
+        assert_eq!((c.rank, c.score_award), (6, 20000));
+        assert_eq!((c.air, c.ground), (1.5, 2));
+    }
 }

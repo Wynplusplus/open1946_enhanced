@@ -44,6 +44,8 @@ struct UnitClass {
     parts: Vec<ShipPart>,
     strength: Option<Strength>,
     ship_speed: f64,
+    /// Its score entry (`ScoreRegister`).
+    score: Option<(i32, f64, f64)>,
 }
 
 /// `StrengthProperties`: a shot's least energy (J) and the energy that does full damage, and the
@@ -173,6 +175,10 @@ pub struct Unit {
     pub yaw_rate: f64,
     gpu: Option<GpuMesh>,
     ship: ShipState,
+    /// Who last damaged it (0 the player, 1 + n AI aircraft n), and whether its death has
+    /// been credited.
+    hit_by: Option<usize>,
+    credited: bool,
 }
 
 pub struct Column {
@@ -358,6 +364,7 @@ impl Ground {
         let technics = ini(vfs, "com/maddox/il2/objects/technics.ini");
         let ships = ini(vfs, "com/maddox/il2/objects/ships.ini");
         let classes_db = il2_data::Classes::new(vfs, &fms.keys);
+        let score_db = crate::score::ScoreDb::new(&classes_db);
         let mesh_key = match season {
             "winter" => "MeshWinter",
             "desert" => "MeshDesert",
@@ -390,7 +397,11 @@ impl Ground {
                 let class = class.trim().to_owned();
                 g.actors.push((actor_kind(&class), None));
                 let idx = *by_name.entry(class.clone()).or_insert_with(|| {
-                    let uc = unit_class(vfs, &classes_db, &technics, &ships, &class, mesh_key)?;
+                    let uc = unit_class(vfs, &classes_db, &technics, &ships, &class, mesh_key)
+                        .map(|uc| UnitClass {
+                            score: score_db.lookup(&classes_db, &class),
+                            ..uc
+                        })?;
                     g.classes.push(uc);
                     Some(g.classes.len() - 1)
                 });
@@ -406,6 +417,8 @@ impl Ground {
                         yaw_rate: 0.0,
                         gpu: None,
                         ship: ShipState::default(),
+                        hit_by: None,
+                        credited: false,
                     });
                 }
             }
@@ -451,7 +464,12 @@ impl Ground {
             }
             let class = format!("com.maddox.il2.objects.{}", st.class);
             let idx = *by_name.entry(class.clone()).or_insert_with(|| {
-                let uc = unit_class(vfs, &classes_db, &technics, &ships, &class, mesh_key)?;
+                let uc = unit_class(vfs, &classes_db, &technics, &ships, &class, mesh_key).map(
+                    |uc| UnitClass {
+                        score: score_db.lookup(&classes_db, &class),
+                        ..uc
+                    },
+                )?;
                 g.classes.push(uc);
                 Some(g.classes.len() - 1)
             });
@@ -484,6 +502,8 @@ impl Ground {
                     yaw_rate: 0.0,
                     gpu: None,
                     ship: ShipState::default(),
+                    hit_by: None,
+                    credited: false,
                 }],
                 fixed: true,
                 alert: 0.0,
@@ -1411,6 +1431,7 @@ impl Ground {
         node: usize,
         dir: DVec3,
         e: f64,
+        owner: usize,
         rng: &mut crate::weapons::Rng,
     ) -> Option<DVec3> {
         let clock = self.clock;
@@ -1419,6 +1440,7 @@ impl Ground {
         if !u.alive {
             return None;
         }
+        u.hit_by = Some(owner);
         if !c.ship {
             // OpenIL2: a round that can pierce the top armour kills one time in four.
             if e > 1.5e8 * c.armour * c.armour && rng.uniform() < 0.25 {
@@ -1557,7 +1579,13 @@ impl Ground {
     }
 
     /// A blast of `power` kg TNT at `at`; returns the units it destroyed.
-    pub fn explode(&mut self, at: DVec3, power: f64, rng: &mut crate::weapons::Rng) -> Vec<DVec3> {
+    pub fn explode(
+        &mut self,
+        at: DVec3,
+        power: f64,
+        owner: usize,
+        rng: &mut crate::weapons::Rng,
+    ) -> Vec<DVec3> {
         let mut out = Vec::new();
         let clock = self.clock;
         let hp_div = self.hp_div;
@@ -1572,9 +1600,12 @@ impl Ground {
                     if d > 1000.0 {
                         continue;
                     }
-                    if let Some(k) = ship_blast(u, c, at, power, hp_div, clock, rng) {
-                        out.push(k);
+                    let before = ship_health(u);
+                    let k = ship_blast(u, c, at, power, hp_div, clock, rng);
+                    if ship_health(u) != before {
+                        u.hit_by = Some(owner);
                     }
+                    out.extend(k);
                     continue;
                 }
                 if d > 200.0 {
@@ -1582,8 +1613,24 @@ impl Ground {
                 }
                 let got = crate::damage::received_power_realistic(power, d, 3.0);
                 if got > (40.0 * c.armour).max(0.08) {
+                    u.hit_by = Some(owner);
                     u.alive = false;
                     out.push(u.pos);
+                }
+            }
+        }
+        out
+    }
+
+    /// Units destroyed since the last call: army, score entry (`ScoreRegister`) and who
+    /// destroyed it.
+    pub fn take_deaths(&mut self) -> Vec<(u8, Option<(i32, f64, f64)>, Option<usize>)> {
+        let mut out = Vec::new();
+        for col in &mut self.columns {
+            for u in &mut col.units {
+                if !u.alive && !u.credited {
+                    u.credited = true;
+                    out.push((col.army, self.classes[u.class].score, u.hit_by));
                 }
             }
         }
@@ -1927,6 +1974,7 @@ fn unit_class(
         armour,
         armoured,
         deck,
+        score: None,
     })
 }
 
@@ -2102,6 +2150,14 @@ fn injure(
         return kill_ship(u, clock);
     }
     None
+}
+
+/// A ship's damage so far (to see whether a blow told).
+fn ship_health(u: &Unit) -> (f64, f64) {
+    (
+        u.ship.life,
+        u.ship.parts.iter().map(|p| p.0 + p.1 as f64).sum(),
+    )
 }
 
 fn kill_ship(u: &mut Unit, _clock: f64) -> Option<DVec3> {

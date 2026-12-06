@@ -28,6 +28,7 @@ mod objectives;
 mod objects;
 mod particles;
 mod roads;
+mod score;
 mod sky;
 mod smoke;
 mod track;
@@ -378,6 +379,11 @@ fn aircraft_blasts(
                     .is_some_and(|t| t.part_visible(id - 1, part))
             }
         }
+        fn hit_by(&mut self, id: usize, owner: usize) {
+            if let (true, Some(t)) = (id > 0, self.traffic.as_deref_mut()) {
+                t.hit_by(id - 1, owner);
+            }
+        }
         fn levels(&mut self, id: usize, n: usize, chunk: &str) {
             if id == 0 {
                 self.af.next_dmg_levels(self.sim, n, chunk);
@@ -431,6 +437,33 @@ fn aircraft_blasts(
     });
 }
 
+/// Credits the aircraft and ground units destroyed this step to the player (`army`), when
+/// the player had a hand in it (`ScoreCounter`).
+fn credit_deaths(
+    tally: &mut score::Tally,
+    traffic: Option<&mut traffic::Traffic>,
+    ground: Option<&mut ground::Ground>,
+    army: u8,
+) {
+    let trace = std::env::var_os("IL2_TRACE").is_some();
+    if let Some(t) = traffic {
+        for (n, a, entry, killer, assist) in t.take_deaths() {
+            if trace && (killer == Some(0) || assist == Some(0)) {
+                eprintln!("score: aircraft {n} destroyed (killer {killer:?}, assist {assist:?})");
+            }
+            tally.credit(entry, a != army && a != 0, killer, assist);
+        }
+    }
+    if let Some(g) = ground {
+        for (a, entry, killer) in g.take_deaths() {
+            if trace && killer == Some(0) {
+                eprintln!("score: ground unit destroyed, entry {entry:?}");
+            }
+            tally.credit(entry, a != army && a != 0, killer, None);
+        }
+    }
+}
+
 /// Gunfire and blasts on ground units; destroyed ones burst into flames.
 fn ground_hits(combat: &mut Combat, ground: &mut ground::Ground, view: &mut view::WorldView) {
     let mut killed = Vec::new();
@@ -442,13 +475,13 @@ fn ground_hits(combat: &mut Combat, ground: &mut ground::Ground, view: &mut view
             let ty = b.ty();
             let v = b.vel.length();
             let e = 0.5 * ty.mass * v * v;
-            if let Some(at) = ground.shot(*id, *node, b.vel, e, &mut combat.rng) {
+            if let Some(at) = ground.shot(*id, *node, b.vel, e, b.owner, &mut combat.rng) {
                 killed.push(at);
             }
         }
     }
-    for &(at, power) in &combat.tick_booms {
-        killed.extend(ground.explode(at, power, &mut combat.rng));
+    for &(at, power, owner) in &combat.tick_booms {
+        killed.extend(ground.explode(at, power, owner, &mut combat.rng));
     }
     for at in killed {
         eprintln!("ground unit destroyed at {:.0?}", at);
@@ -495,6 +528,7 @@ fn apply_aircraft_hits(
             player_jams.extend(jams);
         } else if *id < ground::ID_BASE {
             if let Some(t) = traffic.as_deref_mut() {
+                t.hit_by(id - 1, b.owner);
                 t.bullet(id - 1, parts, b.vel, ty.mass, ty.shot_type());
             }
         }
@@ -602,12 +636,15 @@ struct Combat {
     hits: Vec<(weapons::Bullet, weapons::Hit)>,
     /// Explosions of the last steps (point, kg TNT), for sound.
     booms: Vec<(DVec3, f64)>,
-    /// Explosions of the last step only (bombs, rockets, shells), for ground units.
-    tick_booms: Vec<(DVec3, f64)>,
+    /// Explosions of the last step only (bombs, rockets, shells), for ground units, with who
+    /// caused them (0 the player, 1 + n AI aircraft n).
+    tick_booms: Vec<(DVec3, f64, usize)>,
     /// The same explosions with their kind, reach and mass, for aircraft (`blast`).
     blasts: Vec<blast::Blast>,
     /// All explosions since the track recorder last looked.
     boom_log: Vec<(DVec3, f64)>,
+    /// What the player destroyed (`score`).
+    tally: score::Tally,
 }
 
 impl Combat {
@@ -623,6 +660,7 @@ impl Combat {
             tick_booms: Vec::new(),
             blasts: Vec::new(),
             boom_log: Vec::new(),
+            tally: score::Tally::default(),
         }
     }
 
@@ -650,6 +688,7 @@ impl Combat {
             // Gun recoil acts on the aircraft.
             sim.vel += sim.ori * recoil / sim.mass();
         }
+        let before = self.projectiles.len();
         weapons::release(
             &mut self.stores,
             triggers,
@@ -660,6 +699,9 @@ impl Combat {
             &mut self.rng,
             &mut self.projectiles,
         );
+        for q in &mut self.projectiles[before..] {
+            q.owner = 0;
+        }
         self.blasts.clear();
         let booms = weapons::fly(
             &mut self.projectiles,
@@ -669,7 +711,7 @@ impl Combat {
             &mut self.rng,
             Some(&mut self.blasts),
         );
-        for &(at, power, killed) in &booms {
+        for &(at, power, killed, _) in &booms {
             eprintln!(
                 "explosion of {power:.1} kg TNT at {:.0?}: {killed} objects destroyed",
                 at
@@ -687,10 +729,13 @@ impl Combat {
         );
         let fx = &mut view.effects;
         self.tick_booms.clear();
-        self.tick_booms
-            .extend(booms.iter().map(|&(at, power, _)| (at, power)));
+        self.tick_booms.extend(
+            booms
+                .iter()
+                .map(|&(at, power, _, owner)| (at, power, owner)),
+        );
         self.boom_log
-            .extend(booms.iter().map(|&(at, power, _)| (at, power)));
+            .extend(booms.iter().map(|&(at, power, _, _)| (at, power)));
         for (b, h) in &self.hits {
             let ty = b.ty();
             if ty.power > 0.0 && ty.power_radius > 0.0 {
@@ -700,7 +745,8 @@ impl Combat {
                     | weapons::Hit::Aircraft(_, _, p, _)
                     | weapons::Hit::Air(p) => *p,
                 };
-                self.tick_booms.push((at, ty.power + 0.03 * ty.mass));
+                self.tick_booms
+                    .push((at, ty.power + 0.03 * ty.mass, b.owner));
                 // A round that struck an aircraft explodes in the chunk it hit.
                 let direct = match h {
                     weapons::Hit::Aircraft(id, node, _, _) => Some((*id, *node)),
@@ -713,10 +759,11 @@ impl Combat {
                     radius: ty.power_radius,
                     mass: ty.mass,
                     direct,
+                    owner: b.owner,
                 });
             }
         }
-        for &(at, power, _) in &booms {
+        for &(at, power, _, _) in &booms {
             self.booms.push((at, power));
             particles::impact(
                 fx,
@@ -1268,12 +1315,12 @@ impl Game {
                 .as_ref()
                 .is_some_and(|pb| pb.track.mission_actors.is_some());
             if !replayed {
-                for &(at, power, _) in &booms {
-                    g.explode(at, power, &mut self.combat.rng);
+                for &(at, power, _, _) in &booms {
+                    g.explode(at, power, usize::MAX, &mut self.combat.rng);
                 }
             }
         }
-        for (at, power, _) in booms {
+        for (at, power, _, _) in booms {
             particles::impact(
                 &mut self.view.effects,
                 at,
@@ -1643,9 +1690,9 @@ impl Game {
                 &mut self.combat.rng,
                 &|p| ships.and_then(|g| g.ship_at(p)),
             );
-            for &(at, power, killed) in &booms {
+            for &(at, power, killed, owner) in &booms {
                 eprintln!("torpedo explosion of {power:.1} kg TNT at {at:.0?}: {killed} objects destroyed");
-                self.combat.tick_booms.push((at, power));
+                self.combat.tick_booms.push((at, power, owner));
                 self.combat.boom_log.push((at, power));
             }
             let jams = apply_aircraft_hits(
@@ -1744,6 +1791,12 @@ impl Game {
                 &mut self.trails,
             );
             self.objectives.update(&self.sim, TICK);
+            credit_deaths(
+                &mut self.combat.tally,
+                self.traffic.as_mut(),
+                self.ground.as_mut(),
+                self.player_army,
+            );
             if let Some(g) = self.ground.as_mut() {
                 ground_hits(&mut self.combat, g, &mut self.view);
                 g.step(field, Some(&self.view.objects), TICK);
@@ -1771,7 +1824,7 @@ impl Game {
                 for (at, power) in std::mem::take(&mut t.booms) {
                     eprintln!("aircraft explosion of {power:.1} kg TNT at {at:.0?}");
                     if let Some(g) = self.ground.as_mut() {
-                        for k in g.explode(at, power, &mut self.combat.rng) {
+                        for k in g.explode(at, power, usize::MAX, &mut self.combat.rng) {
                             eprintln!("ground unit destroyed at {k:.0?}");
                         }
                     }
@@ -3230,6 +3283,8 @@ fn main() {
                 &mut combat,
                 &mut trails,
             );
+            let army = traffic.as_ref().map_or(1, |t| t.player_army);
+            credit_deaths(&mut combat.tally, traffic.as_mut(), columns.as_mut(), army);
             if let Some(g) = columns.as_mut() {
                 ground_hits(&mut combat, g, &mut view);
                 g.step(&field, Some(&view.objects), TICK);
@@ -3261,10 +3316,13 @@ fn main() {
             eprintln!("{m}");
         }
         if let Some(path) = &args.result {
+            let army = traffic.as_ref().map_or(1, |t| t.player_army);
+            credit_deaths(&mut combat.tally, traffic.as_mut(), columns.as_mut(), army);
             let met = tracker.judge(traffic.as_ref(), columns.as_ref(), &view.objects);
             let _ = std::fs::write(
                 path,
-                objectives::report(&tracker, &met, sim.structure.destroyed),
+                objectives::report(&tracker, &met, sim.structure.destroyed)
+                    + &objectives::score_report(&tracker, &met, &combat.tally, &sim),
             );
         }
         if let (Some(t), true) = (traffic.as_ref(), std::env::var_os("IL2_TRACE").is_some()) {
@@ -3547,12 +3605,19 @@ fn main() {
         }
     }
     if let Some(path) = &args.result {
+        credit_deaths(
+            &mut game.combat.tally,
+            game.traffic.as_mut(),
+            game.ground.as_mut(),
+            game.player_army,
+        );
         let met = game.objectives.judge(
             game.traffic.as_ref(),
             game.ground.as_ref(),
             &game.view.objects,
         );
-        let report = objectives::report(&game.objectives, &met, game.sim.structure.destroyed);
+        let report = objectives::report(&game.objectives, &met, game.sim.structure.destroyed)
+            + &objectives::score_report(&game.objectives, &met, &game.combat.tally, &game.sim);
         if let Err(e) = std::fs::write(path, report) {
             eprintln!("result {}: {e}", path.display());
         }
@@ -3658,7 +3723,7 @@ fn bomb_test(
             &mut bullets,
             &mut projectiles,
         );
-        for (at, power, _) in
+        for (at, power, _, _) in
             weapons::fly(&mut projectiles, TICK, &field, &mut objects, &mut rng, None)
         {
             out += &format!(

@@ -113,6 +113,24 @@ impl Tracker {
     }
 }
 
+/// The score lines of the flight report (`docs/behavior/campaign.md`, "Score"): `score <n>`,
+/// `kills <aircraft> <ground>` (shared aircraft count half) and `friendly <n>`.
+pub fn score_report(t: &Tracker, met: &[bool], tally: &crate::score::Tally, sim: &Sim) -> String {
+    let objectives: Vec<(i32, bool)> = t
+        .objectives
+        .iter()
+        .zip(met)
+        .map(|(o, &m)| (o.importance as i32, m))
+        .collect();
+    let dead = sim.systems.crew.first().is_some_and(|&w| w >= 100);
+    let score = tally.score(&objectives, dead, sim.systems.bailing_out);
+    let (air, ground) = tally.kills();
+    format!(
+        "score {score}\nkills {air} {ground}\nfriendly {}\n",
+        tally.friend.len()
+    )
+}
+
 /// The flight's outcome as the menu reads it: `result success|failure`, then one line per
 /// objective (`objective <kind> <importance> <met>`).
 pub fn report(t: &Tracker, met: &[bool], player_lost: bool) -> String {

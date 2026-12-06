@@ -552,6 +552,8 @@ pub struct Projectile {
     pub gyro_set: f32,
     gyro: f32,
     turn: f32,
+    /// Who released it: 0 the player, 1 + n AI aircraft n (`usize::MAX` unknown).
+    pub owner: usize,
 }
 
 impl Projectile {
@@ -727,6 +729,7 @@ pub fn release(
             v_body.z -= 3.5;
             let v = ori * v_body;
             out.push(Projectile {
+                owner: usize::MAX,
                 spec: sp.clone(),
                 pos: at,
                 prev: at,
@@ -757,6 +760,7 @@ pub fn release(
                 0.0
             };
             out.push(Projectile {
+                owner: usize::MAX,
                 spec: sp.clone(),
                 pos: at,
                 prev: at,
@@ -795,6 +799,7 @@ pub fn release(
             let mass = sp.mass * (1.0 + 0.06 * rng.uniform());
             let vel = vel + fwd * sp.torpedo.as_ref().map_or(0.0, |t| t.starting_speed);
             out.push(Projectile {
+                owner: usize::MAX,
                 spec: sp.clone(),
                 pos: at,
                 prev: at,
@@ -831,7 +836,7 @@ pub fn fly(
     objects: &mut crate::objects::MapObjects,
     rng: &mut Rng,
     mut blasts: Option<&mut Vec<crate::blast::Blast>>,
-) -> Vec<(DVec3, f64, usize)> {
+) -> Vec<(DVec3, f64, usize, usize)> {
     let mut booms = Vec::new();
     let mut i = 0;
     while i < projectiles.len() {
@@ -850,7 +855,7 @@ pub fn fly(
             let lost = p.guide.as_ref().is_some_and(|g| !g.here);
             if lost || p.t > sp.time_life {
                 let at = p.pos;
-                booms.push((at, sp.power, 0));
+                booms.push((at, sp.power, 0, p.owner));
                 if let Some(b) = blasts.as_deref_mut() {
                     b.push(crate::blast::Blast {
                         at,
@@ -859,6 +864,7 @@ pub fn fly(
                         radius: if sp.radius > 0.0 { sp.radius } else { 150.0 },
                         mass: p.mass,
                         direct: None,
+                        owner: p.owner,
                     });
                 }
                 projectiles.swap_remove(i);
@@ -954,7 +960,7 @@ pub fn fly(
             }
             if sp.power > 0.0 {
                 let killed = objects.explode(at, sp.power, sp.radius.max(1.0), rng);
-                booms.push((at, sp.power, killed));
+                booms.push((at, sp.power, killed, p.owner));
                 if let Some(b) = blasts.as_deref_mut() {
                     b.push(crate::blast::Blast {
                         at,
@@ -963,6 +969,7 @@ pub fn fly(
                         radius: sp.radius,
                         mass: sp.mass,
                         direct: None,
+                        owner: p.owner,
                     });
                 }
             }
@@ -987,7 +994,7 @@ pub fn run_torpedoes(
     objects: &mut crate::objects::MapObjects,
     rng: &mut Rng,
     ship_at: &dyn Fn(DVec3) -> Option<DVec3>,
-) -> Vec<(DVec3, f64, usize)> {
+) -> Vec<(DVec3, f64, usize, usize)> {
     let mut booms = Vec::new();
     let mut i = 0;
     while i < projectiles.len() {
@@ -1050,7 +1057,7 @@ pub fn run_torpedoes(
         if let Some(at) = at {
             let sp = p.spec.clone();
             let killed = objects.explode(at, sp.power, sp.radius.max(1.0), rng);
-            booms.push((at, sp.power, killed));
+            booms.push((at, sp.power, killed, p.owner));
             projectiles.swap_remove(i);
             continue;
         }

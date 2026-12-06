@@ -35,7 +35,50 @@ listing one or more alternatives, of which one is flown. `info.properties` (loca
 OpenIL2's career: one campaign at a time, saved in `$XDG_DATA_HOME/openil2/career.ini` (else
 `~/.local/share/openil2/career.ini`) as the campaign, next stage and the counts of missions flown
 and won. A stage flies one of its alternatives at random; success moves on to the next stage,
-failure repeats it. Ranks, awards and pilot rosters are not kept yet.
+failure repeats it. The career also keeps the runtime's campaign record (below); pilot rosters
+are not kept yet. The campaign folder's `campaign.ini` may be spelled in any letter case
+(`CAMPAIGN.INI`, `Campaign.INI`).
+
+## Score
+The runtime counts what the player destroys (`ScoreCounter`) and scores the flight when it ends
+(`Scores.compute`).
+
+- **Score database**: the class `ScoreRegister` registers, per object class, a score type
+  (0 aircraft, 1 tank, 2 car, 3 artillery, 4 anti-aircraft, 5 bridge, 6 train, 7 ship, 8 parked
+  aircraft, 9 radio) and the points for destroying one as an enemy and as a friend. A class
+  without its own entry takes its nearest registered superclass's (every aircraft at least
+  `Aircraft`'s). OpenIL2 reads the registrations from the install's class at run time.
+- **Credit**: an object's death counts for the player when the player destroyed it, or when
+  the player damaged it before the one who destroyed it did (a shared kill). An enemy (other army,
+  not neutral) adds its enemy points, halved when shared; a friend destroyed by the player
+  takes its friend points off. The runtime credits the killer and the "initiator" of the damage;
+  OpenIL2 tracks, per aircraft, the last two to damage it (bullets, rockets, bombs, blasts) and,
+  per ground unit, the last to damage it (ground kills are never shared). Static map objects
+  are not scored yet.
+- **Objectives**: each met primary or secondary objective adds 50, each met secret one 100.
+- **Mission score** = enemy points + objectives, divided by 10 if the pilot was killed, by 2 if the
+  pilot bailed out, less the friend points, rounded.
+
+`--result` adds `score <n>`, `kills <aircraft> <ground units>` (shared aircraft count half) and
+`friendly <n>` to the flight report.
+
+## Score, rank and awards (campaign record)
+Each campaign career keeps a total score, the score at the last promotion, the best total score,
+a rank 0–6 and the destroyed counts (`Campaign`).
+
+- After a **successful** mission the total becomes the old total plus the mission's score. A
+  failed mission changes nothing.
+- **Rank**: when the total reaches the score at the last promotion + 1200, the rank rises by one
+  per full 1200 points over it, and that score moves up by as many steps. Rank 6 is the highest.
+  A new career starts at rank 0 (the runtime lets the player choose 0–6 when starting).
+- **Awards**: the campaign's `awardsClass` (in `campaign.ini`) answers, for the best total score,
+  how many awards the pilot holds (`count`) and which ones (`index`), and OpenIL2 runs the
+  install's class to ask. The rank and award names are in the country folder's `rank.properties`
+  and `award.properties` (keys `0`…, localized `rank_<lang>.properties`). The pictures are
+  `award<i>.mat` there.
+
+OpenIL2's campaign screen shows the rank, score, destroyed counts and awards. A successful
+mission's status line also gives the mission score and a promotion.
 
 ## Dynamic campaigns (OpenIL2's own generator on DGen data)
 The original generates dynamic campaign missions with the Windows program `DGen.exe` from the

@@ -1,0 +1,124 @@
+//! Mission score (`docs/behavior/campaign.md`, "Score"): the runtime's `ScoreCounter` and
+//! `Scores.compute`, on the score database the install's `ScoreRegister` class defines.
+
+use std::collections::HashMap;
+
+/// `ScoreRegister`: per class its score type (`ScoreItem`: 0 aircraft, 1 tank, 2 car,
+/// 3 artillery, 4 AAA, 5 bridge, 6 train, 7 ship, 8 parked aircraft, 9 radio) and the points
+/// for destroying one as an enemy and as a friend. Keyed by the class's short name.
+pub struct ScoreDb {
+    map: HashMap<String, (i32, f64, f64)>,
+}
+
+impl ScoreDb {
+    pub fn new(classes: &il2_data::Classes) -> Self {
+        let map = classes
+            .score_register()
+            .into_iter()
+            .map(|(k, v)| (k.rsplit('.').next().unwrap_or(&k).to_owned(), v))
+            .collect();
+        ScoreDb { map }
+    }
+
+    /// The entry of `class` or its nearest registered superclass (`Property.value` looks up
+    /// the class chain).
+    pub fn lookup(&self, classes: &il2_data::Classes, class: &str) -> Option<(i32, f64, f64)> {
+        let full = if class.starts_with("com.") {
+            class.to_owned()
+        } else {
+            format!("com.maddox.il2.objects.{class}")
+        };
+        classes.lineage(&full).iter().find_map(|c| {
+            self.map
+                .get(c.rsplit(['.', '/']).next().unwrap_or(c))
+                .copied()
+        })
+    }
+}
+
+/// What the player did in one flight (`ScoreCounter`).
+#[derive(Default, Debug, Clone)]
+pub struct Tally {
+    /// Enemies destroyed: score type, points (halved for a shared kill), shared.
+    pub enemy: Vec<(i32, f64, bool)>,
+    /// Friends destroyed: points lost.
+    pub friend: Vec<f64>,
+}
+
+impl Tally {
+    /// Credits a destruction to the player when the player is its `killer` or `assist`:
+    /// `entry` is the victim's score entry, `enemy` whether it was of the other side.
+    pub fn credit(
+        &mut self,
+        entry: Option<(i32, f64, f64)>,
+        enemy: bool,
+        killer: Option<usize>,
+        assist: Option<usize>,
+    ) {
+        let Some((kind, e, f)) = entry else { return };
+        let mine = killer == Some(0);
+        if !mine && assist != Some(0) {
+            return;
+        }
+        if enemy {
+            // Shared when someone else also damaged it (`ScoreItem` halves it).
+            let shared = !mine || assist.is_some();
+            self.enemy
+                .push((kind, if shared { 0.5 * e } else { e }, shared));
+        } else if mine {
+            self.friend.push(f);
+        }
+    }
+
+    /// Enemy aircraft destroyed (shared ones count half) and ground units destroyed.
+    pub fn kills(&self) -> (f64, usize) {
+        let air = self
+            .enemy
+            .iter()
+            .filter(|k| k.0 == 0)
+            .map(|k| if k.2 { 0.5 } else { 1.0 })
+            .sum::<f64>()
+            + 0.0;
+        (air, self.enemy.iter().filter(|k| k.0 != 0).count())
+    }
+
+    /// `Scores.compute`: kills plus objectives met (primary and secondary 50, hidden 100),
+    /// less friends destroyed; the gain is cut to a tenth if the player died, half if the
+    /// pilot bailed out.
+    pub fn score(&self, objectives_met: &[(i32, bool)], dead: bool, bailed: bool) -> i32 {
+        let mut up: f64 = self.enemy.iter().map(|k| k.1).sum();
+        for &(importance, met) in objectives_met {
+            if met {
+                up += if importance == 2 { 100.0 } else { 50.0 };
+            }
+        }
+        let down: f64 = self.friend.iter().sum();
+        if dead {
+            up /= 10.0;
+        } else if bailed {
+            up /= 2.0;
+        }
+        (up - down).round() as i32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn credits_and_score() {
+        let mut t = Tally::default();
+        // Own kill, shared kill (we hit it first), someone else's kill, a friend downed.
+        t.credit(Some((0, 100.0, 300.0)), true, Some(0), None);
+        t.credit(Some((0, 200.0, 400.0)), true, Some(3), Some(0));
+        t.credit(Some((1, 50.0, 100.0)), true, Some(4), None);
+        t.credit(Some((0, 100.0, 300.0)), false, Some(0), None);
+        assert_eq!(t.kills(), (1.5, 0));
+        assert_eq!(
+            t.score(&[(0, true), (2, true), (1, false)], false, false),
+            100 + 100 + 150 - 300
+        );
+        assert_eq!(t.score(&[], true, false), 20 - 300);
+    }
+}

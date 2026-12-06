@@ -17,6 +17,8 @@ struct ClassAssets {
     assets: AircraftAssets,
     mesh: Option<MeshData>,
     gpu: Option<GpuMesh>,
+    /// Its score entry (`ScoreRegister`).
+    score: Option<(i32, f64, f64)>,
 }
 
 pub struct AiPlane {
@@ -61,6 +63,10 @@ pub struct AiPlane {
     /// A D3A, Ju 87 or MXY-7: classes that look for ground targets at a `GATTACK` waypoint
     /// whatever they carry.
     ga_class: bool,
+    /// Who damaged it last and before that (0 the player, 1 + n AI aircraft n), and whether
+    /// its death has been credited.
+    damagers: [Option<usize>; 2],
+    credited: bool,
     /// The class can angle its torpedoes' gyros (`TypeHasToKG`).
     tokg: bool,
     /// A boom-and-zoom fighter (`TypeBNZFighter`).
@@ -225,6 +231,7 @@ impl Traffic {
         let slots = deck_slots(m);
         let armies = armies(vfs);
         let classes_db = il2_data::Classes::new(vfs, &fms.keys);
+        let score_db = crate::score::ScoreDb::new(&classes_db);
         let mut armoury = weapons::Armoury::default();
         let player_army = m
             .player_wing
@@ -296,6 +303,7 @@ impl Traffic {
                             assets,
                             mesh: Some(mesh),
                             gpu: None,
+                            score: score_db.lookup(&classes_db, &wing.class),
                         });
                         by_class.insert(key, t.classes.len() - 1);
                         t.classes.len() - 1
@@ -406,6 +414,8 @@ impl Traffic {
                     parked_t: 0.0,
                     alone: false,
                     f4u: classes_db.lineage(&wing.class).iter().any(|c| c == "F4U"),
+                    damagers: [None; 2],
+                    credited: false,
                     ga_class: classes_db
                         .lineage(&wing.class)
                         .iter()
@@ -498,6 +508,7 @@ impl Traffic {
                 assets,
                 mesh: Some(mesh),
                 gpu: None,
+                score: crate::score::ScoreDb::new(&classes_db).lookup(&classes_db, class),
             }],
             player_army: 2,
             clock: 0.0,
@@ -555,6 +566,8 @@ impl Traffic {
                 alone: false,
                 f4u: false,
                 ga_class: false,
+                damagers: [None; 2],
+                credited: false,
                 tokg: false,
                 bnz: false,
                 cut_seen: [false; 3],
@@ -735,6 +748,46 @@ impl Traffic {
                     .with_hulls(&c.hulls),
             );
         }
+    }
+
+    /// AI aircraft `n` was damaged by `owner` (0 the player, 1 + m AI aircraft m).
+    pub fn hit_by(&mut self, n: usize, owner: usize) {
+        let Some(p) = self.planes.get_mut(n) else {
+            return;
+        };
+        if owner == 1 + n || owner == usize::MAX || p.sim.structure.destroyed {
+            return;
+        }
+        if p.damagers[0] != Some(owner) {
+            p.damagers = [Some(owner), p.damagers[0]];
+        }
+    }
+
+    /// Aircraft destroyed since the last call: index, army, score entry (`ScoreRegister`),
+    /// and who gets the kill (the last to damage it) and who shares it (the one before).
+    pub fn take_deaths(
+        &mut self,
+    ) -> Vec<(
+        usize,
+        u8,
+        Option<(i32, f64, f64)>,
+        Option<usize>,
+        Option<usize>,
+    )> {
+        let mut out = Vec::new();
+        for (n, p) in self.planes.iter_mut().enumerate() {
+            if p.sim.structure.destroyed && !p.credited {
+                p.credited = true;
+                out.push((
+                    n,
+                    p.army,
+                    self.classes[p.class].score,
+                    p.damagers[0],
+                    p.damagers[1],
+                ));
+            }
+        }
+        out
     }
 
     /// Whether AI aircraft `n` is on the ground (or a deck).
@@ -1954,6 +2007,7 @@ impl Traffic {
                 );
                 // Guided bombs it launched are steered from here on.
                 for q in &mut projectiles[before..] {
+                    q.owner = 1 + n;
                     // A torpedo takes the gyro angle the crew set (`TypeHasToKG`).
                     if q.spec.torpedo.is_some() && p.tokg {
                         q.gyro_set = p.man.torpedo_gyro;
@@ -3145,4 +3199,41 @@ fn spawn(
     let mut p = AiPilot::new(way.clone(), first, i, skill);
     p.ct.gear = 0.0;
     (sim, p)
+}
+
+#[cfg(test)]
+mod score_tests {
+    /// A downed aircraft is credited to the last to damage it, the one before sharing it.
+    #[test]
+    fn deaths_credit_damagers() {
+        let Ok(root) = std::env::var("IL2_ROOT") else {
+            return;
+        };
+        let vfs = il2_vfs::Vfs::open_install(root).unwrap();
+        let fms = il2_data::FlightModels::open(&vfs).unwrap();
+        let pos = glam::DVec3::new(0.0, 0.0, 1000.0);
+        let mut t = super::Traffic::single(
+            &vfs,
+            &fms,
+            "air.LAGG_3SERIES29",
+            pos,
+            pos + glam::DVec3::X,
+            100.0,
+        )
+        .unwrap();
+        t.hit_by(0, 5);
+        t.hit_by(0, 0);
+        t.hit_by(0, 0);
+        assert!(t.take_deaths().is_empty());
+        t.planes[0].sim.structure.destroyed = true;
+        let d = t.take_deaths();
+        assert_eq!(d.len(), 1);
+        let (_, army, entry, killer, assist) = d[0];
+        assert_eq!((army, killer, assist), (1, Some(0), Some(5)));
+        assert_eq!(entry.map(|e| e.0), Some(0));
+        assert!(t.take_deaths().is_empty());
+        let mut tally = crate::score::Tally::default();
+        tally.credit(entry, true, killer, assist);
+        assert_eq!(tally.kills(), (0.5, 0));
+    }
 }
