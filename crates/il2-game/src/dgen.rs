@@ -220,6 +220,162 @@ fn ops(text: &str) -> Vec<Op> {
     out
 }
 
+/// A target DGen's Pacific rules look for near a place.
+struct PacTarget {
+    kind: &'static str,
+    army: u8,
+    pos: (f64, f64),
+    chief: Option<String>,
+}
+
+/// What a Pacific operation needs: its side (1 US, 2 Japan), where (`Some(true)` a place the
+/// side holds, `Some(false)` one the enemy holds, `None` any), the role bit, and the target
+/// kind within reach (none: no target needed).
+#[derive(Debug, PartialEq)]
+struct PacRule {
+    side: u8,
+    own: Option<bool>,
+    role: u8,
+    target: Option<&'static str>,
+}
+
+/// DGen's rule for `o{Us|Jp}{Action}{Target}` (`docs/behavior/campaign.md`, "Pacific
+/// operations"); `None` for other names.
+fn pacific_rule(name: &str) -> Option<PacRule> {
+    let rest = name.strip_prefix('o')?;
+    let (side, rest) = if let Some(r) = rest.strip_prefix("Us") {
+        (1, r)
+    } else if let Some(r) = rest.strip_prefix("Jp") {
+        (2, r)
+    } else {
+        return None;
+    };
+    const TARGETS: [&str; 17] = [
+        "Train",
+        "Cars",
+        "Armor",
+        "AF",
+        "Bridge",
+        "Ships",
+        "Station",
+        "Port",
+        "Depot",
+        "HQ",
+        "Battery",
+        "Troops",
+        "Carrier",
+        "Convoy",
+        "Amph",
+        "Sub",
+        "PearlHarbor",
+    ];
+    let (action, target) = TARGETS
+        .iter()
+        .find_map(|t| rest.strip_suffix(t).map(|a| (a, Some(*t))))
+        .unwrap_or((rest, None));
+    let target = match target {
+        Some("Sub") => Some("Near40"),
+        Some("PearlHarbor") => Some("Port"),
+        t => t,
+    };
+    let heavy = matches!(
+        target,
+        Some("Armor" | "Bridge" | "Ships" | "Carrier" | "Convoy" | "Amph" | "Near40")
+    );
+    let (own, role, target) = match action {
+        "Attack" => (Some(false), if heavy { 16 } else { 4 }, target),
+        "Bomb" | "KamikazeEscort" => (Some(false), 2, target.or(Some("Carrier"))),
+        "Recon" if target == Some("Near40") => (None, 1, target),
+        "Recon" => (Some(false), 1, target),
+        "Defend" | "Patrol" => (Some(true), 2, target),
+        "ParadropEscort" | "ParadropIntercept" => (Some(false), 2, Some("Para")),
+        "Intercept" | "ReconIntercept" | "KamikazeIntercept" => (Some(true), 2, None),
+        "Scramble" => (Some(true), 1, target),
+        "Rescue" => (None, 1, Some("Near40")),
+        "Reinforce" | "FTransfer" | "BTransfer" => (None, 2, None),
+        _ => return None,
+    };
+    Some(PacRule {
+        side,
+        own,
+        role,
+        target,
+    })
+}
+
+/// The player aircraft's DGen role bits from `DGen/PacificPlanes.txt` and `EuroPlanes.txt`
+/// (lines `alliance country role class …`): 1 reconnaissance and fighters, 2 fighters (escort,
+/// patrol), 4 attack, 16 bombing.
+fn plane_roles(root: &Path, class: &str) -> u8 {
+    let short = class.trim_start_matches("air.");
+    let mut bits = 0;
+    for f in ["PacificPlanes.txt", "EuroPlanes.txt"] {
+        let Ok(d) = std::fs::read(root.join("DGen").join(f)) else {
+            continue;
+        };
+        for l in latin1(&d).lines() {
+            let t: Vec<&str> = l.split_whitespace().collect();
+            if t.len() < 4 || !t[3].eq_ignore_ascii_case(short) {
+                continue;
+            }
+            bits |= match t[2] {
+                "Fighter" | "Interceptor" | "CFighter" | "AFighter" | "FighterLR" => 1 | 2,
+                "Reconplane" | "FRecon" | "HyRecon" => 1,
+                "Attack" | "FAttack" | "FBomber" | "FBomberL" | "FBomberM" | "aSoft" => 4,
+                "LBomber" | "HBomber" | "MBomber" | "DBomber" | "CBomber" | "TBomber"
+                | "CTBomber" | "Antiship" | "aShip" | "aTank" | "aHeavy" | "Kamikaze" => 16,
+                _ => 0,
+            };
+        }
+    }
+    if bits == 0 {
+        1 | 2
+    } else {
+        bits
+    }
+}
+
+/// The places where a Pacific operation is possible, one entry each, with its target: the
+/// nearest of the kind within 20 km (40 km for points of pilots in the water) of the place,
+/// belonging to the place's holder (any side for those points).
+fn pacific_targets(
+    rule: &PacRule,
+    roles: u8,
+    places: &[((f64, f64), u8)],
+    targets: &[PacTarget],
+) -> Vec<(Option<String>, (f64, f64))> {
+    if roles & rule.role == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for &(p, holder) in places {
+        let fits = match rule.own {
+            Some(true) => holder == rule.side,
+            Some(false) => holder != 0 && holder != rule.side,
+            None => true,
+        };
+        if !fits {
+            continue;
+        }
+        match rule.target {
+            None => out.push((None, p)),
+            Some(kind) => {
+                let reach = if kind == "Near40" { 40_000.0 } else { 20_000.0 };
+                let near = targets
+                    .iter()
+                    .filter(|t| t.kind == kind && (kind == "Near40" || t.army == holder))
+                    .map(|t| (t, dist(t.pos, p)))
+                    .filter(|(_, d)| *d < reach)
+                    .min_by(|a, b| a.1.total_cmp(&b.1));
+                if let Some((t, _)) = near {
+                    out.push((t.chief.clone(), t.pos));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Who starts an operation (0 red: `oRu…`, `oUs…`, `oGb…`; else 1 blue), whether it is over the
 /// other side's ground, and the kind of target its name ends in.
 fn op_shape(name: &str) -> (usize, bool, &'static str) {
@@ -240,11 +396,14 @@ fn op_shape(name: &str) -> (usize, bool, &'static str) {
     ]
     .iter()
     .any(|k| name.contains(k));
-    let kind = ["AF", "Armor", "Soft", "Cluster", "Bridge", "Town"]
-        .iter()
-        .find(|k| name.ends_with(*k))
-        .copied()
-        .unwrap_or("Area");
+    let kind = [
+        "AF", "Armor", "Soft", "Cluster", "Bridge", "Town", "Carrier", "Convoy", "Ships", "Amph",
+        "Train", "Cars", "Battery", "Station", "Port", "Depot", "HQ", "Troops",
+    ]
+    .iter()
+    .find(|k| name.ends_with(*k))
+    .copied()
+    .unwrap_or("Area");
     (initiator, attack, kind)
 }
 
@@ -482,7 +641,117 @@ pub fn generate(
     };
     let owners = town_owners(t, date);
     // Each operation's targets (`docs/behavior/campaign.md`, "Choosing the operation").
+    let ships_ini = w
+        .vfs
+        .read("com/maddox/il2/objects/ships.ini")
+        .map(|d| SectFile::parse(&d))
+        .unwrap_or_default();
+    let is_airport = |class: &str| {
+        ships_ini
+            .section(class)
+            .and_then(|s| s.get("IsAirport"))
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .is_some_and(|v| v != 0.0)
+    };
+    // Pacific operations (`docs/behavior/campaign.md`, "Pacific operations"): the places, the
+    // targets of each kind, and the player aircraft's roles.
+    let topo = base(w.root, &t.name, "Topo");
+    let roles = plane_roles(w.root, class);
+    let pac_targets = {
+        let mut v: Vec<PacTarget> = Vec::new();
+        for (side, b) in forces.iter().enumerate() {
+            for c in &b.chiefs {
+                let cls = c.1.split_whitespace().next().unwrap_or("");
+                let p: Vec<f64> =
+                    c.2.first()
+                        .map(|l| {
+                            l.split_whitespace()
+                                .take(2)
+                                .filter_map(|t| t.parse().ok())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                if p.len() < 2 {
+                    continue;
+                }
+                let kinds: &[&str] = if let Some(sh) = cls.strip_prefix("Ships.") {
+                    if is_airport(sh) {
+                        &["Ships", "Carrier"]
+                    } else {
+                        &["Ships", "Convoy"]
+                    }
+                } else if cls.starts_with("Armor.") {
+                    &["Armor"]
+                } else if cls.starts_with("Trains.") {
+                    &["Train"]
+                } else {
+                    &["Cars"]
+                };
+                for k in kinds {
+                    v.push(PacTarget {
+                        kind: k,
+                        army: side as u8 + 1,
+                        pos: (p[0], p[1]),
+                        chief: Some(format!("{}{}", ["r", "b"][side], c.0)),
+                    });
+                }
+            }
+        }
+        for b in [&red, &blue, &topo] {
+            for l in &b.stationary {
+                let f: Vec<&str> = l.split_whitespace().collect();
+                let (Some(cls), Some(army), Some(x), Some(y)) = (
+                    f.get(1),
+                    f.get(2).and_then(|a| a.parse::<u8>().ok()),
+                    f.get(3).and_then(|a| a.parse::<f64>().ok()),
+                    f.get(4).and_then(|a| a.parse::<f64>().ok()),
+                ) else {
+                    continue;
+                };
+                let kinds: &[&str] = if cls.contains("PilotWater") {
+                    &["Near40"]
+                } else if cls.starts_with("vehicles.artillery.") {
+                    &["Battery"]
+                } else if cls.starts_with("vehicles.stationary.") {
+                    &["Station", "Port", "Depot", "HQ", "Troops"]
+                } else {
+                    &[]
+                };
+                for k in kinds {
+                    v.push(PacTarget {
+                        kind: k,
+                        army,
+                        pos: (x, y),
+                        chief: None,
+                    });
+                }
+            }
+        }
+        for f in &fields {
+            let army = if dist((f.0, f.1), centre[0]) < dist((f.0, f.1), centre[1]) {
+                1
+            } else {
+                2
+            };
+            v.push(PacTarget {
+                kind: "AF",
+                army,
+                pos: (f.0, f.1),
+                chief: None,
+            });
+        }
+        v
+    };
+    let places: Vec<((f64, f64), u8)> = t
+        .towns
+        .iter()
+        .zip(&owners)
+        .filter_map(|((_, n), &a)| towns.get(n).map(|&p| (p, a)))
+        .collect();
     let cands_for = |op: &Op| -> Vec<(Option<String>, (f64, f64))> {
+        if let Some(rule) = pacific_rule(&op.name) {
+            return pacific_targets(&rule, roles, &places, &pac_targets);
+        }
         let (initiator, attack, kind) = op_shape(&op.name);
         // The side whose ground the operation is over.
         let ground_side = if attack { 1 - initiator } else { initiator };
@@ -580,11 +849,6 @@ pub fn generate(
     let (year, month, day) = (1940 + date / 10000, (date / 100) % 100, date % 100);
     // Carriers: each side's ships whose `ships.ini` class is an airport, at their first route
     // point (the mission's chief names: `r`/`b` + the forces file's).
-    let ships_ini = w
-        .vfs
-        .read("com/maddox/il2/objects/ships.ini")
-        .map(|d| SectFile::parse(&d))
-        .unwrap_or_default();
     let carriers: [Option<(String, (f64, f64))>; 2] = [0, 1].map(|side| {
         forces[side].chiefs.iter().find_map(|c| {
             let short = c.1.split_whitespace().next()?.strip_prefix("Ships.")?;
@@ -847,6 +1111,36 @@ mod tests {
         assert!(choose_operation(&names, &[0, 0, 0], "", &mut rng)
             .1
             .is_none());
+        let r = pacific_rule("oJpAttackCarrier").unwrap();
+        assert_eq!(
+            (r.side, r.own, r.role, r.target),
+            (2, Some(false), 16, Some("Carrier"))
+        );
+        let r = pacific_rule("oUsPatrolStation").unwrap();
+        assert_eq!(
+            (r.side, r.own, r.role, r.target),
+            (1, Some(true), 2, Some("Station"))
+        );
+        assert_eq!(pacific_rule("oUsRescue").unwrap().target, Some("Near40"));
+        assert!(pacific_rule("oRuRecon").is_none());
+        let carrier = PacTarget {
+            kind: "Carrier",
+            army: 1,
+            pos: (10_000.0, 0.0),
+            chief: Some("r0_Chief".into()),
+        };
+        let places = [((0.0, 0.0), 1), ((50_000.0, 0.0), 1), ((0.0, 0.0), 2)];
+        let r = pacific_rule("oJpAttackCarrier").unwrap();
+        // Only the US place near the carrier; and only for aircraft that bomb.
+        let c = pacific_targets(&r, 16, &places, &[carrier]);
+        assert_eq!(c, vec![(Some("r0_Chief".to_string()), (10_000.0, 0.0))]);
+        let carrier = PacTarget {
+            kind: "Carrier",
+            army: 1,
+            pos: (10_000.0, 0.0),
+            chief: None,
+        };
+        assert!(pacific_targets(&r, 3, &places, &[carrier]).is_empty());
         let ops = ops("oRuRecon 10622:10630 VVS 2Y LW 2F\noRuPatrol VVS 2Y LW 2F\n");
         assert_eq!(ops[0].window, Some((10622, 10630)));
         assert_eq!(ops[1].window, None);

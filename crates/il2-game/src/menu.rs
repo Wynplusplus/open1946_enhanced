@@ -4699,7 +4699,7 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
     });
     let mut menu = Menu::new(root, vfs);
     if let Some(spec) = screen.strip_prefix("write-dynamic:") {
-        // `write-dynamic:Theater/red|blue/air.CLASS`: generates a sortie and prints its path
+        // `write-dynamic:Theater/red|blue/air.CLASS[/seed]`: generates a sortie and prints its path
         // (`/`, as `--menu-shot` splits its argument at commas).
         let mut it = spec.split('/');
         let (th, side, class) = (
@@ -4707,6 +4707,7 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
             it.next().unwrap_or("red"),
             it.next().unwrap_or("air.YAK_9D"),
         );
+        let seed: u64 = it.next().and_then(|v| v.parse().ok()).unwrap_or(12345);
         let t = crate::dgen::load(&menu.root, th).expect("theater");
         let classes: Vec<String> = t
             .planes
@@ -4730,7 +4731,7 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
             if side == "red" { 1 } else { 2 },
             class,
             0,
-            12345,
+            seed,
             "",
         ) {
             Ok((text, summary, _)) => {

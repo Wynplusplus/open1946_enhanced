@@ -136,8 +136,9 @@ A sortie (own design except where marked DGen):
    except that the previous operation does not come twice running unless nothing else is
    possible. OpenIL2 applies this to its own targets from step 2: each operation counts as
    many times as it has targets. The previous operation is kept in `dynamic.ini` (`op`).
-   DGen decides what is possible at a place from the player aircraft's roles and the forces
-   counted within 20 km. That part is not ported.
+      DGen decides what is possible at a place from the player aircraft's roles and the targets
+   within 20 km. For Pacific operations this is ported (see "Pacific operations"). The
+   European rules are not.
 2. The target is over the defender's ground for attacks, bombing, reconnaissance, verification,
    free hunts, intercepts and rescues, otherwise over the starter's own ground. The name's ending
    picks it: `AF` the side's airfield (the runway nearest its forces), `Armor`/`Soft`/`Cluster`
@@ -157,6 +158,48 @@ A sortie (own design except where marked DGen):
 4. Both sides' ground forces are included. The player's objective: destroy half the target column
    or the objects around the target when attacking, defend them when defending, otherwise fly
    over it.
+
+### Pacific operations
+DGen decides which Pacific operations are possible at each place. Names have the form
+`o{Us|Jp}{Action}{Target}`: Us is red (1) and Japan blue (2). An operation is possible at a
+place when all of these hold:
+- **The place's holder fits.** Attack, Bomb, Recon (except of submarines), the paradrop
+  operations and the kamikaze escort need a place the enemy holds. Defend, Patrol, Intercept,
+  Recon intercept, kamikaze intercept and Scramble need a place the side holds. Rescue,
+  submarine operations and Reinforce can use any place.
+- **The player's aircraft has the role bit.** Attack needs 4, or 16 against armor, bridges,
+  ships, carriers, convoys, amphibious groups and submarines. Bomb, Defend, Patrol, the
+  intercepts, the escorts and Reinforce need 2. Recon, Rescue and Scramble need 1.
+- **A target of the operation's kind is near.** It must be within 20 km of the place and
+  belong to the place's holder. Rescue and submarine operations instead use points of pilots
+  in the water within 40 km. The intercepts, Scramble (without a target) and Reinforce need
+  no target. `PearlHarbor` operations count as port attacks.
+
+DGen's role bits come from its own aircraft classes. In those, a fighter has 1 and 2, a light
+attack aircraft 1, 2 and 4, a ground attacker 4, 8 and 16, and naval types add 64. OpenIL2
+derives them from the roles each aircraft has in `DGen/PacificPlanes.txt` and
+`EuroPlanes.txt`:
+
+| Roles in the file | Bits |
+|---|---|
+| fighters | 1 and 2 |
+| reconnaissance | 1 |
+| attack and fighter-bomber roles | 4 |
+| bombers, torpedo and anti-ship roles | 16 |
+
+How OpenIL2 recognises the targets:
+- carriers: ships whose class `IsAirport`;
+- convoys: the other ships;
+- Armor, cars and trains: columns by class;
+- airfields: the runways, held by the side whose forces are nearer;
+- batteries: artillery statics;
+- stations, ports, depots, HQs and troops: the stationary statics. DGen tells these apart;
+  OpenIL2 does not;
+- points of pilots in the water: the `PilotWater` statics of `<Theater>Topo.mis`.
+
+Bridges, paradrop zones and amphibious groups are not recognised yet, so those operations
+are never possible. The places are the theater's towns. DGen's own list of places is not
+decoded and may hold more. The target is the nearest one of its kind to the place.
 
 The dynamic campaign setup offers each theater's aircraft of the side, and the sorties flown and won
 are counted in `$XDG_DATA_HOME/openil2/dynamic.ini`.
