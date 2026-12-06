@@ -4,6 +4,7 @@
 use glam::{DMat4, DQuat, DVec2, DVec3, Mat4, Vec3};
 use il2_formats::map::HeightField;
 use il2_formats::mission::{Mission, RoadPoint};
+use il2_formats::ntrk_play::UnitKind;
 use il2_formats::SectFile;
 use il2_render::scene::Loader;
 use il2_render::{GpuMesh, MeshData, Renderer};
@@ -241,6 +242,13 @@ fn road_bridges(road: &[RoadPoint]) -> Vec<RoadBridge> {
     out
 }
 
+/// A ground unit a track destroys: a known unit, or the vehicle nearest a place.
+#[derive(Clone, Copy, Debug)]
+pub enum Victim {
+    Unit(usize, usize),
+    Near(DVec3),
+}
+
 pub struct Ground {
     classes: Vec<UnitClass>,
     pub columns: Vec<Column>,
@@ -248,6 +256,9 @@ pub struct Ground {
     clock: f64,
     /// `MAIN ShipHP`: big ships' hit points scale (`bigShipHpDiv` = 1/ShipHP).
     hp_div: f64,
+    /// The units the original makes for the mission's chiefs and `[NStationary]`, in creation
+    /// order (`Mission.actors` after the aircraft): kind, and this column and unit if made.
+    pub actors: Vec<(UnitKind, Option<(usize, usize)>)>,
 }
 
 /// The terrain as the flight model feels it: heights, open water and the ships' decks.
@@ -274,6 +285,22 @@ impl il2_fm::gear::Ground for Surface<'_> {
 }
 
 /// `[NStationary]` classes that become fixed ground units (vehicles, guns, ships).
+/// What a track's messages would show a mission unit of `class` to be.
+fn actor_kind(class: &str) -> UnitKind {
+    let c = class.trim_start_matches("com.maddox.il2.objects.");
+    if c.starts_with("ships.") {
+        UnitKind::Ship
+    } else if c.starts_with("vehicles.artillery.") {
+        UnitKind::Gun
+    } else if c.starts_with("vehicles.cars.") || c.starts_with("vehicles.tanks.") {
+        UnitKind::Vehicle
+    } else if c.starts_with("vehicles.stationary.") || c.starts_with("vehicles.planes.") {
+        UnitKind::Static
+    } else {
+        UnitKind::Unknown
+    }
+}
+
 pub fn stationary_unit(class: &str) -> bool {
     matches!(
         class.split('$').next().unwrap_or(""),
@@ -312,6 +339,7 @@ impl Ground {
             columns: Vec::new(),
             clock: 0.0,
             hp_div: 1.0 / m.ship_hp,
+            actors: Vec::new(),
         };
         let mut by_name: HashMap<String, Option<usize>> = HashMap::new();
         let mut skipped = 0;
@@ -321,14 +349,18 @@ impl Ground {
                 continue;
             };
             let mut units = Vec::new();
+            let first = g.actors.len();
             for (class, _) in &sect.entries {
                 let class = class.trim().to_owned();
+                g.actors.push((actor_kind(&class), None));
                 let idx = *by_name.entry(class.clone()).or_insert_with(|| {
                     let uc = unit_class(vfs, &classes_db, &technics, &ships, &class, mesh_key)?;
                     g.classes.push(uc);
                     Some(g.classes.len() - 1)
                 });
                 if let Some(i) = idx {
+                    let k = g.actors.len() - 1;
+                    g.actors[k].1 = Some((g.columns.len(), units.len()));
                     units.push(Unit {
                         class: i,
                         alive: true,
@@ -341,6 +373,9 @@ impl Ground {
                 }
             }
             if units.is_empty() || c.road.len() < 2 {
+                for a in &mut g.actors[first..] {
+                    a.1 = None;
+                }
                 skipped += 1;
                 continue;
             }
@@ -370,6 +405,7 @@ impl Ground {
         }
         // `[NStationary]` vehicles, guns and ships: single fixed units.
         for st in &m.stationary {
+            g.actors.push((actor_kind(&st.class), None));
             if !stationary_unit(&st.class) {
                 continue;
             }
@@ -382,6 +418,8 @@ impl Ground {
             let Some(i) = idx else {
                 continue;
             };
+            let k = g.actors.len() - 1;
+            g.actors[k].1 = Some((g.columns.len(), 0));
             // Mission yaw is clockwise.
             let yaw = (-st.yaw).to_radians();
             g.columns.push(Column {
@@ -1083,6 +1121,45 @@ impl Ground {
         u.ship.parts[k].2 = right;
         u.ship.parts[k].0 += got / st.shot_max;
         injure(u, c, k, clock, rng)
+    }
+
+    /// Destroys a unit as a track recorded it; a ship goes down.
+    pub fn destroy(&mut self, v: Victim) {
+        let clock = self.clock;
+        let (col, unit) = match v {
+            Victim::Unit(c, u) => (c, u),
+            Victim::Near(p) => {
+                // The nearest live vehicle within 500 m.
+                let mut best = None;
+                let mut r = 500.0;
+                for (ci, c) in self.columns.iter().enumerate() {
+                    for (ui, u) in c.units.iter().enumerate() {
+                        let d = ((p.x - u.pos.x).powi(2) + (p.y - u.pos.y).powi(2)).sqrt();
+                        if u.alive && !c.fixed && !self.classes[u.class].ship && d < r {
+                            r = d;
+                            best = Some((ci, ui));
+                        }
+                    }
+                }
+                let Some(b) = best else { return };
+                b
+            }
+        };
+        let ship = self
+            .columns
+            .get(col)
+            .and_then(|c| c.units.get(unit))
+            .map(|u| self.classes[u.class].ship);
+        let Some(ship) = ship else { return };
+        if std::env::var_os("IL2_TRACE").is_some() {
+            eprintln!("track: destroys {} unit {unit}", self.columns[col].name);
+        }
+        let u = &mut self.columns[col].units[unit];
+        if ship {
+            kill_ship(u, clock);
+        } else {
+            u.alive = false;
+        }
     }
 
     /// A blast of `power` kg TNT at `at`; returns the units it destroyed.

@@ -297,6 +297,9 @@ pub struct Track {
     /// Mission seconds already flown when the track begins; ships and columns are moved on by
     /// this much first (original tracks; OpenIL2's own record from the start).
     pub start_time: f64,
+    /// Original tracks: the mission's aircraft count and its actors after them (`Mission`
+    /// message 3) with their recorded deaths.
+    pub mission_actors: Option<(usize, Vec<il2_formats::ntrk_play::UnitTimeline>)>,
 }
 
 pub fn read(path: &std::path::Path) -> Result<Track, String> {
@@ -322,6 +325,7 @@ pub fn read(path: &std::path::Path) -> Result<Track, String> {
         options,
         frames,
         start_time: 0.0,
+        mission_actors: None,
     })
 }
 

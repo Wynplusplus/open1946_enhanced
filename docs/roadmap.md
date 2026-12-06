@@ -49,10 +49,11 @@ through the static campaigns, and dynamic campaigns from OpenIL2's own generator
 ## Open: fidelity to the original
 What works today through OpenIL2's own designs, and would be replaced by ports of the runtime:
 - the original network protocol: `records/*.ntrk` tracks play (flight paths, gunfire and
-  bombs, damage, smoke and fire, bail-outs, kills, ships and columns on their routes) and
-  `*.TRK` batches play their tracks in turn (`formats/ntrk.md`); still missing are the units'
-  correction messages and joining original servers;
-- AI: the guided-weapon attacks (Hs 293 and Fritz X, maneuvers 71/72) and the ToKG angled
+  bombs, damage, smoke and fire, bail-outs, kills, ships and columns on their routes, the
+  ground units the recording destroyed) and `*.TRK` batches play their tracks in turn
+  (`formats/ntrk.md`); still missing are the vehicles' movement corrections, ship part states
+  and joining original servers;
+- AI: the Fritz X guided attack (maneuver 72; the Hs 293's 71 is ported) and the ToKG angled
   torpedo attack (73), see `behavior/ai.md` "Special attacks"; ground columns' collision
   handling (`ChiefGround` stepping aside when blocked); the rest of `Maneuver`, `AirGroup`,
   `ChiefGround` formations and bridges, armed vehicles and ships, and the ships' damage model

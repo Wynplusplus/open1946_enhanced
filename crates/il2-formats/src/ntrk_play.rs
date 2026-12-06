@@ -274,6 +274,120 @@ pub struct Recording {
     /// Mission time (ms) when recording began (`Mission` message 13); ships and columns have
     /// moved on their routes for this long at the track's start.
     pub start_time_ms: Option<u64>,
+    /// The mission's actors in creation order (`Mission` message 3), with what their messages
+    /// show of them.
+    pub units: Vec<UnitTimeline>,
+}
+
+/// What kind of actor a mission actor's guaranteed messages show it to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitKind {
+    Aircraft,
+    /// A car or tank (`CarGeneric`, `TankGeneric`).
+    Vehicle,
+    /// `ArtilleryGeneric`.
+    Gun,
+    /// `StationaryGeneric` and parked aircraft.
+    Static,
+    /// `ShipGeneric`, `BigshipGeneric`.
+    Ship,
+    /// Sent nothing that tells.
+    Unknown,
+}
+
+/// One mission actor of a track.
+#[derive(Debug, Clone)]
+pub struct UnitTimeline {
+    pub net_id: u16,
+    pub kind: UnitKind,
+    /// When it was destroyed (ms) and, for vehicles, where (`unpackPos`).
+    pub death: Option<(u32, Option<[f64; 3]>)>,
+}
+
+/// `TankGeneric.unpackPos`: x and y 24-bit little-endian in 5 cm, z 16-bit in 10 cm.
+fn unpack_pos(b: &[u8]) -> [f64; 3] {
+    let x = b[0] as u32 | (b[1] as u32) << 8 | (b[2] as u32) << 16;
+    let y = b[3] as u32 | (b[4] as u32) << 8 | (b[5] as u32) << 16;
+    let z = b[6] as u32 | (b[7] as u32) << 8;
+    [x as f64 * 0.05, y as f64 * 0.05, z as f64 * 0.1]
+}
+
+/// The kind a ground unit's guaranteed message shows, from its command and length; see
+/// `docs/formats/ntrk.md`.
+fn unit_kind(d: &[u8]) -> Option<UnitKind> {
+    let (&cmd, n) = (d.first()?, d.len());
+    Some(match cmd {
+        73 | 67 | 105 if n == 3 => UnitKind::Static,
+        73 if n == 9 => UnitKind::Ship,
+        73 | 67 | 105 if n >= 11 && n % 2 == 1 => UnitKind::Gun,
+        73 | 67 | 105 | 65 if n >= 12 => UnitKind::Vehicle,
+        68 if n == 3 => UnitKind::Static,
+        68 if n == 27 || n == 35 => UnitKind::Ship,
+        68 if n >= 13 && n % 2 == 1 => UnitKind::Gun,
+        68 if n >= 14 => UnitKind::Vehicle,
+        83 | 100 => UnitKind::Ship,
+        0..=20 => UnitKind::Aircraft,
+        _ => return None,
+    })
+}
+
+/// Whether a ground unit's message destroys it, and where (vehicles).
+fn unit_death(kind: UnitKind, d: &[u8]) -> Option<Option<[f64; 3]>> {
+    let cmd = *d.first()?;
+    let short = |d: &[u8]| d.len() >= 3 && i16::from_be_bytes([d[1], d[2]]) > 0;
+    match (kind, cmd) {
+        (UnitKind::Static, 68) => Some(None),
+        (UnitKind::Static | UnitKind::Gun, 73) | (UnitKind::Gun, 68) => short(d).then_some(None),
+        (UnitKind::Vehicle, 65 | 67 | 68 | 105) if d.len() >= 9 => Some(Some(unpack_pos(&d[1..9]))),
+        (UnitKind::Ship, 68) => Some(None),
+        (UnitKind::Ship, 73) if d.len() == 9 => {
+            (i64::from_be_bytes(d[1..9].try_into().unwrap()) >= 0).then_some(None)
+        }
+        _ => None,
+    }
+}
+
+/// Lines a track's actors up with the actors the mission should have made (`expected`):
+/// for each actor, the expected entry it is. Entries the original failed to make and
+/// actors the mission does not list are skipped; a silent actor fits any entry, and an
+/// entry of unknown kind any actor.
+pub fn align(expected: &[UnitKind], actors: &[UnitKind]) -> Vec<Option<usize>> {
+    let (n, m) = (expected.len(), actors.len());
+    let fits =
+        |e: UnitKind, a: UnitKind| a == UnitKind::Unknown || e == UnitKind::Unknown || a == e;
+    // cost[i][j]: least skips to line up expected[i..] with actors[j..].
+    let w = m + 1;
+    let mut cost = vec![0u32; (n + 1) * w];
+    for i in (0..=n).rev() {
+        for j in (0..=m).rev() {
+            cost[i * w + j] = if i == n {
+                (m - j) as u32
+            } else if j == m {
+                (n - i) as u32
+            } else {
+                let mut c = 1 + cost[(i + 1) * w + j].min(cost[i * w + j + 1]);
+                if fits(expected[i], actors[j]) {
+                    c = c.min(cost[(i + 1) * w + j + 1]);
+                }
+                c
+            };
+        }
+    }
+    let mut out = vec![None; m];
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        let here = cost[i * w + j];
+        if fits(expected[i], actors[j]) && cost[(i + 1) * w + j + 1] == here {
+            out[j] = Some(i);
+            i += 1;
+            j += 1;
+        } else if 1 + cost[(i + 1) * w + j] == here {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out
 }
 
 /// Reads a whole `.ntrk` file into a [`Recording`].
@@ -371,6 +485,49 @@ pub fn recording_from_traffic(traffic: &[u8]) -> Result<Recording, NtrkError> {
         (Some(m.obj_index & 0x7fff) == mission_id && d.len() == 9 && d[0] == 13)
             .then(|| u64::from_be_bytes(d[1..9].try_into().unwrap()))
     });
+    // Mission message 3: the mission's actors in creation order, 64 to a message.
+    let actor_ids: Vec<u16> = guaranted
+        .iter()
+        .filter(|(_, m)| {
+            Some(m.obj_index & 0x7fff) == mission_id && m.data.len() % 2 == 1 && m.data[0] == 3
+        })
+        .flat_map(|(_, m)| {
+            m.data[1..]
+                .chunks(2)
+                .map(|c| u16::from_be_bytes([c[0], c[1]]) & 0x7fff)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut units: Vec<UnitTimeline> = actor_ids
+        .iter()
+        .map(|&net_id| UnitTimeline {
+            net_id,
+            kind: UnitKind::Unknown,
+            death: None,
+        })
+        .collect();
+    let by_id: BTreeMap<u16, usize> = actor_ids
+        .iter()
+        .enumerate()
+        .filter(|(_, &id)| id != 0)
+        .map(|(k, &id)| (id, k))
+        .collect();
+    for (t, m) in &guaranted {
+        let Some(&k) = by_id.get(&(m.obj_index & 0x7fff)) else {
+            continue;
+        };
+        let u = &mut units[k];
+        if u.kind == UnitKind::Unknown {
+            if let Some(kind) = unit_kind(m.data) {
+                u.kind = kind;
+            }
+        }
+        if u.death.is_none() {
+            if let Some(at) = unit_death(u.kind, m.data) {
+                u.death = Some((*t, at));
+            }
+        }
+    }
     // Aircraft = senders of state updates that look like aircraft: at least a few updates.
     let mut aircraft: BTreeMap<u16, AircraftTimeline> = updates
         .into_iter()
@@ -451,6 +608,7 @@ pub fn recording_from_traffic(traffic: &[u8]) -> Result<Recording, NtrkError> {
         track_writer,
         player_aircraft,
         start_time_ms,
+        units,
     })
 }
 
@@ -578,5 +736,36 @@ mod tests {
         }
         eprintln!("bank/turn: {agree} agree, {disagree} disagree");
         assert!(agree > 10 * disagree, "{agree} vs {disagree}");
+    }
+}
+
+#[cfg(test)]
+mod align_tests {
+    use super::{align, UnitKind as K};
+
+    #[test]
+    fn skips_units_never_made() {
+        // A column whose last two units failed, then a gun.
+        let exp = [
+            K::Aircraft,
+            K::Vehicle,
+            K::Vehicle,
+            K::Vehicle,
+            K::Vehicle,
+            K::Static,
+            K::Gun,
+        ];
+        let act = [
+            K::Aircraft,
+            K::Vehicle,
+            K::Unknown,
+            K::Static,
+            K::Gun,
+            K::Unknown,
+        ];
+        assert_eq!(
+            align(&exp, &act),
+            vec![Some(0), Some(1), Some(2), Some(5), Some(6), None]
+        );
     }
 }

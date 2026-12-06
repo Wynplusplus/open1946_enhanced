@@ -143,6 +143,10 @@ pub fn to_track(rec: &Recording, m: &Mission, mission_path: &str) -> Track {
         options: vec!["--mission".into(), mission_path.into()],
         frames,
         start_time: rec.start_time_ms.unwrap_or(0) as f64 / 1000.0,
+        mission_actors: Some((
+            m.wings.iter().map(|w| w.planes as usize).sum(),
+            rec.units.clone(),
+        )),
     }
 }
 

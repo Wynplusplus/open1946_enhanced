@@ -565,6 +565,8 @@ struct Playback {
     /// The last frame whose events are applied.
     idx: usize,
     t: f64,
+    /// Ground units the track destroys: time, column, unit, where; soonest last.
+    deaths: Option<Vec<(f64, ground::Victim)>>,
 }
 
 fn new_airframe(a: &world::AircraftAssets) -> airframe::Airframe {
@@ -1029,6 +1031,47 @@ impl Game {
             }
         }
         pb.t += dt;
+        // Original tracks: the ground units' deaths. Vehicles die where they were destroyed
+        // (the track's columns may come from an older `chief.ini`); guns, fixed objects and
+        // ships are matched to ours by creation order.
+        if pb.deaths.is_none() {
+            pb.deaths = Some(Vec::new());
+            if let (Some((planes, units)), Some(g)) =
+                (&pb.track.mission_actors, self.ground.as_ref())
+            {
+                use il2_formats::ntrk_play::{align, UnitKind};
+                let expected: Vec<UnitKind> = std::iter::repeat_n(UnitKind::Aircraft, *planes)
+                    .chain(g.actors.iter().map(|a| a.0))
+                    .collect();
+                let kinds: Vec<UnitKind> = units.iter().map(|u| u.kind).collect();
+                let mut d: Vec<(f64, ground::Victim)> = align(&expected, &kinds)
+                    .iter()
+                    .zip(units)
+                    .filter_map(|(e, u)| {
+                        let (t, at) = u.death?;
+                        let v = match at {
+                            Some(p) => ground::Victim::Near(DVec3::from_array(p)),
+                            None => {
+                                let (c, k) = g.actors.get((*e)?.checked_sub(*planes)?)?.1?;
+                                ground::Victim::Unit(c, k)
+                            }
+                        };
+                        Some((t as f64 / 1000.0, v))
+                    })
+                    .collect();
+                if std::env::var_os("IL2_TRACE").is_some() {
+                    eprintln!("track: {} ground units destroyed", d.len());
+                }
+                d.sort_by(|a, b| b.0.total_cmp(&a.0));
+                pb.deaths = Some(d);
+            }
+        }
+        if let (Some(d), Some(g)) = (pb.deaths.as_mut(), self.ground.as_mut()) {
+            while d.last().is_some_and(|x| x.0 <= pb.t) {
+                let (_, v) = d.pop().unwrap();
+                g.destroy(v);
+            }
+        }
         let n = pb.track.frames.len();
         while pb.idx < n && pb.track.frames[pb.idx].t <= pb.t {
             let f = pb.track.frames[pb.idx].clone();
@@ -3225,6 +3268,7 @@ fn main() {
             track,
             idx: 0,
             t: 0.0,
+            deaths: None,
         }),
         net: net_conn.take(),
         fms: il2_data::FlightModels::open(&vfs).unwrap_or_else(|e| fail(e)),

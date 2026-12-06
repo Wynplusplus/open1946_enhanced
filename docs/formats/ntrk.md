@@ -306,8 +306,44 @@ with that, Intro3b's parked F4Fs sit 70 m aft of the Essex's centre and the Zero
 aft of the Akagi's. `Mission` message 3 lists the net ids of the mission's actors in
 creation order (`u16` each, 0 = invalid), up to 64 per message.
 
-Not yet replayed: the ground units' correction messages and the
-recording pilot's key events. `F8` (or `--view-plane n`) points the outside cameras at
+**Mission actors.** `Mission` message 3 lists the actors the mission made, in creation order
+(`Mission.actors`, sent 64 to a message; 0 for one no longer valid):
+1. the wings' aircraft;
+2. each chief's units in `[Chiefs]` order (a ship chief is one ship);
+3. the `[NStationary]` objects (`[Stationary]` after them).
+
+Columns come from `chief.ini`. A track recorded with an older version may have fewer units per
+column than the installed file: TheBlackDeath's columns have 8, 11, 7, 1 and 7 units where
+today's file lists 10, 12, 8, 1, 1 and 8. Their guaranteed messages show what kind of actor
+each one is:
+
+| Actor | Command 73 (state) | Command 68 (destroyed) |
+|---|---|---|
+| Car, tank | packed pose, 12 or 14 + 8·(guns−1) bytes | the same + killer ref |
+| Gun (`ArtilleryGeneric`) | `i16` dying, `f32` yaw and pitch per gun: 11 + 8k | `i16`, angles, ref: 13 + 8k |
+| Fixed object, parked plane | `i16` dying: 3 bytes | ref: 3 bytes |
+| Big ship | `i64` time of death (−1 alive): 9 bytes | time, ref, settling targets: 27 or 35 bytes |
+
+- Destroyed:
+  - a fixed object on 68;
+  - a gun or fixed object on 73 with dying > 0, and a gun on 68 with it;
+  - a car or tank on 68, 65 (blown apart) or 67 (collision), and on 105 (dead at start);
+  - a big ship on 68, or on 73 with a time ≥ 0.
+- Big ships also send 83 (speed and 2-bit part states, four parts to a byte) and 100 (settling
+  targets).
+- A car's or tank's packed position (`unpackPos`) is 8 bytes: x and y 24-bit little-endian in
+  5 cm steps, then z 16-bit in 10 cm steps; 3 bytes of yaw, pitch and roll in 360/256° steps
+  follow.
+
+OpenIL2 replays the deaths:
+- **Guns, fixed objects and ships:** matched to the mission's units by lining up the actor
+  kinds with the units the mission should make. Entries that were never made, and actors the
+  mission does not list, are skipped.
+- **Cars and tanks:** the nearest live vehicle within 500 m of where the original destroyed one
+  dies, since columns may differ from the recording's.
+
+Not yet replayed: the vehicles' movement corrections, ship part states and the recording
+pilot's key events. `F8` (or `--view-plane n`) points the outside cameras at
 another aircraft.
 
 ## Batches (`*.TRK`)
