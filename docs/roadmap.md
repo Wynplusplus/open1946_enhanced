@@ -52,8 +52,10 @@ What works today through OpenIL2's own designs, and would be replaced by ports o
   bombs, damage, smoke and fire, bail-outs, kills, ships and columns on their routes) and
   `*.TRK` batches play their tracks in turn (`formats/ntrk.md`); still missing are the units'
   correction messages and joining original servers;
-- AI: the runtime's `Maneuver` (air combat, ground attack, takeoff and landing maneuvers) and
-  `AirGroup` formations; ground and naval units with `ChiefGround` road formations, bridges,
-  armed vehicles and ships;
+- AI: the guided-weapon attacks (Hs 293 and Fritz X, maneuvers 71/72) and the ToKG angled
+  torpedo attack (73), see `behavior/ai.md` "Special attacks"; ground columns' collision
+  handling (`ChiefGround` stepping aside when blocked); the rest of `Maneuver`, `AirGroup`,
+  `ChiefGround` formations and bridges, armed vehicles and ships, and the ships' damage model
+  are ported;
 - DGen's own generator logic (front movement, squadron rosters, ranks, awards);
 - the original GUI screens; the ships' collision meshes and deck traffic (`carrier.md`).
