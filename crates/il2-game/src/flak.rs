@@ -215,14 +215,16 @@ pub fn follow(batteries: &mut [Battery], ground: &crate::ground::Ground) {
 }
 
 /// One step for every battery: pick the nearest enemy aircraft in reach and fire at its future
-/// position. `aircraft` lists (position, velocity, army) of everything flying.
+/// position. `aircraft` lists (position, velocity, army) of everything flying. Returns the
+/// ground units whose guns found a target.
 pub fn step(
     batteries: &mut [Battery],
     aircraft: &[(DVec3, DVec3, u8)],
     dt: f64,
     rng: &mut Rng,
     bullets: &mut Vec<Bullet>,
-) {
+) -> Vec<usize> {
+    let mut engaged = Vec::new();
     for b in batteries.iter_mut().filter(|b| b.alive) {
         b.cooldown -= dt;
         b.next_shot -= dt;
@@ -261,6 +263,7 @@ pub fn step(
             b.burst_left = 0.0;
             continue;
         };
+        engaged.push(b.mount.unit);
         if b.cooldown > 0.0 {
             continue;
         }
@@ -307,4 +310,5 @@ pub fn step(
             b.next_shot = b.next_shot.max(0.0);
         }
     }
+    engaged
 }

@@ -32,6 +32,31 @@ yet. OpenIL2's columns:
   `40·PanzerBodyTop` kg (at least 0.08 kg) destroys a vehicle.
 - Wrecks stay where they were lost, sunk a little and tilted. The rest of the column drives on.
 
+## Column formations (`ChiefGround`)
+A vehicle column moves at its slowest live unit's `SpeedAverage` (`groupSpeed`), or the
+route's own speed where the mission gives one. Its spacing is the widest `BestSpace` among its
+live units (`maxSpace`).
+
+It drives in one of two formations (`AutoChooseFormation`):
+- **Single file** (state 0), `maxSpace` apart.
+- **Spread out** (state 1):
+  - Entered when an enemy comes within reach of one of its units' guns, and only if every live
+    unit is armed (no `Prey` without a gun). The state lasts U(50, 90) s, renewed by every new
+    sighting; then the column closes up into single file again.
+  - `n = ⌊roadWidth/maxSpace⌋` abreast, clamped to 1…units. With three or more abreast and
+    fewer than `2·(n − 1)` units, `n` is halved (at least 2).
+  - Rows alternate `n − 1` and `n` units, starting with `n − 1`, `maxSpace` apart along and
+    across the road, centred on its middle.
+  - `roadWidth` is the narrowest route width over the column's length. Widths over 100 count
+    as 60, and bridge points don't count.
+  - With only one abreast, the column stays single file.
+
+Changing formation takes 10 s: OpenIL2 blends the units' places, where the runtime has each
+unit drive to its new slot.
+
+Ships keep their own spacing. Wrecks stay where they were lost; the live units keep the slots
+they had.
+
 ## Bridges on the road (`RoadPath`, `ChiefGround`)
 A road crosses a bridge where two points in a row have a negative width, `-(index + 1)`.
 `index` is the map's bridge, in the order of the map's static file.

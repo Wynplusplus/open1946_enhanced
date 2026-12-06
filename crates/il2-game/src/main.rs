@@ -1514,13 +1514,18 @@ impl Game {
                 if let Some(g) = self.ground.as_ref() {
                     flak::follow(&mut self.flak, g);
                 }
-                flak::step(
+                let engaged = flak::step(
                     &mut self.flak,
                     &flying,
                     TICK,
                     &mut self.combat.rng,
                     &mut self.combat.bullets,
                 );
+                if let Some(g) = self.ground.as_mut() {
+                    for u in engaged {
+                        g.alert(u);
+                    }
+                }
                 // The player's own gunners.
                 let enemies: Vec<(DVec3, DVec3)> = flying
                     .iter()
@@ -2984,13 +2989,18 @@ fn main() {
                 if let Some(g) = columns.as_ref() {
                     flak::follow(&mut batteries, g);
                 }
-                flak::step(
+                let engaged = flak::step(
                     &mut batteries,
                     &flying,
                     TICK,
                     &mut combat.rng,
                     &mut combat.bullets,
                 );
+                if let Some(g) = columns.as_mut() {
+                    for u in engaged {
+                        g.alert(u);
+                    }
+                }
                 let enemies: Vec<(DVec3, DVec3)> = flying
                     .iter()
                     .filter(|c| c.2 != player_army)

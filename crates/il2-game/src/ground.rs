@@ -18,6 +18,9 @@ struct UnitClass {
     /// fire at aircraft unless its `PanzerType` is `Tank`).
     tech: Option<String>,
     artillery: bool,
+    /// Vehicles: `BestSpace` (m) and whether it carries a gun (a `Predator`).
+    best_space: f64,
+    armed: bool,
     mesh: Option<MeshData>,
     gpu: Option<GpuMesh>,
     nodes: Vec<Mat4>,
@@ -178,6 +181,10 @@ pub struct Column {
     pub units: Vec<Unit>,
     /// A mission's `[NStationary]` object: one unit that never moves.
     pub fixed: bool,
+    /// Seconds left in the spread-out formation an enemy brought on (`curState` 1), and how
+    /// far the units have spread into it (0 single file … 1).
+    alert: f64,
+    spread: f64,
     /// Bridges on the road: road distance of the first and last bridge point, the bridge the
     /// road names and the points themselves; the map bridge it resolves to (`None` until known,
     /// `Some(None)` if no bridge lies there).
@@ -346,6 +353,8 @@ impl Ground {
                 wait_left: 0.0,
                 units,
                 fixed: false,
+                alert: 0.0,
+                spread: 0.0,
                 bridges: road_bridges(&c.road),
             };
             // A column starts drawn out behind its first point; a ship starts on it
@@ -354,7 +363,7 @@ impl Ground {
             col.s = if lead.ship {
                 0.0
             } else {
-                let head = col.units.len() as f64 * lead.spacing;
+                let head = col.units.len() as f64 * lead.best_space;
                 head.min(road_length(&col.road) * 0.5)
             };
             g.columns.push(col);
@@ -398,6 +407,8 @@ impl Ground {
                     ship: ShipState::default(),
                 }],
                 fixed: true,
+                alert: 0.0,
+                spread: 0.0,
                 bridges: Vec::new(),
             });
         }
@@ -456,16 +467,56 @@ impl Ground {
                 }
                 continue;
             }
-            let mut back = 0.0;
-            for u in &mut col.units {
-                let c = &self.classes[u.class];
+            let classes = &self.classes;
+            let ship = classes[col.units[0].class].ship;
+            // Vehicles keep the column's formation (`ChiefGround`): single file at the widest
+            // `BestSpace`, or spread across the road while alerted. Ships keep their own
+            // spacing.
+            let space = col
+                .units
+                .iter()
+                .filter(|u| u.alive)
+                .map(|u| classes[u.class].best_space)
+                .fold(0.1, f64::max);
+            let n = col.units.len();
+            let slots: Vec<(f64, f64)> = if ship {
+                let mut back = 0.0;
+                col.units
+                    .iter()
+                    .map(|u| {
+                        let b = back;
+                        back += classes[u.class].spacing;
+                        (b, 0.0)
+                    })
+                    .collect()
+            } else {
+                let single = formation_slots(false, n, space, 0.0);
+                if col.spread > 0.0 {
+                    let width = road_width(&col.road, col.s - n as f64 * space, col.s);
+                    let wide = formation_slots(true, n, space, width);
+                    single
+                        .iter()
+                        .zip(&wide)
+                        .map(|(a, b)| {
+                            (
+                                a.0 + (b.0 - a.0) * col.spread,
+                                a.1 + (b.1 - a.1) * col.spread,
+                            )
+                        })
+                        .collect()
+                } else {
+                    single
+                }
+            };
+            for (u, &(back, side)) in col.units.iter_mut().zip(&slots) {
+                let c = &classes[u.class];
                 // Wrecks stay where they were lost.
                 if !u.alive && u.pos != DVec3::ZERO {
-                    back += c.spacing;
                     continue;
                 }
                 let at = (col.s - back).max(0.0);
-                let (p, dir) = point_at(&col.road, at);
+                let (p0, dir) = point_at(&col.road, at);
+                let p = p0 + DVec2::new(-dir.y, dir.x) * side;
                 let mut z = if c.ship {
                     0.0
                 } else {
@@ -493,14 +544,49 @@ impl Ground {
                 }
                 u.pos = DVec3::new(p.x, p.y, z);
                 u.yaw = dir.y.atan2(dir.x);
-                back += c.spacing;
             }
+        }
+    }
+
+    /// An enemy came within reach of unit `id`'s guns (`GetNearestEnemy`): a column of armed
+    /// units only spreads out across the road for 50–90 s, renewed while enemies keep coming.
+    pub fn alert(&mut self, id: usize) {
+        let Some(mut k) = id.checked_sub(ID_BASE) else {
+            return;
+        };
+        let clock = self.clock;
+        for col in &mut self.columns {
+            if k >= col.units.len() {
+                k -= col.units.len();
+                continue;
+            }
+            if col.fixed || self.classes[col.units[0].class].ship {
+                return;
+            }
+            let with_preys = col
+                .units
+                .iter()
+                .any(|u| u.alive && !self.classes[u.class].armed);
+            if col.alert > 0.0 || !with_preys {
+                if col.alert <= 0.0 && std::env::var_os("IL2_TRACE").is_some() {
+                    eprintln!("column {} spreads out", col.name);
+                }
+                let mut rng = crate::weapons::Rng::new(clock.to_bits() ^ id as u64);
+                col.alert = rng.range(50.0, 90.0);
+            }
+            return;
         }
     }
 
     /// Moves every column along its road.
     pub fn step(&mut self, field: &HeightField, bridges: Option<&dyn Bridges>, dt: f64) {
         self.clock += dt;
+        // Formations: alerted columns spread out over 10 s, and close up again after.
+        for col in &mut self.columns {
+            col.alert = (col.alert - dt).max(0.0);
+            let target = if col.alert > 0.0 { 1.0 } else { 0.0 };
+            col.spread += (target - col.spread).clamp(-0.1 * dt, 0.1 * dt);
+        }
         // Dead ships start going down (`computeSinkingParams` needs the sea depth).
         let mut rng = crate::weapons::Rng::new(self.clock.to_bits());
         for col in &mut self.columns {
@@ -525,7 +611,17 @@ impl Ground {
             }
             let (i, _) = segment_at(&col.road, col.s);
             let lead = &self.classes[col.units[0].class];
-            let mut speed = col.road[i].speed.unwrap_or(lead.speed).max(0.5);
+            // The slowest unit's `SpeedAverage` (`groupSpeed`); ships keep the lead's.
+            let group = if lead.ship {
+                lead.speed
+            } else {
+                col.units
+                    .iter()
+                    .filter(|u| u.alive)
+                    .map(|u| self.classes[u.class].speed)
+                    .fold(f64::MAX, f64::min)
+            };
+            let mut speed = col.road[i].speed.unwrap_or(group).max(0.5);
             // A ship slowed by damage holds the column back (the cap is in the runtime's
             // `Speed`; the column's speed scale may differ).
             if let Some(cap) = col
@@ -1250,8 +1346,15 @@ fn unit_class(
     };
     let tech = (!ship && technics.section(short).is_some() && class.contains('$'))
         .then(|| short.to_owned());
+    let tsec = tech.as_deref().and_then(|t| technics.section(t));
+    let best_space = tsec
+        .and_then(|s| num(s, "BestSpace"))
+        .map_or(15.0, |v| v.clamp(0.1, 100.0));
+    let armed = tsec.is_some_and(|s| s.get("Gun").is_some());
     Some(UnitClass {
         tech,
+        best_space,
+        armed,
         artillery: class.contains(".artillery."),
         parts,
         strength,
@@ -1546,4 +1649,86 @@ fn start_sinking(
     u.ship.t1 = clock + t * 10.0;
     u.ship.sink_depth = Some(u.ship.b1.depth + rest * k);
     u.ship.t_stop = u.ship.t1 + rest;
+}
+
+/// `AutoChooseFormation`: each unit's distance behind the head and offset from the road's
+/// middle. Single file, or (`wide`) as many abreast as the road's `width` takes at `space`
+/// apart, rows alternating one fewer and staggered; three or more abreast with too few units to
+/// fill two rows halve the rows.
+fn formation_slots(wide: bool, n: usize, space: f64, width: f64) -> Vec<(f64, f64)> {
+    let mut across = ((width / space) as usize).clamp(1, n.max(1));
+    if !wide || across <= 1 {
+        return (0..n).map(|i| (i as f64 * space, 0.0)).collect();
+    }
+    if across >= 3 && n < 2 * (across - 1) {
+        across = (across / 2).max(2);
+    }
+    let mut out = Vec::with_capacity(n);
+    let mut row = 0;
+    while out.len() < n {
+        let in_row = if row % 2 == 0 { across - 1 } else { across };
+        let len = (in_row as f64 - 1.0) * space;
+        for k in 0..in_row.min(n - out.len()) {
+            out.push((row as f64 * space, -len / 2.0 + k as f64 * space));
+        }
+        row += 1;
+    }
+    out
+}
+
+/// The narrowest road width between road distances `a` and `b` (widths over 100 count as 60,
+/// bridge points don't count).
+fn road_width(road: &[RoadPoint], a: f64, b: f64) -> f64 {
+    let mut acc = 0.0;
+    let mut w = f64::MAX;
+    for k in 0..road.len() {
+        if k > 0 {
+            acc += dist(&road[k - 1], &road[k]);
+        }
+        let next = road.get(k + 1).map_or(acc, |r| acc + dist(&road[k], r));
+        if next >= a && acc <= b && road[k].width > 0.0 {
+            let rw = if road[k].width > 100.0 {
+                60.0
+            } else {
+                road[k].width
+            };
+            w = w.min(rw);
+        }
+    }
+    if w == f64::MAX {
+        10.0
+    } else {
+        w
+    }
+}
+
+#[cfg(test)]
+mod formation_tests {
+    use super::formation_slots;
+
+    #[test]
+    fn single_file_and_staggered() {
+        let s = formation_slots(false, 3, 10.0, 60.0);
+        assert_eq!(s, vec![(0.0, 0.0), (10.0, 0.0), (20.0, 0.0)]);
+        // 30 m road, 10 m apart: 3 abreast; 3 units < 2·(3−1) halves to 2 abreast:
+        // rows of 1, 2.
+        let s = formation_slots(true, 3, 10.0, 30.0);
+        assert_eq!(s, vec![(0.0, 0.0), (10.0, -5.0), (10.0, 5.0)]);
+        // 4 units stay 3 abreast: rows of 2 and (2 of) 3.
+        let s = formation_slots(true, 4, 10.0, 30.0);
+        assert_eq!(s, vec![(0.0, -5.0), (0.0, 5.0), (10.0, -10.0), (10.0, 0.0)]);
+        // 8 units 3 abreast: rows of 2, 3, 2, 1.
+        let s = formation_slots(true, 8, 10.0, 30.0);
+        assert_eq!(s.len(), 8);
+        assert_eq!(
+            &s[..5],
+            &[
+                (0.0, -5.0),
+                (0.0, 5.0),
+                (10.0, -10.0),
+                (10.0, 0.0),
+                (10.0, 10.0)
+            ]
+        );
+    }
 }
