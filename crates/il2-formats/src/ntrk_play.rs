@@ -302,6 +302,9 @@ pub struct UnitTimeline {
     pub kind: UnitKind,
     /// When it was destroyed (ms) and, for vehicles, where (`unpackPos`).
     pub death: Option<(u32, Option<[f64; 3]>)>,
+    /// Cars and tanks: the points their movement messages send them to, and when they get
+    /// there (ms).
+    pub path: Vec<(u32, [f64; 3])>,
 }
 
 /// `TankGeneric.unpackPos`: x and y 24-bit little-endian in 5 cm, z 16-bit in 10 cm.
@@ -404,6 +407,8 @@ pub fn recording_from_traffic(traffic: &[u8]) -> Result<Recording, NtrkError> {
     let mut guaranted: Vec<(u32, GuarantedMsg)> = Vec::new();
     let mut updates: BTreeMap<u16, Vec<(u32, NetUpdate)>> = BTreeMap::new();
     let mut spawned: Vec<u16> = Vec::new();
+    // Ground units' movement messages: sender, arrival time, point.
+    let mut moves: Vec<(u16, u32, [f64; 3])> = Vec::new();
     for pkt in Packet::iter(traffic) {
         let pkt = pkt?;
         time = time.saturating_add(pkt.delta_time as u32);
@@ -414,6 +419,14 @@ pub fn recording_from_traffic(traffic: &[u8]) -> Result<Recording, NtrkError> {
         for m in filtered_messages(pkt.body(), pkt.guaranted_count) {
             let m = m?;
             let d = m.data;
+            // `CarGeneric`/`TankGeneric` 77 and 109 (backing up): packed position, packed
+            // normal (z, then x and y if z ≥ 0), u16 ms to get there.
+            if (d.len() == 12 || d.len() == 14) && (d[0] == 77 || d[0] == 109) {
+                let ms = u16::from_be_bytes([d[d.len() - 2], d[d.len() - 1]]) as i64;
+                let t = (time as i64 + m.time_delta.unwrap_or(0) as i64 + ms).max(0) as u32;
+                moves.push((m.obj_index & 0x7fff, t, unpack_pos(&d[1..9])));
+                continue;
+            }
             if d.len() < 40 || d[0] & 0x80 != 0 {
                 continue;
             }
@@ -504,6 +517,7 @@ pub fn recording_from_traffic(traffic: &[u8]) -> Result<Recording, NtrkError> {
             net_id,
             kind: UnitKind::Unknown,
             death: None,
+            path: Vec::new(),
         })
         .collect();
     let by_id: BTreeMap<u16, usize> = actor_ids
@@ -527,6 +541,14 @@ pub fn recording_from_traffic(traffic: &[u8]) -> Result<Recording, NtrkError> {
                 u.death = Some((*t, at));
             }
         }
+    }
+    for (id, t, p) in moves {
+        if let Some(&k) = by_id.get(&id) {
+            units[k].path.push((t, p));
+        }
+    }
+    for u in &mut units {
+        u.path.sort_by_key(|p| p.0);
     }
     // Aircraft = senders of state updates that look like aircraft: at least a few updates.
     let mut aircraft: BTreeMap<u16, AircraftTimeline> = updates

@@ -335,15 +335,24 @@ each one is:
   5 cm steps, then z 16-bit in 10 cm steps; 3 bytes of yaw, pitch and roll in 360/256° steps
   follow.
 
-OpenIL2 replays the deaths:
+Cars and tanks send their movement as filtered messages 77 (forward) and 109 (backing up),
+`CarGeneric`/`TankGeneric` `mov.set`. Each message is:
+- the packed position to drive to;
+- a packed normal: an `i8` z in 1/127 steps, then x and y the same way when z ≥ 0;
+- a `u16` of milliseconds until it gets there, counted from the message time.
+
+So a run of these messages is a path with arrival times: 12 or 14 bytes each, tens to hundreds
+per vehicle. OpenIL2 hands each path to its nearest vehicle when the path's first point comes
+due; the vehicle then drives it instead of its simulated route.
+
+OpenIL2 replays the deaths, and no longer applies its own blast kills on these tracks:
 - **Guns, fixed objects and ships:** matched to the mission's units by lining up the actor
   kinds with the units the mission should make. Entries that were never made, and actors the
   mission does not list, are skipped.
 - **Cars and tanks:** the nearest live vehicle within 500 m of where the original destroyed one
   dies, since columns may differ from the recording's.
 
-Not yet replayed: the vehicles' movement corrections, ship part states and the recording
-pilot's key events. `F8` (or `--view-plane n`) points the outside cameras at
+Not yet replayed: ship part states and the recording pilot's key events. `F8` (or `--view-plane n`) points the outside cameras at
 another aircraft.
 
 ## Batches (`*.TRK`)

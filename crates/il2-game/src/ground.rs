@@ -259,6 +259,8 @@ pub struct Ground {
     /// The units the original makes for the mission's chiefs and `[NStationary]`, in creation
     /// order (`Mission.actors` after the aircraft): kind, and this column and unit if made.
     pub actors: Vec<(UnitKind, Option<(usize, usize)>)>,
+    /// Units on recorded paths (track playback): column, unit, (clock s, x, y) points.
+    paths: Vec<(usize, usize, Vec<(f64, glam::DVec2)>)>,
 }
 
 /// The terrain as the flight model feels it: heights, open water and the ships' decks.
@@ -340,6 +342,7 @@ impl Ground {
             clock: 0.0,
             hp_div: 1.0 / m.ship_hp,
             actors: Vec::new(),
+            paths: Vec::new(),
         };
         let mut by_name: HashMap<String, Option<usize>> = HashMap::new();
         let mut skipped = 0;
@@ -618,6 +621,73 @@ impl Ground {
 
     /// Moves every column along its road.
     pub fn step(&mut self, field: &HeightField, bridges: Option<&dyn Bridges>, dt: f64) {
+        self.step_routes(field, bridges, dt);
+        // Track playback: units on recorded paths go where the recording sent them.
+        let clock = self.clock;
+        for (c, k, path) in &self.paths {
+            let Some(u) = self.columns.get_mut(*c).and_then(|c| c.units.get_mut(*k)) else {
+                continue;
+            };
+            let Some(&(t0, _)) = path.first() else {
+                continue;
+            };
+            if clock < t0 {
+                continue;
+            }
+            let j = path.partition_point(|p| p.0 <= clock);
+            let (p, dir) = if j >= path.len() {
+                let n = path.len();
+                let d = if n > 1 {
+                    path[n - 1].1 - path[n - 2].1
+                } else {
+                    glam::DVec2::ZERO
+                };
+                (path[n - 1].1, d)
+            } else {
+                let (ta, a) = path[j - 1];
+                let (tb, b) = path[j];
+                let f = ((clock - ta) / (tb - ta).max(1e-3)).clamp(0.0, 1.0);
+                (a.lerp(b, f), b - a)
+            };
+            u.pos = DVec3::new(p.x, p.y, field.height_at(p.x, p.y));
+            if dir.length() > 0.05 {
+                u.yaw = dir.y.atan2(dir.x);
+            }
+        }
+    }
+
+    /// Follows a recorded path from `t` (this clock) on: (clock s, x, y) points.
+    pub fn follow(&mut self, col: usize, unit: usize, path: Vec<(f64, glam::DVec2)>) {
+        self.paths.push((col, unit, path));
+    }
+
+    /// The live vehicle nearest `p` within `r` m not yet on a recorded path.
+    pub fn nearest_vehicle(&self, p: DVec3, r: f64) -> Option<(usize, usize)> {
+        let mut best = None;
+        let mut r = r;
+        for (ci, c) in self.columns.iter().enumerate() {
+            for (ui, u) in c.units.iter().enumerate() {
+                let d = ((p.x - u.pos.x).powi(2) + (p.y - u.pos.y).powi(2)).sqrt();
+                if u.alive
+                    && !c.fixed
+                    && !self.classes[u.class].ship
+                    && d < r
+                    && !self.paths.iter().any(|q| q.0 == ci && q.1 == ui)
+                {
+                    r = d;
+                    best = Some((ci, ui));
+                }
+            }
+        }
+        best
+    }
+
+    /// The clock: seconds since the mission began.
+    pub fn clock(&self) -> f64 {
+        self.clock
+    }
+
+    fn step_routes(&mut self, field: &HeightField, bridges: Option<&dyn Bridges>, dt: f64) {
         self.clock += dt;
         // Formations: alerted columns spread out over 10 s, and close up again after.
         for col in &mut self.columns {
@@ -1140,6 +1210,9 @@ impl Ground {
                             best = Some((ci, ui));
                         }
                     }
+                }
+                if std::env::var_os("IL2_TRACE").is_some() {
+                    eprintln!("track: vehicle destroyed {r:.0} m from the recorded place");
                 }
                 let Some(b) = best else { return };
                 b

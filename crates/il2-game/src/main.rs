@@ -567,6 +567,8 @@ struct Playback {
     t: f64,
     /// Ground units the track destroys: time, column, unit, where; soonest last.
     deaths: Option<Vec<(f64, ground::Victim)>>,
+    /// Vehicles' recorded paths (track s, x, y), soonest first point last.
+    paths: Vec<Vec<(f64, glam::DVec2)>>,
 }
 
 fn new_airframe(a: &world::AircraftAssets) -> airframe::Airframe {
@@ -1064,6 +1066,33 @@ impl Game {
                 }
                 d.sort_by(|a, b| b.0.total_cmp(&a.0));
                 pb.deaths = Some(d);
+                pb.paths = units
+                    .iter()
+                    .filter(|u| !u.path.is_empty())
+                    .map(|u| {
+                        u.path
+                            .iter()
+                            .map(|&(t, p)| (t as f64 / 1000.0, glam::DVec2::new(p[0], p[1])))
+                            .collect()
+                    })
+                    .collect();
+                pb.paths
+                    .sort_by(|a: &Vec<(f64, glam::DVec2)>, b| b[0].0.total_cmp(&a[0].0));
+            }
+        }
+        // A vehicle takes up its recorded path when the path begins: the nearest one.
+        if let Some(g) = self.ground.as_mut() {
+            let offset = g.clock() - pb.t;
+            while pb.paths.last().is_some_and(|p| p[0].0 <= pb.t) {
+                let path = pb.paths.pop().unwrap();
+                let p0 = path[0].1;
+                if let Some((c, k)) = g.nearest_vehicle(DVec3::new(p0.x, p0.y, 0.0), 500.0) {
+                    g.follow(
+                        c,
+                        k,
+                        path.into_iter().map(|(t, p)| (t + offset, p)).collect(),
+                    );
+                }
             }
         }
         if let (Some(d), Some(g)) = (pb.deaths.as_mut(), self.ground.as_mut()) {
@@ -1207,8 +1236,15 @@ impl Game {
             for _ in 0..n {
                 g.step(&self.field, Some(&self.view.objects), dt / n as f64);
             }
-            for &(at, power, _) in &booms {
-                g.explode(at, power, &mut self.combat.rng);
+            // Original tracks replay the units' deaths instead.
+            let replayed = self
+                .playback
+                .as_ref()
+                .is_some_and(|pb| pb.track.mission_actors.is_some());
+            if !replayed {
+                for &(at, power, _) in &booms {
+                    g.explode(at, power, &mut self.combat.rng);
+                }
             }
         }
         for (at, power, _) in booms {
@@ -3269,6 +3305,7 @@ fn main() {
             idx: 0,
             t: 0.0,
             deaths: None,
+            paths: Vec::new(),
         }),
         net: net_conn.take(),
         fms: il2_data::FlightModels::open(&vfs).unwrap_or_else(|e| fail(e)),
