@@ -331,8 +331,9 @@ The rows themselves are measured data in `il2-game/src/defence_table.rs` (19 reg
 skills × 2 × 2 flags × up to 18 draws). OpenIL2 measured them from the runtime's own
 function and checked the region rules and table against it on 200 000 random situations,
 boundaries included, with no difference. Better pilots chain more maneuvers (the count follows
-the skill in most rows). `TypeBNZFighter` is not yet known to OpenIL2, so "dives better" is
-false.
+the skill in most rows). "Dives better" (`isDiveBetter`) means three things: the height over the ground
+exceeds 2 km, the class implements `TypeBNZFighter` (Bf 109 G-6, Fw 190, P-47, P-51, Me 262
+and their kin), and our `VmaxAllowed` exceeds the attacker's by more than 10 m/s.
 
 ### Attack aircraft and transport defence (native)
 

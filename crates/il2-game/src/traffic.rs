@@ -60,6 +60,8 @@ pub struct AiPlane {
     f4u: bool,
     /// The class can angle its torpedoes' gyros (`TypeHasToKG`).
     tokg: bool,
+    /// A boom-and-zoom fighter (`TypeBNZFighter`).
+    bnz: bool,
     /// Left its flight to go home (`setReadyToReturn`: a flight of its own).
     alone: bool,
     /// Control runs seen cut (aileron, elevator, rudder), for the one-off damage rolls.
@@ -405,6 +407,10 @@ impl Traffic {
                         .interfaces(&wing.class)
                         .iter()
                         .any(|i| i == "TypeHasToKG"),
+                    bnz: classes_db
+                        .interfaces(&wing.class)
+                        .iter()
+                        .any(|i| i == "TypeBNZFighter"),
                     cut_seen: [false; 3],
                     dead_stick: None,
                     gun_seen: Vec::new(),
@@ -542,6 +548,7 @@ impl Traffic {
                 alone: false,
                 f4u: false,
                 tokg: false,
+                bnz: false,
                 cut_seen: [false; 3],
                 dead_stick: None,
                 gun_seen: Vec::new(),
@@ -2704,7 +2711,9 @@ fn defence(p: &mut AiPlane, d: &crate::maneuver::Other, fighter: bool) {
         flying: p.man.sk.flying,
         // The runtime compares the speed in km/h with `V_turn` in m/s (as is).
         turn_better: p.sim.ac.t_turn < d.t_turn && (speed_kmh - p.sim.ac.v_turn).abs() < 100.0,
-        dive_better: false,
+        // `Pilot.isDiveBetter`: a boom-and-zoom fighter over 2 km allowed 10 m/s more than
+        // the attacker.
+        dive_better: alt > 2000.0 && p.bnz && p.sim.ac.vmax_allowed > d.vmax_allowed + 10.0,
     };
     let rnd = &mut p.man.rnd;
     let (n, ms) =
