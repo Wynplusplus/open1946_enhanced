@@ -49,8 +49,8 @@ New careers (`GUICampaignNew`):
   - DGen campaigns are `DGen/campaigns<Cc><prefix>.dat`, preferring
     `campaigns<Cc><prefix>_<lang>.dat`, with no `_` in the prefix. Line one is the name, line two
     the description, and the following lines name the campaign's theaters (first word).
-  - Starting one opens OpenIL2's dynamic campaign screen on its first theater, on the country's
-    side.
+    - Starting one opens the dynamic campaign setup (`menus.md`, "Dynamic campaign") with the
+    campaign's theaters, on the country's side.
 - Starting a static campaign that already has a career begins it anew after a second
   confirmation. The campaign folder's `campaign.ini` may be spelled in any letter case
 (`CAMPAIGN.INI`, `Campaign.INI`).
@@ -135,8 +135,8 @@ A sortie (own design):
    or the objects around the target when attacking, defend them when defending, otherwise fly
    over it.
 
-The menu's Dynamic Campaign screen lists the theaters, side and aircraft, and counts sorties flown
-and won in `$XDG_DATA_HOME/openil2/dynamic.ini`.
+The dynamic campaign setup offers each theater's aircraft of the side, and the sorties flown and won
+are counted in `$XDG_DATA_HOME/openil2/dynamic.ini`.
 
 ## Front (dynamic campaigns)
 DGen moves the front by the theater's `[Schedule]`. Each line is a date and the day's points
@@ -194,5 +194,5 @@ wounded to hospital. OpenIL2 uses its own rules:
 - Each change adds an `EVENT:` line with the sortie's date.
 
 OpenIL2 keeps each theater-and-side roster in `$XDG_DATA_HOME/openil2/dgen/<theater>_<red|blue>/`.
-The Dynamic Campaign screen lists it (rank names from the country's `rank.properties`) with the
-last flight's news. Medals and hospital stays are not kept yet.
+The Roster screen lists it, with rank names from the country's `rank.properties`, and the pilots
+gone (`archive.dat`). Medals and hospital stays are not kept yet.

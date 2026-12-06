@@ -61,5 +61,5 @@ What works today through OpenIL2's own designs, and would be replaced by ports o
   medals and hospital stays are still OpenIL2's own or missing;
 - the original GUI screens: the main menu, Single Missions, the Quick Mission Builder (with
   the runtime's mission writing), Play Track, Pilot Career (saved careers and new careers) and
-  the look, the briefing map and the debriefing are in (`menus.md`); the dynamic campaign
-  screens keep OpenIL2's layouts.
+  the look, the briefing map, the debriefing and the dynamic campaign screens are in
+  (`menus.md`).

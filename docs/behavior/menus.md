@@ -4,7 +4,7 @@
 `i18n/gui.properties`, or `gui_<lang>.properties` for the language in `IL2_LANG` or `LANG`
 (`de`, `fr`, `pl`, …). Text uses `lib/fonts/LucidaSansRegular.ttf` with Latin-1 and Latin
 Extended-A. A chosen flight runs as a child process (`openil2 --mission …`); the menu window hides
-until it ends. The main menu, Single Missions, the Quick Mission Builder, Play Track, Pilot Career, the briefing and the debriefing reproduce the original's (below). The other screens are OpenIL2's
+until it ends. The main menu, Single Missions, the Quick Mission Builder, Play Track, Pilot Career, the briefing, the debriefing and the dynamic campaign screens reproduce the original's (below). The other screens are OpenIL2's
 own layout, set on the original background and panel.
 
 ## Original look
@@ -255,3 +255,39 @@ Kill marks are 48 pixels apart in grid units (`48 + 8`), from 16,16 inside the b
 
 Only the rows that fit in the boxes are shown; the original scrolls them. The Save Track lamp
 is not shown, because OpenIL2 records every flight.
+
+## Dynamic campaign
+OpenIL2 writes the sorties itself (`campaign.md`), so the original's DGen screens are rebuilt
+around that generator.
+
+Setup (`GUIDGenNew`, panel 144,32 736×736, positions relative to it):
+- `dgennew.You` at 96,32 in a frame of separators: 32,48 48 wide, 336,48 368 wide, 32,208
+  674 wide, and uprights at 32 and 704 from y 48, 162 high.
+- The player's name below it. Then Place of Birth at 96 and Year of Birth at 144: labels
+  right-aligned at 64 (306 wide), values in sunken boxes at 384 (288 wide). They are the
+  roster's first pilot's, so they cannot be chosen.
+- At 240 the aircraft of the chosen row, where the original has the squadron.
+- The table at 32,304 674×240, columns Operation and Plane (20:10). It has one row per theater
+  of the chosen dynamic campaign (all theaters when none was chosen) and per aircraft of the side
+  in that theater that the install has.
+- `dgennew.First` with the theater, its first date and the sorties so far at 32,576.
+- A separator at 32,624 (674 wide). Lamps Main Menu at 56,682 (red) and Generate at 682,682
+  (green), labelled at 96,658 and 400,658 (right-aligned, 240 wide).
+- Generate writes the sortie and opens its briefing.
+
+The sortie's briefing is the briefing screen with `brief.MainMenu` (back to setup) and
+`brief.Roster` in place of Back and Difficulty (`GUIDGenBriefing`). The description is the
+generator's summary. After the flight the debriefing's Done returns to setup, and the roster
+takes the flight's results.
+
+Roster (`GUIDGenRoster`, panel 0,32 1024×736):
+- The country's campaign icon at 80,32 (64×64), and the theater and country at 160,48.
+- The squadron table at 96,112 832×240: Rank, Name, Sorties and `dgenroster.Kills`, in
+  proportion 17:17:23:23.
+- `dgenroster.Gone` at 112,354, over a table at 96,384 832×160: Rank, Name and To (17:17:46).
+  To is the pilot's last event.
+- Overall flights and kills, from everyone in both tables: labels right-aligned at 176,560/592
+  (384 wide), values at 576.
+- A separator at 32,640 (962 wide); Back at 56,680 returns to the briefing.
+
+Not ported: the pilot profile and documents screens, awards, and choosing the squadron.

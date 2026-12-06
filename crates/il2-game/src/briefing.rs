@@ -46,6 +46,8 @@ pub struct Brief {
     pub mission: String,
     /// A career mission (its result moves the career on).
     pub career: bool,
+    /// A dynamic campaign sortie (`GUIDGenBriefing`: Main Menu and Roster buttons).
+    pub dgen: bool,
     pub text: String,
     /// The world's size, metres.
     pub world: (f64, f64),
@@ -190,6 +192,7 @@ pub fn load(vfs: &Vfs, root: &Path, path: &str, text: String, career: bool, fit:
     Brief {
         mission: path.to_owned(),
         career,
+        dgen: false,
         text,
         world,
         image,

@@ -202,6 +202,8 @@ enum Screen {
     Briefing,
     /// `GUISingleStat` after it.
     Stats,
+    /// `GUIDGenRoster`: the dynamic campaign's squadron.
+    Roster,
 }
 
 /// The dynamic campaign's choices and progress.
@@ -211,7 +213,6 @@ struct Dynamic {
     sel: usize,
     loaded: Option<crate::dgen::Theater>,
     red: bool,
-    plane: usize,
     sorties: u32,
     won: u32,
     last: String,
@@ -221,6 +222,12 @@ struct Dynamic {
     roster_key: String,
     date: String,
     news: Vec<String>,
+    /// The chosen dynamic campaign's theaters (`DGen/campaigns…dat`; empty: all), the
+    /// operations offered (`dgen_rows`) with their key, and the one chosen.
+    ops: Vec<String>,
+    rows: Vec<(String, String, String)>,
+    rows_key: String,
+    row: usize,
 }
 
 /// Where a dynamic campaign's roster is kept: `<data>/dgen/<theater>_<red|blue>/`.
@@ -959,21 +966,6 @@ impl Menu {
         hit
     }
 
-    /// `label   < value >`; returns −1, 0 or +1.
-    fn selector(&mut self, x: f32, y: f32, label: &str, value: &str) -> i32 {
-        self.hud.text(x, y + 5.0, label, [0.9, 0.85, 0.65, 1.0]);
-        let mut d = 0;
-        if self.button(x + 230.0, y, 34.0, "<") {
-            d = -1;
-        }
-        self.hud
-            .text(x + 274.0, y + 5.0, value, [0.97, 0.95, 0.85, 1.0]);
-        if self.button(x + 640.0, y, 34.0, ">") {
-            d = 1;
-        }
-        d
-    }
-
     fn wrap(&self, text: &str, width: f32) -> Vec<String> {
         let mut out = Vec::new();
         for para in text.split('\n') {
@@ -1016,6 +1008,14 @@ impl Menu {
         }
         if self.screen == Screen::Stats {
             self.draw_stats(w, h);
+            return;
+        }
+        if self.screen == Screen::Roster {
+            self.draw_roster(w, h);
+            return;
+        }
+        if self.screen == Screen::Dynamic {
+            self.draw_dynamic(w, h);
             return;
         }
         if matches!(
@@ -1068,6 +1068,7 @@ impl Menu {
             Screen::Dynamic => "Dynamic Campaign".to_owned(),
             Screen::Briefing => self.s("brief.info", "Briefing"),
             Screen::Stats => self.s("singleStat.info", "Statistics"),
+            Screen::Roster => self.s("dgenroster.info", "Roster"),
         };
         self.hud.text(
             24.0,
@@ -1083,7 +1084,8 @@ impl Menu {
             | Screen::CareerNew
             | Screen::CareerStats
             | Screen::Briefing
-            | Screen::Stats => {}
+            | Screen::Stats
+            | Screen::Roster => {}
             Screen::Tracks => self.draw_tracks(w, h),
             Screen::Dynamic => self.draw_dynamic(w, h),
         }
@@ -1999,7 +2001,10 @@ impl Menu {
         self.debrief = Some(d);
         if done {
             self.debrief = None;
-            self.screen = if career {
+            let dgen = self.brief.as_ref().is_some_and(|b| b.dgen);
+            self.screen = if dgen {
+                Screen::Dynamic
+            } else if career {
                 Screen::Career
             } else {
                 Screen::Single
@@ -2032,9 +2037,15 @@ impl Menu {
         ] {
             self.sep1024(px, py, w, h, r);
         }
+        let dgen = b.dgen;
+        let (k0, d0, k1, d1) = if dgen {
+            ("brief.MainMenu", "Main Menu", "brief.Roster", "Roster")
+        } else {
+            ("brief.Back", "Back", "brief.Difficulty", "Difficulty")
+        };
         for (x, wd, k, d) in [
-            (0.0, 170.0, "brief.Back", "Back"),
-            (194.0, 208.0, "brief.Difficulty", "Difficulty"),
+            (0.0, 170.0, k0, d0),
+            (194.0, 208.0, k1, d1),
             (427.0, 170.0, "brief.Fly", "Fly"),
             (680.0, 176.0, "brief.Arming", "Arming"),
         ] {
@@ -2051,7 +2062,7 @@ impl Menu {
         }
         let size = 48.0 * h / 768.0;
         let back = self.lamp(px + x1024(85.0), py + y1024(689.0), size, 96.0, true);
-        self.lamp(px + x1024(298.0), py + y1024(689.0), size, 48.0, false);
+        let second = self.lamp(px + x1024(298.0), py + y1024(689.0), size, 48.0, dgen);
         let fly = self.lamp(px + x1024(512.0), py + y1024(689.0), size, 192.0, true);
         self.lamp(px + x1024(768.0), py + y1024(689.0), size, 48.0, false);
         // The map.
@@ -2172,11 +2183,16 @@ impl Menu {
         let (career, mission) = (b.career, b.mission.clone());
         self.brief = Some(b);
         if back {
-            self.screen = if career {
+            self.screen = if dgen {
+                Screen::Dynamic
+            } else if career {
                 Screen::Career
             } else {
                 Screen::Single
             };
+        }
+        if second && dgen {
+            self.screen = Screen::Roster;
         }
         if fly {
             self.launch_with(&["--mission".into(), mission], career);
@@ -2632,6 +2648,8 @@ impl Menu {
         if self.cnew[2] < dgen.len() {
             // A dynamic campaign: its first theater, on the country's side.
             let first = dgen[self.cnew[2]].2.first().cloned().unwrap_or_default();
+            self.dynamic.ops = dgen[self.cnew[2]].2.clone();
+            self.dynamic.row = 0;
             if let Some(i) = self
                 .dynamic
                 .theaters
@@ -2891,18 +2909,294 @@ impl Menu {
         i
     }
 
-    fn draw_dynamic(&mut self, w: f32, h: f32) {
-        let rows = ((h - 200.0) / (self.hud.line_height() + 4.0)) as usize;
-        let names = self.dynamic.theaters.clone();
-        if let Some(i) = self.list(24.0, 80.0, 220.0, rows, &names, self.dynamic.sel, 0) {
-            self.dynamic.sel = i;
-            self.dynamic.loaded = None;
-            self.dynamic.plane = 0;
+    /// A `GWindowTable` in the original look: a sunken box, raised column heads with the
+    /// widths in proportion to `cols`, black rows, the chosen one inverted. The wheel scrolls
+    /// it (`scroll[slot]`); returns the row clicked.
+    #[allow(clippy::too_many_arguments)]
+    fn table(
+        &mut self,
+        slot: usize,
+        (tx, ty, tw, th): (f32, f32, f32, f32),
+        cols: &[f32],
+        heads: &[String],
+        rows: &[Vec<String>],
+        sel: Option<usize>,
+    ) -> Option<usize> {
+        self.bevel("combo_down", tx, ty, tw, th);
+        let lh = self.hud.line_height() * self.fs;
+        let rh = lh + 8.0;
+        let total: f32 = cols.iter().sum();
+        let inner = tw - 8.0;
+        let mut cx = vec![tx + 4.0];
+        for c in cols {
+            let last = *cx.last().unwrap_or(&tx);
+            cx.push(last + inner * c / total);
         }
-        let Some(name) = names.get(self.dynamic.sel).cloned() else {
-            return;
+        let hy = ty + 3.0;
+        for (k, t) in heads.iter().enumerate() {
+            self.bevel("button_up", cx[k], hy, cx[k + 1] - cx[k], rh);
+            self.label(
+                cx[k] + 4.0,
+                hy,
+                cx[k + 1] - cx[k] - 8.0,
+                rh,
+                0,
+                t,
+                [0.0, 0.0, 0.0, 1.0],
+            );
+        }
+        let fit = (((ty + th - 3.0) - (hy + rh)) / rh).max(0.0) as usize;
+        let (mx, my) = self.cursor;
+        let over = mx >= tx && mx <= tx + tw && my >= ty && my <= ty + th;
+        if over && self.wheel != 0.0 {
+            let s = self.scroll[slot] as i64 - self.wheel.signum() as i64;
+            self.scroll[slot] = s.clamp(0, rows.len().saturating_sub(fit) as i64) as usize;
+        }
+        self.scroll[slot] = self.scroll[slot].min(rows.len().saturating_sub(fit));
+        let mut clicked = None;
+        for (i, r) in rows.iter().enumerate().skip(self.scroll[slot]).take(fit) {
+            let ry = hy + rh * (i - self.scroll[slot] + 1) as f32;
+            let chosen = sel == Some(i);
+            if chosen {
+                self.hud
+                    .rect(tx + 4.0, ry, tx + tw - 4.0, ry + rh, [0.0, 0.0, 0.0, 1.0]);
+            }
+            let color = if chosen {
+                [1.0; 4]
+            } else {
+                [0.0, 0.0, 0.0, 1.0]
+            };
+            for (k, t) in r.iter().enumerate().take(cols.len()) {
+                self.label(cx[k] + 4.0, ry, cx[k + 1] - cx[k] - 8.0, rh, 0, t, color);
+            }
+            if self.clicked && mx >= tx && mx <= tx + tw && my >= ry && my < ry + rh {
+                clicked = Some(i);
+            }
+        }
+        clicked
+    }
+
+    /// The operations offered: (theater, aircraft class, aircraft name) for every theater of
+    /// the chosen dynamic campaign (all theaters without one) and every aircraft of the side
+    /// in it that the install has.
+    fn dgen_rows(&mut self) -> Vec<(String, String, String)> {
+        let key = format!("{}|{}", self.dynamic.ops.join(","), self.dynamic.red);
+        if self.dynamic.rows_key == key {
+            return self.dynamic.rows.clone();
+        }
+        let army = if self.dynamic.red { 1 } else { 2 };
+        let names: Vec<String> = if self.dynamic.ops.is_empty() {
+            self.dynamic.theaters.clone()
+        } else {
+            self.dynamic
+                .ops
+                .iter()
+                .filter_map(|o| {
+                    self.dynamic
+                        .theaters
+                        .iter()
+                        .find(|t| t.eq_ignore_ascii_case(o))
+                        .cloned()
+                })
+                .collect()
         };
-        if self.dynamic.loaded.as_ref().is_none_or(|t| t.name != name) {
+        let mut out = Vec::new();
+        for name in names {
+            let Ok(t) = crate::dgen::load(&self.root, &name) else {
+                continue;
+            };
+            for (_, c) in &t.planes {
+                let class = format!("air.{c}");
+                if out
+                    .iter()
+                    .any(|(n, k, _): &(String, String, String)| *n == name && *k == class)
+                {
+                    continue;
+                }
+                if let Some(p) = self
+                    .planes
+                    .iter()
+                    .find(|p| p.class.eq_ignore_ascii_case(&class) && p.army == army)
+                {
+                    out.push((name.clone(), class, p.name.clone()));
+                }
+            }
+        }
+        self.dynamic.rows = out.clone();
+        self.dynamic.rows_key = key;
+        out
+    }
+
+    /// `GUIDGenNew`: the operation and aircraft, and the pilot; Generate writes the sortie and
+    /// opens its briefing.
+    fn draw_dynamic(&mut self, w: f32, h: f32) {
+        self.background(w, h);
+        let x1024 = |v: f32| v * w / 1024.0;
+        let y1024 = |v: f32| v * h / 768.0;
+        let (px, py) = (x1024(144.0), y1024(32.0));
+        self.panel(px, py, x1024(736.0), y1024(736.0));
+        self.fs = (h / 768.0) * 0.62;
+        let gray = [207.0 / 255.0, 208.0 / 255.0, 208.0 / 255.0, 1.0];
+        for r in [
+            [32.0, 624.0, 674.0, 2.0],
+            [32.0, 48.0, 48.0, 2.0],
+            [336.0, 48.0, 368.0, 2.0],
+            [32.0, 208.0, 674.0, 2.0],
+            [32.0, 48.0, 2.0, 162.0],
+            [704.0, 48.0, 2.0, 162.0],
+        ] {
+            self.sep1024(px, py, w, h, r);
+        }
+        let rows = self.dgen_rows();
+        let pick = self.dynamic.row.min(rows.len().saturating_sub(1));
+        let chosen = rows.get(pick).cloned();
+        if let Some((theater, _, _)) = &chosen {
+            if let Some(i) = self.dynamic.theaters.iter().position(|t| t == theater) {
+                if self.dynamic.sel != i {
+                    self.dynamic.sel = i;
+                    self.dynamic.loaded = None;
+                }
+            }
+            self.load_roster(&theater.clone());
+        }
+        let me = self.dynamic.roster.first().cloned().unwrap_or_default();
+        let year = me.born.rsplit('.').next().unwrap_or("").to_owned();
+        let you = self.s("dgennew.You", "You");
+        self.label(
+            px + x1024(96.0),
+            py + y1024(32.0),
+            x1024(224.0),
+            y1024(32.0),
+            1,
+            &you,
+            gray,
+        );
+        let name = format!("{} {}", me.first, me.last);
+        self.label(
+            px + x1024(64.0),
+            py + y1024(56.0),
+            x1024(608.0),
+            y1024(32.0),
+            1,
+            &name,
+            gray,
+        );
+        for (k, d, v, y) in [
+            ("dgennew.Place", "Place of Birth:", me.place.clone(), 96.0),
+            ("dgennew.Year", "Year of Birth:", year, 144.0),
+            (
+                "dgennew.Plane",
+                "Plane",
+                chosen.as_ref().map(|c| c.2.clone()).unwrap_or_default(),
+                240.0,
+            ),
+        ] {
+            let t = self.s(k, d);
+            self.label(
+                px + x1024(64.0),
+                py + y1024(y),
+                x1024(306.0),
+                y1024(32.0),
+                2,
+                &t,
+                gray,
+            );
+            let (bx, by, bw, bh) = (px + x1024(384.0), py + y1024(y), x1024(288.0), y1024(32.0));
+            self.bevel("combo_down", bx, by, bw, bh);
+            self.label(bx + 6.0, by, bw - 12.0, bh, 0, &v, [0.0, 0.0, 0.0, 1.0]);
+        }
+        let heads = [
+            self.s("dgennew.Operation", "Operation"),
+            self.s("dgennew.Plane", "Plane"),
+        ];
+        let cells: Vec<Vec<String>> = rows
+            .iter()
+            .map(|r| vec![r.0.clone(), r.2.clone()])
+            .collect();
+        let area = (
+            px + x1024(32.0),
+            py + y1024(304.0),
+            x1024(674.0),
+            y1024(240.0),
+        );
+        if let Some(i) = self.table(1, area, &[20.0, 10.0], &heads, &cells, Some(pick)) {
+            self.dynamic.row = i;
+        }
+        if let Some((theater, _, _)) = &chosen {
+            let date = self
+                .dynamic
+                .loaded
+                .as_ref()
+                .and_then(|t| t.dates.first().copied())
+                .map(|d| format!("  194{}-{:02}-{:02}", d / 10000, d / 100 % 100, d % 100))
+                .unwrap_or_default();
+            let first = format!(
+                "{} {theater}{date}   ({} {}, {} {})",
+                self.s("dgennew.First", "First Operation:"),
+                self.dynamic.sorties,
+                self.s("dgenroster.Sorties", "Sorties").to_lowercase(),
+                self.dynamic.won,
+                "won"
+            );
+            self.label(
+                px + x1024(32.0),
+                py + y1024(576.0),
+                x1024(674.0),
+                y1024(32.0),
+                0,
+                &first,
+                gray,
+            );
+        }
+        let mm = self.s("dgennew.MainMenu", "Main Menu");
+        let gen_t = self.s("dgennew.Generate", "Generate");
+        self.label(
+            px + x1024(96.0),
+            py + y1024(658.0),
+            x1024(240.0),
+            y1024(48.0),
+            0,
+            &mm,
+            gray,
+        );
+        self.label(
+            px + x1024(400.0),
+            py + y1024(658.0),
+            x1024(240.0),
+            y1024(48.0),
+            2,
+            &gen_t,
+            gray,
+        );
+        let size = 48.0 * h / 768.0;
+        let back = self.lamp(px + x1024(56.0), py + y1024(682.0), size, 96.0, true);
+        let go = self.lamp(
+            px + x1024(682.0),
+            py + y1024(682.0),
+            size,
+            192.0,
+            chosen.is_some(),
+        );
+        if !self.status.is_empty() {
+            let s = self.status.clone();
+            self.hud
+                .text_sized(24.0, h - 22.0, &s, self.fs, [1.0, 0.75, 0.5, 1.0]);
+        }
+        if back {
+            self.screen = Screen::Main;
+        }
+        let Some((_, class, _)) = chosen else { return };
+        if go {
+            self.dgen_generate(&class);
+        }
+    }
+
+    /// Generates the next sortie of the chosen operation for `class` and opens its briefing.
+    fn dgen_generate(&mut self, class: &str) {
+        if self.dynamic.loaded.is_none() {
+            let Some(name) = self.dynamic.theaters.get(self.dynamic.sel).cloned() else {
+                return;
+            };
             match crate::dgen::load(&self.root, &name) {
                 Ok(t) => self.dynamic.loaded = Some(t),
                 Err(e) => {
@@ -2912,141 +3206,228 @@ impl Menu {
             }
         }
         let army = if self.dynamic.red { 1 } else { 2 };
-        let classes: Vec<String> = self
-            .dynamic
-            .loaded
-            .as_ref()
-            .map(|t| t.planes.iter().map(|p| format!("air.{}", p.1)).collect())
-            .unwrap_or_default();
-        let ours: Vec<String> = classes
-            .into_iter()
-            .filter(|c| {
-                self.planes
-                    .iter()
-                    .any(|p| p.class.eq_ignore_ascii_case(c) && p.army == army)
-            })
-            .collect();
-        let x = 270.0;
-        let side = if self.dynamic.red {
-            self.s("quick.SEL_Allies:", "Allies")
-        } else {
-            self.s("quick.SEL_Axis:", "Axis")
-        };
-        if self.selector(x, 80.0, &self.s("quick.SEL:", "Side:"), &side) != 0 {
-            self.dynamic.red = !self.dynamic.red;
-            self.dynamic.plane = 0;
-        }
-        let shown: Vec<String> = ours
-            .iter()
-            .map(|c| {
-                self.planes
-                    .iter()
-                    .find(|p| p.class.eq_ignore_ascii_case(c))
-                    .map_or(c.clone(), |p| p.name.clone())
-            })
-            .collect();
-        if let Some(i) = self.list(
-            x,
-            130.0,
-            420.0,
-            rows.saturating_sub(3),
-            &shown,
-            self.dynamic.plane,
-            1,
-        ) {
-            self.dynamic.plane = i;
-        }
-        let map = self
-            .dynamic
-            .loaded
-            .as_ref()
-            .map_or(String::new(), |t| t.map.clone());
-        self.load_roster(&name);
-        let lines = [
-            format!("Map: {map}"),
-            format!(
-                "Sorties flown: {}   successful: {}",
-                self.dynamic.sorties, self.dynamic.won
-            ),
-            self.dynamic.last.clone(),
-        ];
-        let mut y = 130.0;
-        for l in lines {
-            self.hud.text(x + 440.0, y, &l, [0.9, 0.9, 0.82, 1.0]);
-            y += self.hud.line_height() * 1.4;
-        }
-        for l in self.dynamic.news.clone() {
-            self.hud.text(x + 440.0, y, &l, [0.95, 0.8, 0.45, 1.0]);
-            y += self.hud.line_height();
-        }
-        y += self.hud.line_height() * 0.5;
-        // The squadron: rank, name, sorties, kills (the player first).
-        let ranks = self.roster_ranks(&name);
-        let room = ((h - 100.0 - y) / self.hud.line_height()).max(0.0) as usize;
-        for p in self.dynamic.roster.iter().take(room) {
-            let rank = ranks
-                .get(&p.rank.to_string())
-                .map(|r| r.trim().to_owned())
-                .unwrap_or_default();
-            let l = format!(
-                "{rank} {} {}   {} sorties, {} kills, {} ground",
-                p.first, p.last, p.sorties, p.kills, p.ground
-            );
-            self.hud.text(x + 440.0, y, &l, [0.9, 0.9, 0.82, 1.0]);
-            y += self.hud.line_height();
-        }
-        let by = h - 80.0;
-        if self.button(24.0, by, 200.0, &self.s("quick.BAC", "Back")) {
-            self.screen = Screen::Career;
-        }
-        let Some(class) = ours.get(self.dynamic.plane).cloned() else {
-            return;
-        };
-        if self.button(w - 224.0, by, 200.0, &self.s("quick.FLY", "Fly")) {
-            let seed = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(7, |d| d.as_nanos() as u64);
-            // Look the aircraft data up before generating (the generator asks for it).
-            if let Some(t) = &self.dynamic.loaded {
-                let all: Vec<String> = t.planes.iter().map(|p| format!("air.{}", p.1)).collect();
-                for c in all {
-                    self.info(&c);
-                }
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(7, |d| d.as_nanos() as u64);
+        // Look the aircraft data up before generating (the generator asks for it).
+        if let Some(t) = &self.dynamic.loaded {
+            let all: Vec<String> = t.planes.iter().map(|p| format!("air.{}", p.1)).collect();
+            for c in all {
+                self.info(&c);
             }
-            self.info(&class);
-            let infos = self.plane_info.borrow().clone();
-            let lookup = move |c: &str| infos.get(c).cloned().unwrap_or((0, true, None));
-            let world = crate::dgen::World {
-                vfs: &self.vfs,
-                root: &self.root,
-                plane_info: &lookup,
-            };
-            let t = self.dynamic.loaded.as_ref().expect("loaded");
-            match crate::dgen::generate(&world, t, army, &class, self.dynamic.sorties, seed) {
-                Ok((text, summary)) => {
-                    let field = |k: &str| {
-                        text.lines()
-                            .find_map(|l| l.trim().strip_prefix(k).map(|v| v.trim().to_owned()))
-                            .unwrap_or_default()
-                    };
-                    self.dynamic.date = format!(
-                        "{}-{:0>2}-{:0>2}",
-                        field("Year "),
-                        field("Month "),
-                        field("Day ")
-                    );
-                    let path = std::env::temp_dir().join("openil2_dynamic.mis");
-                    let bytes: Vec<u8> = text.chars().map(|c| c as u32 as u8).collect();
-                    match std::fs::write(&path, bytes) {
-                        Ok(()) => {
-                            self.dynamic.last = summary;
-                            self.launch(&["--mission".into(), path.to_string_lossy().into_owned()]);
+        }
+        self.info(class);
+        let infos = self.plane_info.borrow().clone();
+        let lookup = move |c: &str| infos.get(c).cloned().unwrap_or((0, true, None));
+        let world = crate::dgen::World {
+            vfs: &self.vfs,
+            root: &self.root,
+            plane_info: &lookup,
+        };
+        let t = self.dynamic.loaded.as_ref().expect("loaded");
+        match crate::dgen::generate(&world, t, army, class, self.dynamic.sorties, seed) {
+            Ok((text, summary)) => {
+                let field = |k: &str| {
+                    text.lines()
+                        .find_map(|l| l.trim().strip_prefix(k).map(|v| v.trim().to_owned()))
+                        .unwrap_or_default()
+                };
+                self.dynamic.date = format!(
+                    "{}-{:0>2}-{:0>2}",
+                    field("Year "),
+                    field("Month "),
+                    field("Day ")
+                );
+                let path = std::env::temp_dir().join("openil2_dynamic.mis");
+                let bytes: Vec<u8> = text.chars().map(|c| c as u32 as u8).collect();
+                match std::fs::write(&path, bytes) {
+                    Ok(()) => {
+                        self.dynamic.last = summary.clone();
+                        let p = path.to_string_lossy().into_owned();
+                        self.open_briefing(&p, summary, false);
+                        if let Some(b) = self.brief.as_mut() {
+                            b.dgen = true;
                         }
-                        Err(e) => self.status = e.to_string(),
                     }
+                    Err(e) => self.status = e.to_string(),
                 }
-                Err(e) => self.status = e,
             }
+            Err(e) => self.status = e,
+        }
+    }
+
+    /// `GUIDGenRoster`: the squadron, the pilots gone, and the overall flights and kills.
+    fn draw_roster(&mut self, w: f32, h: f32) {
+        self.background(w, h);
+        let x1024 = |v: f32| v * w / 1024.0;
+        let y1024 = |v: f32| v * h / 768.0;
+        let (px, py) = (0.0, y1024(32.0));
+        self.panel(px, py, x1024(1024.0), y1024(736.0));
+        self.fs = (h / 768.0) * 0.62;
+        let gray = [207.0 / 255.0, 208.0 / 255.0, 208.0 / 255.0, 1.0];
+        let theater = self
+            .dynamic
+            .theaters
+            .get(self.dynamic.sel)
+            .cloned()
+            .unwrap_or_default();
+        self.load_roster(&theater);
+        let cc = roster_country(&self.root, &theater, self.dynamic.red);
+        let branch: String = cc.chars().take(2).collect::<String>().to_ascii_lowercase();
+        let icon = format!("icon_{branch}");
+        let s64 = 64.0 * h / 768.0;
+        let (ix, iy) = (px + x1024(80.0), py + y1024(32.0));
+        self.hud.image(
+            &icon,
+            [0.0, 0.0, 64.0, 64.0],
+            ix,
+            iy,
+            ix + s64,
+            iy + s64,
+            [1.0; 4],
+        );
+        let country = properties_vfs(&self.vfs, "i18n/country", &language())
+            .get(&branch)
+            .cloned()
+            .unwrap_or(branch.clone());
+        let title = format!("{theater}, {country}");
+        self.label(
+            px + x1024(160.0),
+            py + y1024(48.0),
+            x1024(786.0),
+            y1024(32.0),
+            0,
+            &title,
+            [1.0; 4],
+        );
+        let ranks = self.roster_ranks(&theater);
+        let rank = |r: i32| {
+            ranks
+                .get(&r.to_string())
+                .map(|s| s.trim().to_owned())
+                .unwrap_or_default()
+        };
+        let pilots = self.dynamic.roster.clone();
+        let cells: Vec<Vec<String>> = pilots
+            .iter()
+            .map(|p| {
+                vec![
+                    rank(p.rank),
+                    format!("{} {}", p.first, p.last),
+                    p.sorties.to_string(),
+                    kill_string(p.kills),
+                ]
+            })
+            .collect();
+        let heads = [
+            self.s("dgenroster.Rank", "Rank"),
+            self.s("dgenroster.Name", "Name"),
+            self.s("dgenroster.Sorties", "Sorties"),
+            self.s("dgenroster.Kills", "Kills"),
+        ];
+        let area = (
+            px + x1024(96.0),
+            py + y1024(112.0),
+            x1024(832.0),
+            y1024(240.0),
+        );
+        self.table(1, area, &[17.0, 17.0, 23.0, 23.0], &heads, &cells, Some(0));
+        let gone_t = self.s("dgenroster.Gone", "Gone");
+        self.label(
+            px + x1024(112.0),
+            py + y1024(354.0),
+            x1024(512.0),
+            y1024(32.0),
+            0,
+            &gone_t,
+            gray,
+        );
+        let dir = roster_dir(&theater, self.dynamic.red);
+        let gone = std::fs::read(dir.join("archive.dat"))
+            .map(|d| crate::roster::parse(&d.iter().map(|&b| b as char).collect::<String>()))
+            .unwrap_or_default();
+        let gcells: Vec<Vec<String>> = gone
+            .iter()
+            .rev()
+            .map(|p| {
+                let to = p
+                    .events
+                    .last()
+                    .map(|e| e.split_once(' ').map_or(e.clone(), |(_, r)| r.to_owned()))
+                    .unwrap_or_default();
+                vec![rank(p.rank), format!("{} {}", p.first, p.last), to]
+            })
+            .collect();
+        let gheads = [
+            self.s("dgenroster.Rank", "Rank"),
+            self.s("dgenroster.Name", "Name"),
+            self.s("dgenroster.To", "To"),
+        ];
+        let garea = (
+            px + x1024(96.0),
+            py + y1024(384.0),
+            x1024(832.0),
+            y1024(160.0),
+        );
+        self.table(2, garea, &[17.0, 17.0, 46.0], &gheads, &gcells, None);
+        let all = pilots.iter().chain(&gone);
+        let (flights, kills) = all.fold((0u32, 0.0f64), |a, p| (a.0 + p.sorties, a.1 + p.kills));
+        let ft = self.s("dgenroster.Flight", "Overall Flights:");
+        let kt = self.s("dgenroster.Kills", "Overall Kills:");
+        self.label(
+            px + x1024(176.0),
+            py + y1024(560.0),
+            x1024(384.0),
+            y1024(32.0),
+            2,
+            &ft,
+            gray,
+        );
+        self.label(
+            px + x1024(176.0),
+            py + y1024(592.0),
+            x1024(384.0),
+            y1024(32.0),
+            2,
+            &kt,
+            gray,
+        );
+        self.label(
+            px + x1024(576.0),
+            py + y1024(560.0),
+            x1024(208.0),
+            y1024(32.0),
+            0,
+            &flights.to_string(),
+            gray,
+        );
+        self.label(
+            px + x1024(576.0),
+            py + y1024(592.0),
+            x1024(208.0),
+            y1024(32.0),
+            0,
+            &kill_string(kills),
+            gray,
+        );
+        let back_t = self.s("camps.Back", "Back");
+        self.label(
+            px + x1024(96.0),
+            py + y1024(656.0),
+            x1024(320.0),
+            y1024(48.0),
+            0,
+            &back_t,
+            gray,
+        );
+        self.sep1024(px, py, w, h, [32.0, 640.0, 962.0, 2.0]);
+        let size = 48.0 * h / 768.0;
+        if self.lamp(px + x1024(56.0), py + y1024(680.0), size, 96.0, true) {
+            self.screen = if self.brief.as_ref().is_some_and(|b| b.dgen) {
+                Screen::Briefing
+            } else {
+                Screen::Dynamic
+            };
         }
     }
 
@@ -4168,6 +4549,8 @@ impl Menu {
             return;
         };
         let success = text.lines().any(|l| l == "result success");
+        let dgen = self.screen == Screen::Dynamic
+            || (self.screen == Screen::Briefing && self.brief.as_ref().is_some_and(|b| b.dgen));
         if self.screen == Screen::Briefing {
             if let Some(m) = self.brief.as_ref().map(|b| b.mission.clone()) {
                 self.debrief = Some(self.read_debrief(&text, &m, career));
@@ -4179,7 +4562,7 @@ impl Menu {
         } else {
             self.s("single.Failed", "Mission Failed")
         };
-        if self.screen == Screen::Dynamic {
+        if dgen {
             self.update_roster(&text);
             self.dynamic.sorties += 1;
             self.dynamic.won += success as u32;
@@ -4357,6 +4740,22 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
         "career-stats" => Screen::CareerStats,
         "tracks" => Screen::Tracks,
         "dynamic" => Screen::Dynamic,
+        "roster" => Screen::Roster,
+        "dgen-brief" => {
+            // The first operation's next sortie, generated.
+            let rows = menu.dgen_rows();
+            if let Some((t, class, _)) = rows.first().cloned() {
+                menu.dynamic.sel = menu
+                    .dynamic
+                    .theaters
+                    .iter()
+                    .position(|x| *x == t)
+                    .unwrap_or(0);
+                menu.dgen_generate(&class);
+            }
+            eprintln!("{}", menu.status);
+            Screen::Briefing
+        }
         "stats" => {
             menu.debrief = Some(Debrief {
                 air: vec![
