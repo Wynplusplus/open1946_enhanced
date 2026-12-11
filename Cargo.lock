@@ -872,6 +872,9 @@ dependencies = [
 [[package]]
 name = "il2-net"
 version = "0.1.0"
+dependencies = [
+ "il2-formats",
+]
 
 [[package]]
 name = "il2-render"

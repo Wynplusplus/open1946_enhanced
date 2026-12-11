@@ -341,6 +341,14 @@ impl<'a> Classes<'a> {
         Some(out)
     }
 
+    /// The network key table (`docs/network/handshake.md`, "Channel key"): the byte array
+    /// `kTable` of `com.maddox.rts.Finger`. Read from the install; never shipped.
+    pub fn net_key_table(&self) -> Option<Vec<u8>> {
+        let class = self.load("com.maddox.rts.Finger")?;
+        let arrays = class.static_arrays().ok()?;
+        Some(arrays.get("kTable")?.iter().map(|&v| v as u8).collect())
+    }
+
     /// The score database (`ScoreRegister`'s `ScoreCounter.register` calls): full class name
     /// (dotted) to its score type (`ScoreItem`: 0 aircraft, 1 tank, … 9 radio) and the
     /// points for destroying one as an enemy and as a friend. The runtime looks a class up

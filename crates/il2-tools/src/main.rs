@@ -233,7 +233,7 @@ fn main() -> ExitCode {
         }
         Cmd::ExportAircraft { .. } => unreachable!("handled above"),
         Cmd::NetListen { port, seconds } => {
-            if let Err(e) = net_listen(port, seconds) {
+            if let Err(e) = net_listen(&cli.root, port, seconds) {
                 eprintln!("{e}");
                 return ExitCode::FAILURE;
             }
@@ -299,43 +299,113 @@ fn main() -> ExitCode {
     }
 }
 
-fn net_listen(port: u16, seconds: u64) -> std::io::Result<()> {
-    use il2_net::{Event, Listener};
+fn net_listen(root: &Path, port: u16, seconds: u64) -> std::io::Result<()> {
+    use il2_net::channel::{Channel, Incoming};
+    use il2_net::control::{ServerControl, ServerEvent};
+    use il2_net::{ChannelKey, Event, Listener};
     use std::time::{Duration, Instant};
+    let other = |e: String| std::io::Error::other(e);
+    let vfs = il2_vfs::Vfs::open_install(root).map_err(|e| other(e.to_string()))?;
+    let fms = il2_data::FlightModels::open(&vfs).map_err(|e| other(e.to_string()))?;
+    let key_table = il2_data::Classes::new(&vfs, &fms.keys)
+        .net_key_table()
+        .ok_or_else(|| other("no key table in the install".into()))?;
     let sock = std::net::UdpSocket::bind(("0.0.0.0", port))?;
-    sock.set_read_timeout(Some(Duration::from_millis(200)))?;
+    sock.set_read_timeout(Some(Duration::from_millis(5)))?;
     let mut l = Listener::new(31);
+    let mut chans: Vec<(std::net::SocketAddr, Channel, ServerControl)> = Vec::new();
     let start = Instant::now();
+    let ms = || start.elapsed().as_millis() as u64;
     let mut buf = [0u8; 65536];
-    let mut traffic = 0usize;
+    let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
     while start.elapsed().as_secs() < seconds {
-        let Ok((n, from)) = sock.recv_from(&mut buf) else {
-            continue;
-        };
-        let t = start.elapsed().as_secs_f64();
-        match l.on_datagram(from, &buf[..n]) {
-            Event::Opened(ch, reply) => {
-                println!(
-                    "{t:8.3} {from} joined: client id {}, stamp {}, server id {}",
-                    ch.client_id, ch.stamp, ch.server_id
-                );
-                sock.send_to(&reply, from)?;
-            }
-            Event::Reply(reply) => {
-                sock.send_to(&reply, from)?;
-            }
-            Event::Dropped(ch) => {
-                println!("{t:8.3} {from} restarted, dropped channel {}", ch.server_id)
-            }
-            Event::Other => {
-                traffic += 1;
-                if traffic <= 20 {
-                    let hex: String = buf[..n].iter().map(|b| format!("{b:02x}")).collect();
-                    println!("{t:8.3} {from} {n} bytes: {hex}");
+        if let Ok((n, from)) = sock.recv_from(&mut buf) {
+            let now = ms();
+            let t = now as f64 / 1000.0;
+            let d = &buf[..n];
+            let id = if n >= 2 {
+                u16::from_be_bytes([d[0], d[1]])
+            } else {
+                0
+            };
+            if let Some((_, ch, sc)) = chans
+                .iter_mut()
+                .find(|(a, c, _)| *a == from && c.local_id == id)
+            {
+                match ch.receive(now, d) {
+                    Ok(msgs) => {
+                        for m in msgs {
+                            match m {
+                                Incoming::Guaranteed(m) => match sc.on_message(ch, m) {
+                                    ServerEvent::Other(m) => println!(
+                                        "{t:8.3} guaranteed obj {:#06x}: {}",
+                                        m.obj,
+                                        hex(&m.body)
+                                    ),
+                                    e => println!("{t:8.3} {e:?}"),
+                                },
+                                Incoming::Filtered(f) => println!(
+                                    "{t:8.3} filtered obj {:#06x} time {:?}: {}",
+                                    f.obj,
+                                    f.time,
+                                    hex(&f.body)
+                                ),
+                            }
+                        }
+                    }
+                    Err(e) => println!("{t:8.3} bad packet {e:?}: {}", hex(d)),
+                }
+            } else {
+                match l.on_datagram(from, d) {
+                    Event::Opened(c, reply) => {
+                        println!(
+                            "{t:8.3} {from} joined: client id {}, stamp {}, server id {}",
+                            c.client_id, c.stamp, c.server_id
+                        );
+                        let key = ChannelKey::derive(c.stamp, c.server_id, c.client_id, &key_table);
+                        chans.push((
+                            from,
+                            Channel::new(c.server_id as u16, c.client_id as u16, 1, key, now),
+                            ServerControl::new(255),
+                        ));
+                        sock.send_to(&reply, from)?;
+                    }
+                    Event::Reply(reply) => {
+                        sock.send_to(&reply, from)?;
+                    }
+                    Event::Dropped(c) => {
+                        println!("{t:8.3} {from} restarted, dropped channel {}", c.server_id);
+                        chans.retain(|(a, ch, _)| {
+                            !(*a == from && ch.local_id == c.server_id as u16)
+                        });
+                    }
+                    Event::Other => println!("{t:8.3} {from} stray {n} bytes: {}", hex(d)),
                 }
             }
         }
+        let now = ms();
+        for (addr, ch, _) in chans.iter_mut() {
+            if let Some(p) = ch.poll(now) {
+                sock.send_to(&p, *addr)?;
+            }
+        }
+        chans.retain(|(_, ch, _)| {
+            let dead = ch.timed_out(now);
+            if dead {
+                println!("channel {} timed out", ch.local_id);
+            }
+            !dead
+        });
     }
-    println!("{traffic} channel datagrams");
+    for (_, ch, _) in &chans {
+        println!(
+            "channel {}: ping {:?} ms, {} unacknowledged, {} packets in, {} repeated guaranteed",
+            ch.local_id,
+            ch.ping(),
+            ch.unacknowledged(),
+            ch.packets_in,
+            ch.repeats_in
+        );
+    }
     Ok(())
 }

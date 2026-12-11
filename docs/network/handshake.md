@@ -60,7 +60,7 @@ Both sides derive the channel's scramble parameters from `s = stamp + serverId +
 - two CRC seed bytes are the key-table bytes at `k + L` and `k + L + 1` (wrapping).
 
 The key table is game data. OpenIL2 reads it from the user's install at run time and never ships
-it. How the table and seeds are applied to channel packets is not yet documented (`channel.md`, to be written).
+it. How the table and seeds are applied to channel packets is in `channel.md`.
 
 ## Observed channel start
 Right after `connected`, the original client sends a 26-byte channel packet about every 14 ms.

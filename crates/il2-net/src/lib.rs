@@ -3,6 +3,9 @@
 //! So far: the out-of-band ("ext") messages, the join handshake and the channel key derivation.
 //! [`Listener`] is a socket-free server-side state machine for the handshake.
 
+pub mod channel;
+pub mod control;
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 

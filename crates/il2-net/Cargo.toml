@@ -6,3 +6,4 @@ license.workspace = true
 description = "IL-2 Sturmovik 1946 network protocol (docs/network)"
 
 [dependencies]
+il2-formats = { path = "../il2-formats" }

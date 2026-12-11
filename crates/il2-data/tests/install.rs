@@ -60,3 +60,14 @@ fn bf109_animations_import() {
         .unwrap();
     assert!(flaps.imported);
 }
+
+#[test]
+#[ignore]
+fn net_key_table_loads() {
+    let vfs = il2_vfs::Vfs::open_install(std::env::var("IL2_ROOT").unwrap()).unwrap();
+    let fms = FlightModels::open(&vfs).unwrap();
+    let t = il2_data::Classes::new(&vfs, &fms.keys)
+        .net_key_table()
+        .expect("Finger.kTable");
+    assert!(t.len() > 256, "{} bytes", t.len());
+}
