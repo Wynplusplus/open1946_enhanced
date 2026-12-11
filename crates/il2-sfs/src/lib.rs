@@ -170,6 +170,38 @@ impl Archive {
         })
     }
 
+    /// The bytes of this archive as they must be stored under the file name `name`. Version
+    /// `0xCA` archives are keyed by their lower-case file name (`docs/formats/sfs.md`); the
+    /// keyed parts (header bytes `0x08..0x20`, the index and the block table) are re-keyed.
+    /// Other versions are returned unchanged.
+    pub fn rekeyed_for(&self, name: &str) -> Vec<u8> {
+        let mut out = self.map.to_vec();
+        if u32_at(&out, 4) != 0xCA {
+            return out;
+        }
+        let old_name = self
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let old = key_bytes(HashState::of(old_name.as_bytes()));
+        let new = key_bytes(HashState::of(name.to_lowercase().as_bytes()));
+        let swap = |d: &mut [u8], div: usize| {
+            unscramble(d, &old, div);
+            unscramble(d, &new, div);
+        };
+        swap(&mut out[0x08..0x20], 3);
+        let mut hdr = out[..HEADER_SIZE].to_vec();
+        unscramble(&mut hdr[0x08..0x20], &new, 3);
+        let count = u32_at(&hdr, 0x0C) as usize;
+        let index_off = u32_at(&hdr, 0x10) as usize;
+        let blocks_off = u32_at(&hdr, 0x14) as usize;
+        swap(&mut out[index_off..index_off + count * ENTRY_SIZE], 3);
+        let nblocks = (self.stream_size as usize).div_ceil(BLOCK_SIZE);
+        swap(&mut out[blocks_off..blocks_off + (nblocks + 1) * 4], 5);
+        out
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }

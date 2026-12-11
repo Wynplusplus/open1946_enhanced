@@ -1,0 +1,34 @@
+# Testing against the original game under Wine
+
+OpenIL2's network code is checked against the original 4.13.4m executables running under Wine
+(GE-Proton through umu, the way Heroic runs the game). Nothing from this setup goes into the repo.
+
+## The original client as a test partner (works)
+`il2fb.exe -name <callsign> -connect <host>:<port>` starts the client straight on the
+"Join to server" screen and starts joining after half a second, with no clicks. Likewise
+`-room <name> -name <callsign>` opens the "create server" screen (that one still needs clicks).
+
+Under Wine the client's UDP socket is bound to the network interface (shown by `ss` as
+`0.0.0.0%<interface>:21000`), so it cannot reach `127.0.0.1`. Use the machine's LAN address.
+The client binds its own `localPort` (21000), so a test server on the same machine must use
+another port (for example 21001).
+
+Turn on `[Console] LOG=1` in `conf.ini` to get `log.lst`; it records lines such as
+`socket join to … failed: timeout`.
+
+## The original dedicated server (does not run from this install)
+The dedicated server is the class `com.maddox.il2.game.DServer`, the same launcher with a
+different main class. What was found trying to run it from a GOG/Heroic install:
+
+- It boots from `filesserver.SFS` (its `.rcs` script is in there), not `files.SFS`. The launcher
+  opens the archive by a fixed name, and `filesserver.SFS` is a version `0xCA` archive whose key
+  depends on its file name (`docs/formats/sfs.md`), so it cannot simply be renamed.
+  `il2 sfs-rekey <archive> <new name>` writes a copy keyed for a new name.
+- `.rcs` mounts `fb_3do*server.sfs` archives; the install has only five of them. The client
+  archives are version `0xC9` (key from the header), so hard links under the server names work.
+- With all of that in place the server starts, but loading any map crashes in the native core
+  library: map loading calls into an object that only the 3D client creates. The client's core
+  library does not support running without the renderer.
+
+So the original server cannot be used as a test partner from this install; a server has to be
+hosted from the client GUI instead.

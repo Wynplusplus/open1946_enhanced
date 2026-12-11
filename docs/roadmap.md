@@ -53,7 +53,11 @@ What works today through OpenIL2's own designs, and would be replaced by ports o
   bombs, damage, smoke and fire, bail-outs, kills, ships and columns on their routes, the
   ground units the recording destroyed) and `*.TRK` batches play their tracks in turn
   (`formats/ntrk.md`); columns drive their recorded paths; big ships' part states and settling
-  replay; still missing is joining original servers;
+  replay; still missing is joining original servers. Started: the join handshake
+  (`network/handshake.md`, crate `il2-net`) is checked against the original client under Wine,
+  which joins OpenIL2's listener and starts channel traffic (`network/original-server.md`).
+  Next: the channel layer (packet framing, scrambling, acknowledgements), then the objects and
+  messages of a running game;
 - AI: `Maneuver` (with the Hs 293, Fritz X and ToKG attacks), `AirGroup`, `ChiefGround`
   formations, bridges and making way, armed vehicles and ships, and the ships' damage model
   are ported;

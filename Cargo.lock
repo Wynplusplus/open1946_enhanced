@@ -870,6 +870,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "il2-net"
+version = "0.1.0"
+
+[[package]]
 name = "il2-render"
 version = "0.1.0"
 dependencies = [
@@ -900,6 +904,7 @@ dependencies = [
  "glam",
  "il2-data",
  "il2-formats",
+ "il2-net",
  "il2-render",
  "il2-sfs",
  "il2-vfs",

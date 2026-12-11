@@ -45,6 +45,18 @@ enum Cmd {
         #[arg(long)]
         include_ai: bool,
     },
+    /// Copy an archive to a new file name, re-keying it if its key depends on the name
+    /// (version 0xCA). For running the original dedicated server from its `filesserver.SFS`
+    /// under a shorter name (`docs/network/original-server.md`).
+    SfsRekey { archive: PathBuf, out: PathBuf },
+    /// Answer join requests on a UDP port and print what joined clients send
+    /// (`docs/network/handshake.md`). Stops after `seconds`.
+    NetListen {
+        #[arg(long, default_value_t = 21000)]
+        port: u16,
+        #[arg(long, default_value_t = 60)]
+        seconds: u64,
+    },
     /// Recover archive path names and write them, one per line, to `out`.
     Names {
         /// Extra candidate names, one per line.
@@ -220,6 +232,36 @@ fn main() -> ExitCode {
             }
         }
         Cmd::ExportAircraft { .. } => unreachable!("handled above"),
+        Cmd::NetListen { port, seconds } => {
+            if let Err(e) = net_listen(port, seconds) {
+                eprintln!("{e}");
+                return ExitCode::FAILURE;
+            }
+        }
+        Cmd::SfsRekey { archive, out } => {
+            let a = match il2_sfs::Archive::open(&archive) {
+                Ok(a) => a,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let name = out
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if let Err(e) = std::fs::write(&out, a.rekeyed_for(&name)) {
+                eprintln!("{}: {e}", out.display());
+                return ExitCode::FAILURE;
+            }
+            match il2_sfs::Archive::open(&out) {
+                Ok(b) => println!("{}: {} entries", out.display(), b.entries().len()),
+                Err(e) => {
+                    eprintln!("written but unreadable: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
         Cmd::Names { seeds, out } => {
             let vfs = match il2_vfs::Vfs::open_install(&cli.root) {
                 Ok(v) => v,
@@ -255,4 +297,45 @@ fn main() -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
+}
+
+fn net_listen(port: u16, seconds: u64) -> std::io::Result<()> {
+    use il2_net::{Event, Listener};
+    use std::time::{Duration, Instant};
+    let sock = std::net::UdpSocket::bind(("0.0.0.0", port))?;
+    sock.set_read_timeout(Some(Duration::from_millis(200)))?;
+    let mut l = Listener::new(31);
+    let start = Instant::now();
+    let mut buf = [0u8; 65536];
+    let mut traffic = 0usize;
+    while start.elapsed().as_secs() < seconds {
+        let Ok((n, from)) = sock.recv_from(&mut buf) else {
+            continue;
+        };
+        let t = start.elapsed().as_secs_f64();
+        match l.on_datagram(from, &buf[..n]) {
+            Event::Opened(ch, reply) => {
+                println!(
+                    "{t:8.3} {from} joined: client id {}, stamp {}, server id {}",
+                    ch.client_id, ch.stamp, ch.server_id
+                );
+                sock.send_to(&reply, from)?;
+            }
+            Event::Reply(reply) => {
+                sock.send_to(&reply, from)?;
+            }
+            Event::Dropped(ch) => {
+                println!("{t:8.3} {from} restarted, dropped channel {}", ch.server_id)
+            }
+            Event::Other => {
+                traffic += 1;
+                if traffic <= 20 {
+                    let hex: String = buf[..n].iter().map(|b| format!("{b:02x}")).collect();
+                    println!("{t:8.3} {from} {n} bytes: {hex}");
+                }
+            }
+        }
+    }
+    println!("{traffic} channel datagrams");
+    Ok(())
 }

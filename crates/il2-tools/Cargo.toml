@@ -9,6 +9,7 @@ name = "il2"
 path = "src/main.rs"
 
 [dependencies]
+il2-net = { path = "../il2-net" }
 il2-sfs = { path = "../il2-sfs" }
 il2-vfs = { path = "../il2-vfs" }
 il2-formats = { path = "../il2-formats" }
