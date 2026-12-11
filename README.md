@@ -51,10 +51,14 @@ target/release/openil2
 # Fly (arrows: stick, Z/X: rudder, PageUp/PageDown or 1-9/0/W: throttle, F/V: flaps, G: gear, B: brakes,
 #      I: start/stop engines, R: radiator (auto / 33 / 67 / 100 %), W: emergency boost, ,/.: elevator trim, [/]: aileron trim, ;/': rudder trim, N: dive brake, L: tail wheel lock, O: prop pitch auto/manual, Q/E: prop lever, H/J: mixture, M: magnetos, Y: arrestor hook, T: wing fold,
 #      Space: guns, Enter: cannons, U: rockets, K: bombs,
-#      F1: cockpit (mouse drag looks around), F2: free orbit view with mouse drag and wheel, F3: chase view)
+#      F1: cockpit (mouse drag looks around), F2: free orbit view with mouse drag and wheel, F3: chase view,
+#      F4: mouse aim on/off (War Thunder style: the mouse moves the target, the aircraft follows; C: free look,
+#      wheel: camera distance; keys/stick override while held; docs/behavior/mouse-aim.md))
 target/release/openil2 --aircraft air.BF_109G6 --map maps/Slovakia/load.ini --at 214500,86500 --agl 300
 target/release/openil2 --mission Missions/Single/SK/Bf-109F-4/Bf-109F-4_1.mis
 target/release/openil2 --test                                   # headless flight-model checks
+target/release/openil2 --mouse-aim --aircraft air.SPITFIRE9C      # start with mouse aim
+target/release/openil2 --aim-test -                               # headless mouse-aim scenarios (times, G, stalls)
 target/release/openil2 --at 214500,86500 --time 19.5              # dusk; --time overrides the mission's
 target/release/openil2 --at 214500,86500 --agl 150 --screenshot out.png --orbit 170,12,40
 target/release/openil2 --screenshot out.png --cockpit=-30,-10        # from the cockpit, head turned

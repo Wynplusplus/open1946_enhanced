@@ -860,6 +860,11 @@ impl Sim {
         (self.wing.cya(a), self.wing.cxa(a))
     }
 
+    /// The wing's stall angles of attack (positive, negative) at the current flap setting, degrees.
+    pub fn aoa_crit(&self) -> (f64, f64) {
+        (self.wing.aoa_crit_h, self.wing.aoa_crit_l)
+    }
+
     /// Bank angle in degrees, positive when banked right.
     pub fn bank_deg(&self) -> f64 {
         let y = self.ori * DVec3::Y;

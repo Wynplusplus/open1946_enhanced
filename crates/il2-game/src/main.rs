@@ -1,4 +1,5 @@
 mod ai;
+mod aim_test;
 mod airframe;
 mod audio;
 mod blast;
@@ -23,6 +24,7 @@ mod joystick;
 mod maneuver;
 mod menu;
 mod mission_objects;
+mod mouse_aim;
 mod net;
 mod ntrk_play;
 mod objectives;
@@ -53,7 +55,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::WindowId;
@@ -152,6 +154,11 @@ struct Args {
     /// Fly the aircraft by the AI around a square of waypoints and print its track.
     #[arg(long)]
     ai_test: bool,
+    /// Fly the mouse-aim scenarios headless for these aircraft classes (comma separated; `-`
+    /// for a default set) and print how fast each reaches its target. Gains can be overridden
+    /// with IL2_AIM="name=value,...", scenarios filtered with IL2_AIM_ONLY.
+    #[arg(long, value_delimiter = ',')]
+    aim_test: Option<Vec<String>>,
     /// Fly headless level-flight tests instead of opening a window.
     #[arg(long)]
     test: bool,
@@ -163,6 +170,14 @@ struct Args {
     /// Screenshot: orbit camera "yaw,pitch,distance" (degrees relative to the aircraft heading, metres).
     #[arg(long, value_delimiter = ',', allow_hyphen_values = true)]
     orbit: Option<Vec<f64>>,
+    /// Start with mouse aim (F4 toggles in flight): the mouse moves a target direction that the
+    /// camera looks along, and the aircraft is flown onto it.
+    #[arg(long)]
+    mouse_aim: bool,
+    /// Scripted mouse-aim moves for tests: "t,right,up,..." triples (seconds, degrees): at time t
+    /// the target turns by that much.
+    #[arg(long, value_delimiter = ',', allow_hyphen_values = true)]
+    aim_script: Vec<f64>,
     /// Weapon loadout (overrides the mission's), e.g. R1-SC500.
     #[arg(long)]
     loadout: Option<String>,
@@ -201,6 +216,86 @@ fn chase_camera(s: &Sim, field: &HeightField, aspect: f32) -> (Mat4, DVec3) {
     let view = DMat4::look_at_rh(DVec3::ZERO, target - eye, DVec3::Z);
     let proj = Mat4::perspective_rh(65f32.to_radians(), aspect, 0.5, 150_000.0);
     (proj * view.as_mat4(), eye)
+}
+
+/// The mouse-aim camera: behind and a little above the aircraft, looking along the target
+/// direction, so the target is at the centre of the screen and the aircraft below it.
+fn aim_camera(
+    s: &Sim,
+    field: &HeightField,
+    aspect: f32,
+    aim: mouse_aim::Aim,
+    dist: f64,
+) -> (Mat4, DVec3) {
+    let mut eye = s.pos - aim.dir * dist + aim.up * (dist * 0.22);
+    eye.z = eye.z.max(field.height_at(eye.x, eye.y) + 2.0);
+    let view = DMat4::look_at_rh(DVec3::ZERO, aim.dir, aim.up);
+    let proj = Mat4::perspective_rh(60f32.to_radians(), aspect, 0.5, 150_000.0);
+    (proj * view.as_mat4(), eye)
+}
+
+/// Screen position (pixels from the top left) of world point `p`, if in front of the camera.
+fn project(vp: Mat4, eye: DVec3, p: DVec3, w: f32, h: f32) -> Option<[f32; 2]> {
+    let c = vp * (p - eye).as_vec3().extend(1.0);
+    if c.w <= 1e-3 {
+        return None;
+    }
+    let (x, y) = (c.x / c.w, c.y / c.w);
+    (x.abs() <= 0.97 && y.abs() <= 0.97).then(|| [(x * 0.5 + 0.5) * w, (0.5 - y * 0.5) * h])
+}
+
+/// The mouse-aim flight panel (label, value) and warnings.
+fn aim_panel(
+    s: &Sim,
+    field: &HeightField,
+    pilot: &mouse_aim::AimPilot,
+) -> (Vec<(String, String)>, Vec<String>) {
+    let fwd = s.ori * DVec3::X;
+    let heading = (90.0 - fwd.y.atan2(fwd.x).to_degrees()).rem_euclid(360.0);
+    let agl = s.pos.z - field.height_at(s.pos.x, s.pos.y);
+    let mut p = vec![
+        ("IAS".to_owned(), format!("{:.0} km/h", s.ias * 3.6)),
+        ("ALT".to_owned(), format!("{:.0} m", s.pos.z)),
+        (
+            "THR".to_owned(),
+            format!(
+                "{:.0} %{}",
+                s.ct.throttle * 100.0,
+                if s.ct.wep { " WEP" } else { "" }
+            ),
+        ),
+        ("HDG".to_owned(), format!("{heading:03.0}°")),
+        ("G".to_owned(), format!("{:.1}", s.overload)),
+    ];
+    if agl < 300.0 {
+        p.push(("AGL".to_owned(), format!("{agl:.0} m")));
+    }
+    if s.ct.gear > 0.02 && s.ac.controls.retractable {
+        p.push((
+            "Gear".to_owned(),
+            if s.ct.gear > 0.98 { "down" } else { "moving" }.to_owned(),
+        ));
+    }
+    if s.ct.flaps > 0.02 {
+        p.push(("Flaps".to_owned(), format!("{:.0} %", s.ct.flaps * 100.0)));
+    }
+    if s.airbrake > 0.5 {
+        p.push(("Air brake".to_owned(), "out".to_owned()));
+    }
+    let mut w = Vec::new();
+    let (crit, _) = s.aoa_crit();
+    if !s.on_ground && s.aoa > crit {
+        w.push("STALL".to_owned());
+    } else if !s.on_ground && (pilot.status.limited || s.aoa > crit - 2.0) {
+        w.push("Critical angle of attack".to_owned());
+    }
+    if s.overload > s.structure.limit_load {
+        w.push("OVERLOAD".to_owned());
+    }
+    if !s.on_ground && agl < 150.0 && s.vel.z < -15.0 {
+        w.push("PULL UP".to_owned());
+    }
+    (p, w)
 }
 
 /// The pilot's view: the eye at the cockpit's `CAMERA` hook, the head turned by (yaw, pitch).
@@ -945,6 +1040,17 @@ struct Game {
     orbit: Option<(f64, f64, f64)>,
     dragging: bool,
     cursor: Option<(f64, f64)>,
+    /// Mouse aim (F4): the target direction, the pilot that flies the nose onto it, the camera
+    /// distance; while C is held the camera looks around on its own (`free_look`) and the
+    /// target stays. `manual` marks the axes the keyboard or stick are overriding.
+    mouse_aim: bool,
+    aim: mouse_aim::Aim,
+    aim_pilot: mouse_aim::AimPilot,
+    aim_dist: f64,
+    free_look: Option<mouse_aim::Aim>,
+    manual: [bool; 3],
+    aim_script: Vec<(f64, f64, f64)>,
+    focused: bool,
     time_scale: f64,
     /// Pending `--capture-at` times, ascending.
     captures: Vec<f64>,
@@ -1054,12 +1160,58 @@ fn key_axis(cur: f64, neg: bool, pos: bool, dt: f64) -> f64 {
 }
 
 impl Game {
+    /// Turns mouse aim on (target where the nose points, cursor captured, outside view) or off.
+    fn set_mouse_aim(&mut self, on: bool) {
+        self.mouse_aim = on;
+        self.free_look = None;
+        if on {
+            self.aim = mouse_aim::Aim::new(self.sim.ori);
+            if self.aim_pilot.agility.is_none() {
+                self.aim_pilot.agility = Some(mouse_aim::Agility::measure(&self.sim.ac));
+            }
+            self.orbit = None;
+            self.in_cockpit = false;
+            self.hud
+                .message("Mouse aim on (F4 off, C free look, wheel zoom)");
+        } else {
+            self.hud.message("Mouse aim off");
+        }
+        self.grab_cursor(on);
+    }
+
+    fn grab_cursor(&self, grab: bool) {
+        let Some(w) = self.renderer.as_ref().and_then(|r| r.window.as_ref()) else {
+            return;
+        };
+        use winit::window::CursorGrabMode;
+        if grab {
+            let _ = w
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .or_else(|_| w.set_cursor_grab(CursorGrabMode::Confined));
+        } else {
+            let _ = w.set_cursor_grab(CursorGrabMode::None);
+        }
+        w.set_cursor_visible(!grab);
+    }
+
     fn update_inputs(&mut self, dt: f64) {
         let k = |c: KeyCode| self.keys.contains(&c);
         let i = &mut self.inputs;
-        i.elevator = key_axis(i.elevator, k(KeyCode::ArrowUp), k(KeyCode::ArrowDown), dt);
-        i.aileron = key_axis(i.aileron, k(KeyCode::ArrowLeft), k(KeyCode::ArrowRight), dt);
-        i.rudder = key_axis(i.rudder, k(KeyCode::KeyZ), k(KeyCode::KeyX), dt);
+        // With mouse aim the keys override an axis only while held (as in War Thunder).
+        let aim = self.mouse_aim;
+        let pairs = [
+            (KeyCode::ArrowLeft, KeyCode::ArrowRight),
+            (KeyCode::ArrowUp, KeyCode::ArrowDown),
+            (KeyCode::KeyZ, KeyCode::KeyX),
+        ];
+        let held = pairs.map(|(a, b)| k(a) || k(b));
+        self.manual = held;
+        let axes = [&mut i.aileron, &mut i.elevator, &mut i.rudder];
+        for ((v, (a, b)), h) in axes.into_iter().zip(pairs).zip(held) {
+            if !aim || h {
+                *v = key_axis(*v, k(a), k(b), dt);
+            }
+        }
         if k(KeyCode::PageUp) || k(KeyCode::Equal) {
             i.throttle = (i.throttle + 0.5 * dt).min(1.1);
         }
@@ -1070,14 +1222,21 @@ impl Game {
         if let Some((j, map)) = self.joystick.as_mut() {
             j.poll();
             let dz = |v: f64| if v.abs() < 0.03 { 0.0 } else { v };
-            if let Some(v) = j.axis(map.aileron) {
-                i.aileron = dz(v);
-            }
-            if let Some(v) = j.axis(map.elevator) {
-                i.elevator = dz(v);
-            }
-            if let Some(v) = j.axis(map.rudder) {
-                i.rudder = dz(v);
+            // Under mouse aim a stick only counts once it is clearly moved.
+            let moved = |v: f64| !aim || v.abs() > 0.1;
+            for (n, axis) in [map.aileron, map.elevator, map.rudder]
+                .into_iter()
+                .enumerate()
+            {
+                if let Some(v) = j.axis(axis).filter(|&v| moved(v)) {
+                    let v = dz(v);
+                    match n {
+                        0 => i.aileron = v,
+                        1 => i.elevator = v,
+                        _ => i.rudder = v,
+                    }
+                    self.manual[n] |= aim;
+                }
             }
             if let Some(v) = j.axis(map.throttle) {
                 // Full travel maps to 0..100 %; boost stays on the keyboard.
@@ -1689,7 +1848,36 @@ impl Game {
             k(KeyCode::KeyU) || dlf[2],
             k(KeyCode::KeyK) || dlf[3],
         ];
+        if self.mouse_aim {
+            while self.aim_script.first().is_some_and(|a| self.clock >= a.0) {
+                let (_, dx, dy) = self.aim_script.remove(0);
+                self.aim.turn(dx, -dy);
+            }
+            let settled = self.aim_pilot.status.off < 25f64.to_radians();
+            self.aim.relax(dt, 1.5, settled);
+        }
+        let aim_flies = self.mouse_aim && self.playback.is_none() && !self.sim.structure.destroyed;
         while self.acc >= TICK {
+            if aim_flies {
+                let (a, e, r) = self.aim_pilot.update(&self.sim, self.aim.dir, TICK);
+                let i = &mut self.inputs;
+                for (n, (v, c)) in [
+                    (&mut i.aileron, a),
+                    (&mut i.elevator, e),
+                    (&mut i.rudder, r),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    if !self.manual[n] {
+                        *v = c;
+                    }
+                }
+                // The tail wheel locks by itself for the take-off run.
+                if self.sim.on_ground {
+                    i.tail_lock = self.aim_pilot.wants_tail_lock();
+                }
+            }
             self.sim
                 .tick(&self.inputs, &ground::Surface(field, self.ground.as_ref()));
             let targets = build_targets(
@@ -1946,14 +2134,28 @@ impl Game {
                 && self.cockpit.is_some()
                 && self.view_target == 0
         });
+        // Mouse aim: the camera looks along the target (or around, with free look).
+        let aim_view =
+            (self.mouse_aim && self.view_target == 0).then(|| self.free_look.unwrap_or(self.aim));
+        let head = match (aim_view, cam) {
+            (Some(a), Some(_)) => {
+                let t = s.ori.inverse() * a.dir;
+                (t.y.atan2(t.x).clamp(-2.6, 2.6), t.z.asin().clamp(-0.6, 1.4))
+            }
+            _ => self.head,
+        };
         let (vp, eye, fg_vp) = match (self.orbit, cam) {
             (Some(o), _) => {
                 let (vp, eye) = orbit_camera(focus, field, r.aspect(), o);
                 (vp, eye, None)
             }
             (None, Some(c)) => {
-                let (vp, near, eye) = cockpit_camera(s, c, self.head, r.aspect());
+                let (vp, near, eye) = cockpit_camera(s, c, head, r.aspect());
                 (vp, eye, Some(near))
+            }
+            (None, None) if aim_view.is_some() => {
+                let (vp, eye) = aim_camera(s, field, r.aspect(), aim_view.unwrap(), self.aim_dist);
+                (vp, eye, None)
             }
             (None, None) => {
                 let (vp, eye) = chase_camera(focus, field, r.aspect());
@@ -2027,13 +2229,46 @@ impl Game {
             }
         }
         let (w, h) = (r.size().0 as f32, r.size().1 as f32);
-        r.set_overlay(self.hud.build(
+        let aim_hud = self.mouse_aim && self.view_target == 0;
+        let lines = if aim_hud && fg_vp.is_none() {
+            Vec::new()
+        } else {
+            hud_lines(s, field)
+        };
+        self.hud.build(
             w,
             h,
-            &hud_lines(s, field),
-            self.orbit.is_none() && fg_vp.is_none(),
+            &lines,
+            self.orbit.is_none() && fg_vp.is_none() && !aim_hud,
             dt,
-        ));
+        );
+        if aim_hud {
+            let proj = |p: DVec3| project(vp, eye, p, w, h);
+            let range = 1000.0;
+            let aim_pt = proj(s.pos + self.aim.dir * range);
+            let nose_at = s.pos + s.ori * DVec3::X * range;
+            let nose_pt = proj(nose_at);
+            // Off screen: which way the nose is, for an arrow at the edge.
+            let nose_dir = match nose_pt {
+                Some(_) => None,
+                None => {
+                    let c = vp * (nose_at - eye).as_vec3().extend(1.0);
+                    let (x, y) = (c.x * c.w.signum(), -c.y * c.w.signum());
+                    let l = (x * x + y * y).sqrt();
+                    (l > 1e-6).then(|| [x / l, y / l])
+                }
+            };
+            let (panel, warnings) = aim_panel(s, field, &self.aim_pilot);
+            self.hud.aim_overlay(
+                w,
+                aim_pt,
+                nose_pt,
+                nose_dir,
+                if fg_vp.is_none() { &panel } else { &[] },
+                &warnings,
+            );
+        }
+        r.set_overlay(self.hud.finish());
         let cockpit: Vec<&GpuMesh> = self.cockpit.iter().collect();
         if let Some(g) = self.ground.as_mut() {
             // Arrestor wires held by hooks: the player's and the AI's.
@@ -2128,6 +2363,22 @@ impl ApplicationHandler for Game {
         }
         self.renderer = Some(r);
         self.last = Instant::now();
+        if self.mouse_aim {
+            self.grab_cursor(true);
+        }
+    }
+
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
+            if self.mouse_aim && self.focused && self.orbit.is_none() {
+                // Finer when zoomed in.
+                let k = 0.0022 * (self.aim_dist / 18.0).clamp(0.6, 1.5);
+                match self.free_look.as_mut() {
+                    Some(f) => f.turn(dx * k, dy * k),
+                    None => self.aim.turn(dx * k, dy * k),
+                }
+            }
+        }
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
@@ -2156,6 +2407,13 @@ impl ApplicationHandler for Game {
                             KeyCode::F3 => {
                                 self.orbit = None;
                                 self.in_cockpit = false;
+                            }
+                            KeyCode::F4 => {
+                                let on = !self.mouse_aim;
+                                self.set_mouse_aim(on);
+                            }
+                            KeyCode::KeyC if self.mouse_aim && self.free_look.is_none() => {
+                                self.free_look = Some(self.aim);
                             }
                             KeyCode::F8 => {
                                 let n = self.traffic.as_ref().map_or(0, |t| t.planes.len());
@@ -2260,6 +2518,9 @@ impl ApplicationHandler for Game {
                         }
                     } else {
                         self.keys.remove(&code);
+                        if code == KeyCode::KeyC {
+                            self.free_look = None;
+                        }
                     }
                 }
             }
@@ -2291,12 +2552,20 @@ impl ApplicationHandler for Game {
                 self.cursor = Some((position.x, position.y));
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                let steps = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => y as f64,
+                    winit::event::MouseScrollDelta::PixelDelta(p) => p.y / 40.0,
+                };
                 if let Some(o) = self.orbit.as_mut() {
-                    let steps = match delta {
-                        winit::event::MouseScrollDelta::LineDelta(_, y) => y as f64,
-                        winit::event::MouseScrollDelta::PixelDelta(p) => p.y / 40.0,
-                    };
                     o.2 = (o.2 * 0.9f64.powf(steps)).clamp(3.0, 5000.0);
+                } else if self.mouse_aim {
+                    self.aim_dist = (self.aim_dist * 0.9f64.powf(steps)).clamp(8.0, 80.0);
+                }
+            }
+            WindowEvent::Focused(f) => {
+                self.focused = f;
+                if self.mouse_aim {
+                    self.grab_cursor(f);
                 }
             }
             _ => {}
@@ -2879,6 +3148,70 @@ fn main() {
                 bt.get(1).map_or("default", |s| s.as_str())
             )
         );
+        return;
+    }
+    if let Some(list) = &args.aim_test {
+        let default = [
+            "air.BF_109G6",
+            "air.SPITFIRE9C",
+            "air.P_51D20NA",
+            "air.FW_190A8",
+            "air.YAK_3",
+            "air.A6M2_21",
+            "air.IL_2MLate",
+            "air.I_16TYPE24",
+            "air.ME_262A1A",
+            "air.B_25J1",
+            "air.HE_111H6",
+            "air.B_17G",
+            "air.TB_3_4M_17",
+        ];
+        let classes: Vec<&str> = if list.iter().any(|c| c == "-") {
+            default.to_vec()
+        } else {
+            list.iter().map(|s| s.as_str()).collect()
+        };
+        let mut parked = Vec::new();
+        let planes: Vec<(String, il2_fm::Aircraft, mouse_aim::Agility)> = classes
+            .iter()
+            .filter_map(|c| match world::load_aircraft_with(&vfs, &fms, c, false) {
+                Ok(a) => {
+                    let ag = mouse_aim::Agility::measure(&a.fm);
+                    if std::env::var_os("IL2_AIM_AGILITY").is_some() {
+                        eprintln!("{c}");
+                        for r in &ag.rows {
+                            eprintln!(
+                                "  ias {:4.0} km/h  p_max {:5.2}  tau {:4.2}  q/elev {:5.2}  r/rud {:5.2}",
+                                r.ias * 3.6, r.p_max, r.roll_tau, r.q_gain, r.r_gain
+                            );
+                        }
+                    }
+                    parked.push(a.parked);
+                    Some((c.to_string(), a.fm, ag))
+                }
+                Err(e) => {
+                    eprintln!("{c}: {e}");
+                    None
+                }
+            })
+            .collect();
+        let params = mouse_aim::Params::default()
+            .with_overrides(&std::env::var("IL2_AIM").unwrap_or_default());
+        let only = std::env::var("IL2_AIM_ONLY").ok();
+        let params = match std::env::var("IL2_AIM_TUNE")
+            .ok()
+            .and_then(|r| r.parse().ok())
+        {
+            Some(rounds) => aim_test::tune(&planes, params, rounds),
+            None => params,
+        };
+        let (report, _) = aim_test::run(&planes, &params, only.as_deref());
+        print!("{report}");
+        if only.as_deref().is_none_or(|o| o.contains("take")) {
+            for ((name, ac, ag), p) in planes.iter().zip(&parked) {
+                print!("{name}\n{}", aim_test::takeoff(ac, ag, &params, *p));
+            }
+        }
         return;
     }
     if args.ai_test {
@@ -3652,7 +3985,28 @@ fn main() {
             .map(|o| (o[0].to_radians(), o[1].to_radians(), o[2])),
         dragging: false,
         cursor: None,
+        mouse_aim: false,
+        aim: mouse_aim::Aim::new(DQuat::IDENTITY),
+        aim_pilot: mouse_aim::AimPilot::new(
+            mouse_aim::Params::default()
+                .with_overrides(&std::env::var("IL2_AIM").unwrap_or_default()),
+        ),
+        aim_dist: 18.0,
+        free_look: None,
+        manual: [false; 3],
+        aim_script: args
+            .aim_script
+            .chunks_exact(3)
+            .map(|c| (c[0], c[1].to_radians(), c[2].to_radians()))
+            .collect(),
+        focused: true,
     };
+    if args.mouse_aim {
+        game.mouse_aim = true;
+        game.aim = mouse_aim::Aim::new(game.sim.ori);
+        game.aim_pilot.agility = Some(mouse_aim::Agility::measure(&game.sim.ac));
+        game.in_cockpit = false;
+    }
     let el = EventLoop::new().expect("event loop");
     el.run_app(&mut game).expect("run");
     if let Some(r) = game.recorder.as_mut() {

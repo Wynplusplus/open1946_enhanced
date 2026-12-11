@@ -326,6 +326,93 @@ impl Hud {
         }
     }
 
+    /// A circle outline of radius `r` pixels.
+    pub fn circle(&mut self, c: [f32; 2], r: f32, width: f32, color: [f32; 4]) {
+        let n = 28;
+        for i in 0..n {
+            let a0 = i as f32 / n as f32 * std::f32::consts::TAU;
+            let a1 = (i + 1) as f32 / n as f32 * std::f32::consts::TAU;
+            self.line(
+                [c[0] + r * a0.cos(), c[1] + r * a0.sin()],
+                [c[0] + r * a1.cos(), c[1] + r * a1.sin()],
+                width,
+                color,
+            );
+        }
+    }
+
+    /// The mouse-aim overlay, drawn over `build`'s, in the manner of War Thunder: the target
+    /// marker (a circle where the mouse points), the nose marker (a cross where the guns point),
+    /// a compact flight panel at the top left and warnings at the top centre.
+    pub fn aim_overlay(
+        &mut self,
+        w: f32,
+        aim: Option<[f32; 2]>,
+        nose: Option<[f32; 2]>,
+        nose_dir: Option<[f32; 2]>,
+        panel: &[(String, String)],
+        warnings: &[String],
+    ) {
+        let shadow = [0.0, 0.0, 0.0, 0.55];
+        let white = [1.0, 1.0, 1.0, 0.95];
+        if let Some(c) = aim {
+            self.circle(c, 11.0, 3.5, shadow);
+            self.circle(c, 11.0, 1.6, white);
+        }
+        if let Some([x, y]) = nose {
+            // A cross with an open centre and a dot.
+            let green = [0.55, 1.0, 0.45, 0.95];
+            for (a, b) in [
+                ([x - 16.0, y], [x - 6.0, y]),
+                ([x + 6.0, y], [x + 16.0, y]),
+                ([x, y - 16.0], [x, y - 6.0]),
+                ([x, y + 6.0], [x, y + 16.0]),
+            ] {
+                self.line(a, b, 4.0, shadow);
+                self.line(a, b, 2.0, green);
+            }
+            self.rect(x - 1.5, y - 1.5, x + 1.5, y + 1.5, green);
+        }
+        // The nose is off screen: a chevron towards it, on a ring around the centre.
+        if let (Some([dx, dy]), Some([cx, cy])) = (nose_dir, aim) {
+            let green = [0.55, 1.0, 0.45, 0.95];
+            let r = 0.4 * cy.min(cx);
+            let tip = [cx + dx * (r + 14.0), cy + dy * (r + 14.0)];
+            let (px, py) = (-dy, dx);
+            let back = |s: f32| [cx + dx * r + px * s, cy + dy * r + py * s];
+            for s in [-10.0, 10.0] {
+                self.line(back(s), tip, 5.0, shadow);
+                self.line(back(s), tip, 2.5, green);
+            }
+        }
+        if !panel.is_empty() {
+            let lw = panel
+                .iter()
+                .map(|(l, _)| self.text_width(l))
+                .fold(0.0, f32::max);
+            let vw = panel
+                .iter()
+                .map(|(_, v)| self.text_width(v))
+                .fold(0.0, f32::max);
+            let (x0, y0) = (14.0, 14.0);
+            let h = self.line * panel.len() as f32 + 12.0;
+            self.rect(x0, y0, x0 + lw + vw + 40.0, y0 + h, [0.0, 0.0, 0.0, 0.35]);
+            let mut y = y0 + 6.0;
+            for (l, v) in panel {
+                self.text(x0 + 10.0, y, l, [0.75, 0.85, 0.75, 0.95]);
+                let vx = x0 + lw + 30.0 + vw - self.text_width(v);
+                self.text(vx, y, v, white);
+                y += self.line;
+            }
+        }
+        let mut y = 60.0;
+        for m in warnings {
+            let tw = self.text_width(m);
+            self.text(w * 0.5 - tw * 0.5, y, m, [1.0, 0.3, 0.2, 1.0]);
+            y += self.line;
+        }
+    }
+
     pub fn finish(&self) -> &[OverlayVertex] {
         &self.verts
     }
