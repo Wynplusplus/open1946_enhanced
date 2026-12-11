@@ -254,12 +254,20 @@ Bridges are the map's bridges (`formats/static.md`, "Bridges"), each at its midd
 by the side holding the nearest town. A bridge operation's objective is to destroy (type 2) or
 defend (type 7) that bridge, named `Bridge<index>`; the flights' attack waypoint names no
 target. DGen's recon, rescue and verify slots also need a value above
-3 that is not decoded. DGen has special cases before the draw that OpenIL2 does not have:
-- balloons;
-- scrambles on some dates;
-- Lake Ladoga;
-- D-Day;
-- Berlin.
+3 that is not decoded. DGen has special cases before the draw:
+- scramble (`oRuScram`, `oDeScram`) at the player's airfield: in one of 25 sorties for an
+  aircraft with role bit 1, and always on the first day for the red side (22 June 1941) or on
+  25 June 1941 for blue under a condition not decoded; in one theater always for blue fighters;
+- balloons (`oRuBalloon`, `oDeBalloon`): in one of 25 sorties, a random observation balloon of
+  the theater within 100 km of the player's airfield, with role bit 2;
+- Lake Ladoga (`oRuLadoga`, `oDeLadoga`, and `oRuIceRoad`, `oDeIceRoad` in winter) in one
+  theater, with forces from `LadogaSummer.mis` or `LadogaWinter.mis`, in one of 25 sorties;
+- D-Day, with forces from `DDay.mis`, `DDayLow.mis` or `DDayHigh.mis`, on two dates in one
+  theater.
+
+Each needs its operation in the theater's list, as every operation does. No shipped theater
+lists any of these operations, and the D-Day files are not shipped, so they never happen in
+v4.13.4; OpenIL2 leaves them out.
 
 When the draw finds nothing, OpenIL2 falls back to its own target lists.
 

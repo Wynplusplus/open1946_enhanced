@@ -63,8 +63,10 @@ What works today through OpenIL2's own designs, and would be replaced by ports o
   promotions (with transfers) are ported; as are the player flight's killed, missing and wounded and the
   player's hospital stay. DGen's draw over (operation, target) pairs and its date windows
   are in. DGen's choice of operation and target is ported for both the Pacific and Europe
-  (`campaign.md`), with approximate roles and without bridges and DGen's special cases.
-  Still OpenIL2's own: the mission building,
+  (`campaign.md`), with approximate roles; DGen's special cases are possible in no shipped
+  theater. Bridges, ship groups, the airfields, the statics and the random flights of DGen's
+  mission building are in (random flights simplified). Still OpenIL2's own: the rest of the
+  mission building (the flights' routes and times),
   and the campaign's dates. The Pacific theaters read their macro operation files, and naval
   flights fly from carriers;
 - the original GUI screens: the main menu, Single Missions, the Quick Mission Builder (with
