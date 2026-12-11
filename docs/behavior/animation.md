@@ -51,3 +51,24 @@ flight-model state.
 The methods sampled are `moveRudder(F)`, `moveElevator(F)`, `moveAileron(F)`, `moveFlap(F)` (instance methods,
 resolved along the class chain), and the gear statics `moveGear(HierMesh, F, F, F)` (left, right and tail/nose
 gear, all driven by the same value) plus `moveGear(HierMesh, F)`.
+
+## Propellers
+Each engine `n` (1–6) has three propeller nodes: `Prop<n>_D0` (the blades), `PropRot<n>_D0`
+(a spinning disc, hidden at first) and `Prop<n>_D1` (the stub left when it is shot away,
+hidden at first). The disc and the stub hang below the blades' node, so they turn with it.
+
+Every simulation step, for each engine with angular speed `w` (rad/s):
+- Unless the propeller is shot off, it shows the blades while `|w| × 0.06 < 1` (below about
+  160 rpm) and the disc above that. The swap happens only while the part currently shown is
+  still visible (a damaged propeller is not replaced).
+- With the blades shown (or when shot off) the angle advances by `57.3 × w` degrees per
+  second, the real speed. With the disc shown it advances at a folded rate: take
+  `57.3 × w` modulo 2880, divide by 2880, map `r ≤ 0.5` to `2r` and larger `r` to `2r − 2`,
+  and multiply by 1200 degrees per second. The disc so turns visibly slowly, forwards or
+  backwards, like a strobed propeller.
+- The blades' node is set to angles (0, −angle, 0) (yaw, pitch, roll as for control surfaces).
+
+The angles start at 0, 21.6, 45.9, 66.9, 45 and 9.2 degrees for engines 1 to 6.
+
+When a hit takes a propeller off (`hitProp`), the engine seizes; if blades or disc were still
+visible both are hidden and the stub shown, and the propeller stays in that state.

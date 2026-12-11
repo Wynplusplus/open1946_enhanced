@@ -39,6 +39,8 @@ pub struct Remote {
     /// Pose holder for drawing, hit tests and damage.
     pub sim: Sim,
     pub airframe: Airframe,
+    /// Shown time of the last update (propeller turning).
+    shown_at: f64,
 }
 
 enum Role {
@@ -344,7 +346,13 @@ impl Net {
                 let k = ((show - t0) / (t1 - t0).max(1e-3)).clamp(0.0, 1.0) as f32;
                 apply(&mut rm.sim, a, b, k);
             }
-            rm.airframe.update(&mut rm.sim, field, 0.0);
+            let dt = if rm.shown_at > 0.0 {
+                (show - rm.shown_at).clamp(0.0, 0.5)
+            } else {
+                0.0
+            };
+            rm.shown_at = show;
+            rm.airframe.update(&mut rm.sim, field, dt);
         }
         events
     }
@@ -393,6 +401,7 @@ impl Net {
             states: VecDeque::new(),
             sim,
             airframe,
+            shown_at: 0.0,
         });
     }
 

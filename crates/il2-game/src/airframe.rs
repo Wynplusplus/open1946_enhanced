@@ -70,6 +70,20 @@ pub struct Airframe {
     absorbed: [f64; 44],
     /// Damage dealt so far: chunk and levels (track recording).
     pub log: Vec<(String, usize)>,
+    /// Propeller angle per engine, degrees (`docs/behavior/animation.md`, "Propellers").
+    prop_angle: [f32; 6],
+    /// What each propeller shows: 0 blades, 1 the spinning disc, 2 shot off.
+    prop_stage: [u8; 6],
+}
+
+/// Propeller node names: blades, spinning disc, broken stub.
+fn prop_nodes(engine: usize) -> [String; 3] {
+    let n = engine + 1;
+    [
+        format!("Prop{n}_D0"),
+        format!("PropRot{n}_D0"),
+        format!("Prop{n}_D1"),
+    ]
 }
 
 impl Airframe {
@@ -94,7 +108,61 @@ impl Airframe {
             rng: 0x2545_F491_4F6C_DD1D,
             absorbed: [0.0; 44],
             log: Vec::new(),
+            prop_angle: [0.0, 21.6, 45.9, 66.9, 45.0, 9.2],
+            prop_stage: [0; 6],
         }
+    }
+
+    fn show(&mut self, name: &str, on: bool) {
+        if let Some(i) = self.find(name) {
+            self.visible[i] = on;
+        }
+    }
+
+    /// Turns the propellers with their engines' speed (rad/s): blades below about 160 rpm,
+    /// above it the disc, turned at a folded rate that reads as a slow strobe.
+    pub fn spin_props(&mut self, engine_w: &[f64], dt: f64) {
+        for (e, &w) in engine_w.iter().enumerate().take(6) {
+            let w = w as f32;
+            let mut stage = 0;
+            if self.prop_stage[e] < 2 {
+                stage = ((w * 0.06).abs() as i32).min(1) as u8;
+                let names = prop_nodes(e);
+                let old = self.prop_stage[e];
+                let old_visible = self
+                    .find(&names[old as usize])
+                    .is_some_and(|i| self.visible[i]);
+                if stage != old && old_visible {
+                    self.show(&names[old as usize], false);
+                    self.show(&names[stage as usize], true);
+                    self.prop_stage[e] = stage;
+                }
+            }
+            let rate = if stage == 0 {
+                57.3 * w
+            } else {
+                let r = (57.3 * w) % 2880.0 / 2880.0;
+                let r = if r <= 0.5 { r * 2.0 } else { r * 2.0 - 2.0 };
+                r * 1200.0
+            };
+            self.prop_angle[e] = (self.prop_angle[e] + rate * dt as f32) % 360.0;
+        }
+    }
+
+    /// The propeller was shot away: blades and disc give way to the stub.
+    pub fn break_prop(&mut self, engine: usize) {
+        if engine >= 6 || self.prop_stage[engine] == 2 {
+            return;
+        }
+        let [blades, disc, stub] = prop_nodes(engine);
+        let damaged = self.find(&blades).is_some_and(|i| self.visible[i])
+            || self.find(&disc).is_some_and(|i| self.visible[i]);
+        if damaged {
+            self.show(&blades, false);
+            self.show(&disc, false);
+            self.show(&stub, true);
+        }
+        self.prop_stage[engine] = 2;
     }
 
     fn find(&self, name: &str) -> Option<usize> {
@@ -303,6 +371,8 @@ impl Airframe {
 
     /// Takes the flight model's structural failures and ground strikes, and moves the wreckage.
     pub fn update(&mut self, sim: &mut Sim, field: &HeightField, dt: f64) {
+        let w: Vec<f64> = sim.engines.iter().map(|e| e.w).collect();
+        self.spin_props(&w, dt);
         for chunk in std::mem::take(&mut sim.structure.collisions) {
             self.collision(sim, &chunk);
         }
@@ -351,9 +421,39 @@ impl Airframe {
         }
     }
 
+    /// Turns each propeller hub about its own axis, carrying disc and stub with it.
+    fn turn_props(&self, nodes: &mut [Mat4]) {
+        let n = nodes.len();
+        for e in 0..6 {
+            let Some(p) = self.find(&prop_nodes(e)[0]) else {
+                continue;
+            };
+            if p >= n {
+                continue;
+            }
+            let turn = il2_render::scene::NodeMotion {
+                angles: [0.0, -self.prop_angle[e], 0.0],
+                offset: [0.0; 3],
+            }
+            .matrix();
+            let m = nodes[p] * turn * nodes[p].inverse();
+            for i in 0..n {
+                let mut a = Some(i);
+                while let Some(j) = a {
+                    if j == p {
+                        nodes[i] = m * nodes[i];
+                        break;
+                    }
+                    a = self.parents.get(j).copied().flatten();
+                }
+            }
+        }
+    }
+
     /// Applies visibility and the wreckage to the aircraft's posed node transforms.
     pub fn apply(&self, nodes: &mut [Mat4], sim: &Sim) {
         let n = nodes.len().min(self.visible.len());
+        self.turn_props(&mut nodes[..n]);
         // Hiding a node hides only its own mesh (children keep theirs), as `chunkVisible` does.
         for i in 0..n {
             if !self.visible[i] {
@@ -426,5 +526,51 @@ mod tests {
         assert_eq!(split_level("CF"), None);
         assert_eq!(damage::part("WingLMid_D0"), 34);
         assert_eq!(damage::part("Tail1_D0"), 19);
+    }
+}
+
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use glam::Vec3;
+
+    fn frame() -> Airframe {
+        let names = ["Engine1_D0", "Prop1_D0", "PropRot1_D0", "Prop1_D1"]
+            .map(String::from)
+            .to_vec();
+        let parents = vec![None, Some(0), Some(1), Some(1)];
+        Airframe::new(names, parents, &[false, false, true, true], Vec::new())
+    }
+
+    #[test]
+    fn blades_give_way_to_the_disc_and_the_stub() {
+        let mut af = frame();
+        af.spin_props(&[10.0], 0.1);
+        assert_eq!(af.visible, [true, true, false, false]);
+        assert!((af.prop_angle[0] - 57.3).abs() < 1e-3);
+        af.spin_props(&[200.0], 0.1);
+        assert_eq!(af.visible, [true, false, true, false]);
+        af.spin_props(&[5.0], 0.1);
+        assert_eq!(af.visible, [true, true, false, false]);
+        af.break_prop(0);
+        assert_eq!(af.visible, [true, false, false, true]);
+        af.spin_props(&[200.0], 0.1);
+        assert_eq!(af.visible, [true, false, false, true]);
+    }
+
+    #[test]
+    fn the_hub_turns_its_children_about_itself() {
+        let mut af = frame();
+        af.prop_angle[0] = 90.0;
+        let hub = Mat4::from_translation(Vec3::new(2.0, 0.0, 0.0));
+        let mut nodes = vec![Mat4::IDENTITY, hub, hub, hub];
+        af.turn_props(&mut nodes);
+        // The hub stays where it is; a point off its axis moves around it.
+        assert!(nodes[1]
+            .transform_point3(Vec3::ZERO)
+            .abs_diff_eq(hub.transform_point3(Vec3::ZERO), 1e-5));
+        let p = nodes[2].transform_point3(Vec3::new(0.0, 0.0, 1.0));
+        assert!((p - Vec3::new(2.0, 0.0, 0.0)).length() > 0.99 && (p.z).abs() < 1e-4);
+        assert_eq!(nodes[0], Mat4::IDENTITY);
     }
 }

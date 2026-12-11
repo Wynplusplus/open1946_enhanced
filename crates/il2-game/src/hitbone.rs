@@ -215,6 +215,7 @@ impl<'a> HitHost<'a> {
                 if let Some(e) = self.sim.engines.get_mut(n(0) as usize) {
                     e.seize();
                 }
+                self.af.break_prop(n(0) as usize);
             }
             _ => return None,
         }
