@@ -366,7 +366,11 @@ fn net_listen(root: &Path, port: u16, seconds: u64) -> std::io::Result<()> {
                         chans.push((
                             from,
                             Channel::new(c.server_id as u16, c.client_id as u16, 1, key, now),
-                            ServerControl::new(255),
+                            {
+                                let mut sc = ServerControl::new(255);
+                                sc.objects = server_objects();
+                                sc
+                            },
                         ));
                         sock.send_to(&reply, from)?;
                     }
@@ -408,4 +412,31 @@ fn net_listen(root: &Path, port: u16, seconds: u64) -> std::io::Result<()> {
         );
     }
     Ok(())
+}
+
+/// The objects a test server replicates to a new client: its user, then its parameters.
+fn server_objects() -> Vec<il2_net::control::Spawn> {
+    use il2_net::control::{class_id, Spawn};
+    use il2_net::objects::{ServerParams, UserSpawn, NET_SERVER_PARAMS, NET_USER};
+    let (host, params) = (300u16, 301u16);
+    let user = UserSpawn {
+        name: "OpenIL2".into(),
+        born_place: None,
+        place: None,
+        first_channel: 0,
+        track_writer: false,
+        path: vec![],
+    };
+    vec![
+        Spawn {
+            class: class_id(NET_USER),
+            id: host,
+            data: user.encode(),
+        },
+        Spawn {
+            class: class_id(NET_SERVER_PARAMS),
+            id: params,
+            data: ServerParams::dedicated(host | 0x8000, "OpenIL2 test", 32).encode(),
+        },
+    ]
 }

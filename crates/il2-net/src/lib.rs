@@ -5,6 +5,7 @@
 
 pub mod channel;
 pub mod control;
+pub mod objects;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;

@@ -108,6 +108,8 @@ pub struct ServerControl {
     /// Our control object's id (255 or above).
     pub id: u16,
     pub approved: bool,
+    /// Objects spawned to the client once it is approved, in order.
+    pub objects: Vec<Spawn>,
 }
 
 impl ServerControl {
@@ -115,6 +117,7 @@ impl ServerControl {
         Self {
             id,
             approved: false,
+            objects: Vec::new(),
         }
     }
 
@@ -151,6 +154,9 @@ impl ServerControl {
                         host: 0,
                     };
                     ch.send_guaranteed(self.id | 0x8000, ask.encode());
+                    for o in &self.objects {
+                        ch.send_guaranteed(OBJ_SPAWN, o.encode());
+                    }
                     return ServerEvent::Approved;
                 }
             }

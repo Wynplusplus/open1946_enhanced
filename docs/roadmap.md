@@ -57,9 +57,9 @@ What works today through OpenIL2's own designs, and would be replaced by ports o
   (`network/handshake.md`, crate `il2-net`) is checked against the original client under Wine,
   which joins OpenIL2's listener and starts channel traffic (`network/original-server.md`).
   The channel layer (`network/channel.md`: packets, scrambling, acknowledgements, resends)
-  and opening a channel (`network/objects.md`) work too: the original client is approved and
-  spawns its user object. Next: the server parameters and the server's own objects, then the
-  messages of a running game;
+  and opening a channel (`network/objects.md`) work too: with OpenIL2's user and server
+  parameters objects the original client completes the connection and shows its lobby.
+  Next: sending the mission, then the messages of a running game;
 - AI: `Maneuver` (with the Hs 293, Fritz X and ToKG attacks), `AirGroup`, `ChiefGround`
   formations, bridges and making way, armed vehicles and ships, and the ships' damage model
   are ported;

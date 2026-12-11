@@ -48,6 +48,35 @@ Commands: `0` new client, `1` ask (approved), `2` nak (refused, the string is th
    object (`com.maddox.il2.net.NetUser`), data: name (length-prefixed string), birth place
    (1, 255 = none), seat (1, 255 = none), first channel id (2), track writer (1, 0/1).
    The observed spawn from a client called "Tester": `06 "Tester" ff ff 0000 00`.
-6. The client's channel is complete once it has received the server parameters object
-   (`com.maddox.il2.net.NetServerParams`). That and the server's own objects are the next
-   step (not yet documented).
+6. The server replicates its own objects; a minimal server sends two spawns, in this order:
+   - its user object (`NetUser`, same layout as above; a dedicated server's user has no birth
+     place or seat);
+   - the server parameters (`com.maddox.il2.net.NetServerParams`), see below. It refers to the
+     server's user, so that must be spawned first.
+7. With the server parameters in place the client's channel is complete: the original client
+   shows its lobby ("Client", "Stand by: Mission Loading"). Its user object then sends
+   (guaranteed, to the server):
+   - `1` connect ready, once. The server then sends the current mission to the channel (not yet
+     documented);
+   - `9` ping report, every 10 s, optionally with the ping (4, int) the client measured to a
+     further host. The server adds the channel ping and announces it to everyone from its own
+     user object as `8`: ping (4, int) and a reference to the user.
+
+Verified: the original client reaches its lobby with exactly these steps.
+
+## Server parameters spawn data
+In order: flags (4, int), difficulty (8, long), max users (1), server name (length-prefixed),
+chat log detail (1), far and near maximum lag (4 + 4, float, seconds), cheater warning delay
+(4, float), cheater warning count (4, int), nine booleans (statistics disabled; show pilot
+number, ping, name, score, army, aircraft designation, aircraft type; filter user names), refly
+delay after a death (4, int), maximum deaths (4, int, −1 = no limit), refly delay multiplier (4,
+float), refly disabled, Morse as text, show team score, cumulative team score, custom sounds
+allowed (five booleans), event log for clients (4, int, −1 = off; may be missing), then the
+reference to the server's user. Booleans are one byte, 0 or 1; floats are IEEE big-endian.
+(Track recordings of coop games carry an extra 8-byte time offset before the event log field.)
+
+Flags: bits 0–2 mode (0 dogfight, 1 coop, 2 single), 8 dedicated, 16/32/48 lobby type
+(BBGC, GameSpy, USGS), 128 password protected, 4096 show speed bar (set by default), 8192
+extra occlusion. The original's defaults: chat log detail 3, lags 10 and 2 s, cheater warning
+10 s / 3, all "show" flags on except team score, refly delay 0, no death limit, difficulty from
+`[NET] difficulty` (default 193791).
