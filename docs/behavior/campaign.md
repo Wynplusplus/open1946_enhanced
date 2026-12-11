@@ -326,6 +326,18 @@ nearest the target, among those within 300 km. With none there, OpenIL2 uses tha
 airfield nearest its forces. DGen has an option for a side with several airfields: a second
 group may fly from another field within 40 km of the first. OpenIL2 does not use it.
 
+### Columns in the mission
+DGen does not write all the theater's columns into the mission, only:
+- the operation's target column, and the columns the flights refer to (the carriers they fly
+  from);
+- the columns of the target's side whose route ends within 2.5 km of the target;
+- columns whose name has `_ChiefS`;
+- at most six columns whose route ends within 2.5 km of their side's airfield in the sortie.
+
+DGen checks both of each side's airfields there; OpenIL2 the one the side flies from. With a
+high object density DGen lifts the limit of six (not ported). In the Pacific DGen also keeps the
+columns of landing areas near the route (not ported).
+
 ### Statics in the mission
 DGen does not put all of a theater's statics into the mission. The light anti-aircraft guns
 `Artillery$Flak30_20mm` and `Artillery$Zenit25mm_1940` are left out. Of the others, only

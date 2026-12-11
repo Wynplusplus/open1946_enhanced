@@ -1875,14 +1875,55 @@ pub fn generate(
     for (_, s) in &wings {
         m += s;
     }
+    // DGen writes only some columns (`campaign.md`, "Columns in the mission").
+    let target_side = if attack { 1 - initiator } else { initiator };
+    let wings_text: String = wings.iter().map(|w| w.1.as_str()).collect();
+    let mut near_count = 0;
+    let mut kept: Vec<(usize, &String)> = Vec::new();
+    for (side, b) in forces.iter().enumerate() {
+        for (name, _, road) in &b.chiefs {
+            let full = format!("{}{name}", ["r", "b"][side]);
+            let end = road
+                .last()
+                .map(|l| {
+                    let v: Vec<f64> = l
+                        .split_whitespace()
+                        .take(2)
+                        .filter_map(|t| t.parse().ok())
+                        .collect();
+                    (*v.first().unwrap_or(&0.0), *v.get(1).unwrap_or(&0.0))
+                })
+                .unwrap_or((f64::MAX, f64::MAX));
+            let referenced = target_chief.as_deref() == Some(full.as_str())
+                || wings_text.contains(&format!(" {full} "));
+            let base = base_for(side);
+            let near_field = dist(end, (base.0, base.1)) < 2500.0;
+            let near_target = side == target_side && dist(end, target) < 2500.0;
+            let keep = referenced
+                || name.contains("_ChiefS")
+                || near_target
+                || near_field && near_count < 6 && {
+                    near_count += 1;
+                    true
+                };
+            if keep {
+                kept.push((side, name));
+            }
+        }
+    }
     m += "[Chiefs]\n";
     for (side, b) in forces.iter().enumerate() {
         for (name, v, _) in &b.chiefs {
-            m += &format!("  {}{name} {v}\n", ["r", "b"][side]);
+            if kept.iter().any(|k| k.0 == side && k.1 == name) {
+                m += &format!("  {}{name} {v}\n", ["r", "b"][side]);
+            }
         }
     }
     for (side, b) in forces.iter().enumerate() {
         for (name, _, road) in &b.chiefs {
+            if !kept.iter().any(|k| k.0 == side && k.1 == name) {
+                continue;
+            }
             m += &format!("[{}{name}_Road]\n", ["r", "b"][side]);
             for p in road {
                 m += &format!("  {p}\n");
