@@ -724,6 +724,49 @@ pub fn load_runways(vfs: &Vfs, ini_path: &str) -> Vec<il2_formats::statics::Plac
     out
 }
 
+/// The map's bridges in mission numbering (`Bridge<index>`, every static file's records in
+/// turn): the world position of each one's middle (`docs/formats/static.md`, "Bridges").
+pub fn load_bridges(vfs: &Vfs, ini_path: &str) -> Vec<(f64, f64)> {
+    let Ok(d) = vfs.read(ini_path) else {
+        return Vec::new();
+    };
+    let ini = SectFile::parse(&d);
+    let dir = &ini_path[..ini_path.rfind('/').map_or(0, |i| i + 1)];
+    // Pixel rows count from the north edge: the height map's height.
+    let hmap = ini
+        .section_ci("MAP")
+        .and_then(|s| s.get_ci("HeightMap"))
+        .map(|v| v.trim_start_matches(['=', ' ']).trim().to_owned())
+        .unwrap_or_default();
+    let Some(rows) = vfs
+        .read(&format!("{dir}{hmap}"))
+        .ok()
+        .filter(|h| h.len() >= 18)
+        .map(|h| u16::from_le_bytes([h[14], h[15]]) as f64)
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (name, _) in ini
+        .section_ci("static")
+        .map(|s| s.entries.as_slice())
+        .unwrap_or_default()
+    {
+        if let Some(st) = vfs
+            .read(&format!("{dir}{name}"))
+            .ok()
+            .and_then(|d| il2_formats::statics::Statics::parse(&d).ok())
+        {
+            for b in &st.bridges {
+                let px = (b.begin.0 + b.end.0) as f64 / 2.0 + 0.5;
+                let py = (b.begin.1 + b.end.1) as f64 / 2.0 + 0.5;
+                out.push((px * 200.0, (rows - 1.0 - py) * 200.0));
+            }
+        }
+    }
+    out
+}
+
 fn forward(yaw_deg: f32) -> (f64, f64) {
     let r = (yaw_deg as f64).rem_euclid(360.0).to_radians();
     (r.cos(), -r.sin())
@@ -807,4 +850,32 @@ pub fn spawn_airborne(ac: Aircraft, field: &HeightField, agl: f64, speed: f64) -
     let z = field.height_at(x, y) + agl;
     let heading_north = DQuat::from_rotation_z(std::f64::consts::FRAC_PI_2);
     Sim::new(ac, DVec3::new(x, y, z), heading_north, speed)
+}
+
+#[cfg(test)]
+mod bridge_tests {
+    /// Original missions give a bridge objective's position after its name; ours must agree.
+    #[test]
+    fn bridge_positions_match_original_missions() {
+        let Ok(root) = std::env::var("IL2_ROOT") else {
+            return;
+        };
+        let Ok(vfs) = il2_vfs::Vfs::open_install(std::path::Path::new(&root)) else {
+            return;
+        };
+        for (map, i, x, y) in [
+            ("Smolensk/load.ini", 88, 156100.0, 90996.0),
+            ("Smolensk/load.ini", 188, 59900.0, 35700.0),
+            ("Moscow/load.ini", 163, 122400.0, 80800.0),
+            ("Kiev/load.ini", 394, 207352.0, 67152.0),
+            ("Berlin/load.ini", 147, 97116.0, 10900.0),
+            ("Crimea/load.ini", 0, 107300.0, 162700.0),
+        ] {
+            let b = super::load_bridges(&vfs, &format!("maps/{map}"));
+            let near: Vec<usize> = (0..b.len())
+                .filter(|&j| (b[j].0 - x).hypot(b[j].1 - y) < 1500.0)
+                .collect();
+            assert_eq!(near, [i], "{map} Bridge{i}");
+        }
+    }
 }

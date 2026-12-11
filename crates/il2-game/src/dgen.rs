@@ -1392,6 +1392,21 @@ pub fn generate(
                 chief: None,
             });
         }
+        // Bridges belong to the holder of the nearest town.
+        for (i, &pos) in crate::world::load_bridges(w.vfs, &map).iter().enumerate() {
+            let holder = front
+                .iter()
+                .min_by(|a, b| dist(a.0, pos).total_cmp(&dist(b.0, pos)))
+                .map(|f| f.1);
+            if let Some(army) = holder {
+                v.push(PacTarget {
+                    kind: "Bridge",
+                    army,
+                    pos,
+                    chief: Some(format!("Bridge{i}")),
+                });
+            }
+        }
         for f in &fields {
             let army = if dist((f.0, f.1), centre[0]) < dist((f.0, f.1), centre[1]) {
                 1
@@ -1663,6 +1678,7 @@ pub fn generate(
                 if loadout.is_some() {
                     let tgt = target_chief
                         .as_ref()
+                        .filter(|c| !c.starts_with("Bridge"))
                         .map(|c| format!(" {c} 0"))
                         .unwrap_or_default();
                     way.push(format!("GATTACK {tx:.2} {ty:.2} {alt:.0} 330{tgt}"));
@@ -1768,7 +1784,14 @@ pub fn generate(
     }
     // The player's objective.
     let (tx, ty) = target;
+    let bridge = target_chief.as_ref().filter(|c| c.starts_with("Bridge"));
     let objective = match (me == initiator, attack, &target_chief) {
+        (true, true, _) if bridge.is_some() => {
+            format!("2 0 0 0 0 {tx:.0} {ty:.0} 0 0 {}", bridge.unwrap())
+        }
+        (false, _, _) if bridge.is_some() => {
+            format!("7 0 0 0 0 {tx:.0} {ty:.0} 0 0 {}", bridge.unwrap())
+        }
         (true, true, Some(c)) if kind != "Area" => format!("0 0 0 0 500 {tx:.0} {ty:.0} 0 0 {c}"),
         (true, true, None) if kind != "Area" => format!("1 0 0 0 500 {tx:.0} {ty:.0} 1000"),
         (false, _, _) => format!("6 0 0 0 500 {tx:.0} {ty:.0} 2000"),

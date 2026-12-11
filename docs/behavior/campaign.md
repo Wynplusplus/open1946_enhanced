@@ -250,7 +250,10 @@ When the Russians act, one slot is empty. The paradrop slot is the 16th or the 1
 Because DGen draws again until a slot fits, every fitting slot is equally likely. OpenIL2
 draws once among the fitting slots.
 
-Bridges are not recognised yet. DGen's recon, rescue and verify slots also need a value above
+Bridges are the map's bridges (`formats/static.md`, "Bridges"), each at its middle and held
+by the side holding the nearest town. A bridge operation's objective is to destroy (type 2) or
+defend (type 7) that bridge, named `Bridge<index>`; the flights' attack waypoint names no
+target. DGen's recon, rescue and verify slots also need a value above
 3 that is not decoded. DGen has special cases before the draw that OpenIL2 does not have:
 - balloons;
 - scrambles on some dates;
@@ -380,8 +383,8 @@ How OpenIL2 recognises the targets:
 - paradrop zones: see "Target clusters and paradrop zones";
 - points of pilots in the water: the `PilotWater` statics of `<Theater>Topo.mis`.
 
-Bridges and amphibious groups are not recognised yet, so those operations are never
-possible. The places are the theater's towns. DGen's own list of places is not
+Bridges count as in Europe. Amphibious groups are not recognised yet, so those operations are
+never possible. The places are the theater's towns. DGen's own list of places is not
 decoded and may hold more. The target is the nearest one of its kind to the place.
 
 The dynamic campaign setup offers each theater's aircraft of the side, and the sorties flown and won

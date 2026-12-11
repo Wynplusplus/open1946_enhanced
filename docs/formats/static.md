@@ -76,4 +76,7 @@ the segments along the bridge, in pixels.
   `short` for axis-aligned and `long` for diagonal bridges, `end` for the first and last segment, and `N` =
   1 intact, 2 one half and 3 both halves destroyed (`behavior/damage.md`, "Bridges").
 - Bridges are numbered in file order from 0, counting every record; missions name them `Bridge<index>`.
+  The runtime restarts the count for each file of a map's `[static]` list; shipped maps have one file.
+  The bridge objectives of the shipped missions on Smolensk, Moscow, Kiev, Berlin and Crimea agree
+  with this numbering; those on Balaton do not, by a few, and were apparently made for an older map.
 - Ramps between the deck and the ground are drawn natively with the map's road material (TODO).
