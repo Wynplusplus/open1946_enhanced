@@ -289,6 +289,37 @@ These approximate DGen's own classes, which give a fighter 1 and 2, a light atta
 2 and 4, a tank buster 4 and 8, a ground attacker 4, 8 and 16, and a fighter-bomber
 (`JABO`) 1, 4, 8 and 16.
 
+### Map, time and weather
+A theater's `.DB` starts with `map` or `map:files`. `map` is the map folder; `files` is the
+prefix of the forces files (`<files>Red.mis`, `<files>Blue.mis`, `<files>Topo.mis`) and
+defaults to the theater's name (`Finland41` uses `Leningrad:Leningrad41`).
+
+DGen picks the map's season by the sortie's month. Moscow uses `sload.ini` from March to October
+and `load.ini` otherwise; Balaton uses `load.ini` from March to October and `load_w.ini`
+otherwise. Other maps of shipped theaters use `load.ini`. Only the two winter maps count as
+winter below.
+
+The time (hours) is `5 + w + a + q`, with `w` 2 in winter and 0 otherwise, `a` a whole
+number from 0 below `2·(6 − w)`, and `q` a quarter hour from 0 to 0.75. So summer sorties start
+between 5:00 and 16:45, winter ones between 7:00 and 14:45. A night sortie starts at `a + q`
+with `a` from 0 to 4. Sorties are at night for the player's aircraft classes `TB_3`, and
+`HE_111` from 1943 on, or half the time before.
+
+The cloud type (0 clear to 6 thunderstorm) is drawn from a table of 40 for the map:
+
+| Map | 0 | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|---|
+| any other, summer | 12 | 15 | 8 | 2 | 1 | 1 | 1 |
+| any other, winter | 12 | 15 | 8 | 2 | 1 | 2 | 0 |
+| Crimea, Kuban | 12 | 16 | 8 | 1 | 1 | 1 | 1 |
+| Kurland | 6 | 7 | 6 | 12 | 5 | 3 | 1 |
+| Moscow, Berlin, Smolensk, winter | 12 | 14 | 8 | 2 | 2 | 2 | 0 |
+| Moscow, Berlin, Smolensk, summer | 12 | 14 | 8 | 2 | 2 | 1 | 1 |
+
+The cloud height is 500 to 1500 m in steps of 100. On Hawaii the sky is clear, with the cloud
+height at 1500 m. DGen also has an option, not ported, that caps the cloud type at 3, and a
+mode, not ported, that sets the time by the number of sorties flown that day.
+
 ### Airfields
 The player's side flies from the player's base. The other side flies from its airfield
 nearest the target, among those within 300 km. With none there, OpenIL2 uses that side's

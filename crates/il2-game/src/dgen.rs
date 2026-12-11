@@ -28,7 +28,11 @@ pub struct Op {
 
 pub struct Theater {
     pub name: String,
+    /// The map folder (`maps/<map>/`).
     pub map: String,
+    /// The prefix of the forces files (`<files>Red.mis`, `Blue`, `Topo`): the `.DB`'s first line
+    /// is `map` or `map:files`, and `files` defaults to the theater's name.
+    pub files: String,
     /// (weight, name)
     pub towns: Vec<(u32, String)>,
     /// Dates (`yMMDD`, year 194y) of the campaign's days.
@@ -71,10 +75,15 @@ pub fn load(root: &Path, name: &str) -> Result<Theater, String> {
     let dir = root.join("DGen");
     let text = latin1(&std::fs::read(dir.join(format!("{name}.DB"))).map_err(|e| e.to_string())?);
     let mut lines = text.lines();
-    let map = lines.next().unwrap_or("").trim().to_owned();
+    let first = lines.next().unwrap_or("").trim();
+    let (map, files) = match first.split_once(':') {
+        Some((m, f)) => (m.trim().to_owned(), f.trim().to_owned()),
+        None => (first.to_owned(), name.to_owned()),
+    };
     let mut t = Theater {
         name: name.to_owned(),
         map,
+        files,
         towns: Vec::new(),
         dates: Vec::new(),
         schedule: Vec::new(),
@@ -779,6 +788,54 @@ fn ship_groups(ships: &[ShipChief]) -> Vec<(usize, usize)> {
     out
 }
 
+/// The map's ini for the sortie's month and whether it counts as winter (`campaign.md`, "Map,
+/// time and weather").
+fn season_map(map: &str, month: u32) -> (String, bool) {
+    let summer = (3..=10).contains(&month);
+    match map {
+        "Moscow" if summer => ("Moscow/sload.ini".into(), false),
+        "Moscow" => ("Moscow/load.ini".into(), true),
+        "Balaton" if summer => ("Balaton/load.ini".into(), false),
+        "Balaton" => ("Balaton/load_w.ini".into(), true),
+        _ => (format!("{map}/load.ini"), false),
+    }
+}
+
+/// DGen's time (hours), cloud type and cloud height.
+fn weather(map: &str, winter: bool, night: bool, rng: &mut Rng) -> (f64, u32, f64) {
+    let quarter = rng.below(4) as f64 * 0.25;
+    let time = if night {
+        rng.below(5) as f64 + quarter
+    } else {
+        let w = if winter { 2 } else { 0 };
+        5.0 + w as f64 + rng.below(2 * (6 - w)) as f64 + quarter
+    };
+    // Counts of cloud types 0..=6 out of 40.
+    let table: [u32; 7] = match (map, winter) {
+        ("Crimea" | "Kuban", _) => [12, 16, 8, 1, 1, 1, 1],
+        ("Kurland", _) => [6, 7, 6, 12, 5, 3, 1],
+        ("Moscow" | "Berlin" | "Smolensk", true) => [12, 14, 8, 2, 2, 2, 0],
+        ("Moscow" | "Berlin" | "Smolensk", false) => [12, 14, 8, 2, 2, 1, 1],
+        (_, true) => [12, 15, 8, 2, 1, 2, 0],
+        (_, false) => [12, 15, 8, 2, 1, 1, 1],
+    };
+    let mut r = rng.below(40) as u32;
+    let mut cloud = 0;
+    for (k, n) in table.iter().enumerate() {
+        if r < *n {
+            cloud = k as u32;
+            break;
+        }
+        r -= n;
+    }
+    let mut height = (rng.below(11) + 5) as f64 * 100.0;
+    if map.contains("Hawaii") {
+        cloud = 0;
+        height = 1500.0;
+    }
+    (time, cloud, height)
+}
+
 /// Every class's DGen roles (`Fighter`, `Reconplane`, …) from the planes files, by lower-case
 /// class name without `air.`.
 fn dgen_roles(root: &Path) -> std::collections::HashMap<String, Vec<String>> {
@@ -1276,11 +1333,12 @@ pub fn generate(
     if ops.is_empty() {
         return Err("no operation for this side".into());
     }
-    let red = base(w.root, &t.name, "Red");
-    let blue = base(w.root, &t.name, "Blue");
+    let red = base(w.root, &t.files, "Red");
+    let blue = base(w.root, &t.files, "Blue");
     let forces = [&red, &blue];
     let centre = [centroid(&red.points), centroid(&blue.points)];
-    let map = format!("maps/{}/load.ini", t.map);
+    let (map_ini, winter) = season_map(&t.map, (date / 100) % 100);
+    let map = format!("maps/{map_ini}");
     let runways = crate::world::load_runways(w.vfs, &map);
     let towns: HashMap<String, (f64, f64)> = w
         .vfs
@@ -1328,7 +1386,7 @@ pub fn generate(
     };
     // Pacific operations (`docs/behavior/campaign.md`, "Pacific operations"): the places, the
     // targets of each kind, and the player aircraft's roles.
-    let topo = base(w.root, &t.name, "Topo");
+    let topo = base(w.root, &t.files, "Topo");
     let technics = w
         .vfs
         .read("com/maddox/il2/objects/technics.ini")
@@ -1794,9 +1852,14 @@ pub fn generate(
             target,
         },
     );
-    let hour = 7 + rng.below(10);
+    let night = {
+        let c = class.trim_start_matches("air.").to_ascii_uppercase();
+        c.contains("TB_3") || c.contains("HE_111") && (date > 30000 || rng.below(2) == 1)
+    };
+    let (time, cloud, cloud_height) = weather(&t.map, winter, night, &mut rng);
+    let hour = time as usize;
     let mut m = String::new();
-    m += &format!("[MAIN]\n  MAP {}/load.ini\n  TIME {hour}.0\n  CloudType 1\n  CloudHeight 1500.0\n  army {}\n  playerNum 0\n  player {player_wing}\n", t.map, me + 1);
+    m += &format!("[MAIN]\n  MAP {map_ini}\n  TIME {time:.2}\n  CloudType {cloud}\n  CloudHeight {cloud_height:.1}\n  army {}\n  playerNum 0\n  player {player_wing}\n", me + 1);
     m += &format!("[SEASON]\n  Year {year}\n  Month {month}\n  Day {day}\n");
     // The front: a marker on every town, of the side holding it.
     m += "[FrontMarker]\n";
@@ -1858,9 +1921,10 @@ pub fn generate(
         .min_by(|a, b| dist(*a.1, target).total_cmp(&dist(*b.1, target)))
         .map_or(String::new(), |(n, _)| format!(" near {n}"));
     let mut summary = format!(
-        "{} {}{town}, {day}.{month}.{year}, {hour}:00",
+        "{} {}{town}, {day}.{month}.{year}, {hour}:{:02}",
         op.name.trim_start_matches('o'),
-        kind
+        kind,
+        ((time - hour as f64) * 60.0).round() as u32
     );
     // The situation report: towns that changed hands since the day before.
     let prev = t.dates.iter().copied().filter(|&d| d < date).max();
@@ -1893,6 +1957,7 @@ mod front_tests {
         let t = super::Theater {
             name: "T".into(),
             map: String::new(),
+            files: "T".into(),
             towns: vec![(10, "A".into()), (20, "B".into()), (5, "C".into())],
             dates: vec![10701, 10702, 10703],
             schedule: vec![(10701, 15), (10702, 20), (10703, -10)],
@@ -2082,6 +2147,26 @@ mod tests {
         assert_ne!(p[2].group, p[0].group);
         assert_eq!(p[0].window, Some((10622, 50814)));
         assert!(is_player(&p[0].sides[0][0].role) && !is_player(&p[0].sides[1][0].role));
+    }
+
+    #[test]
+    fn map_time_and_weather() {
+        assert_eq!(season_map("Moscow", 7), ("Moscow/sload.ini".into(), false));
+        assert_eq!(season_map("Moscow", 12), ("Moscow/load.ini".into(), true));
+        assert_eq!(
+            season_map("Smolensk", 12),
+            ("Smolensk/load.ini".into(), false)
+        );
+        let mut rng = Rng(7);
+        for _ in 0..500 {
+            let (t, c, h) = weather("Smolensk", false, false, &mut rng);
+            assert!((5.0..=16.75).contains(&t) && c <= 6 && (500.0..=1500.0).contains(&h));
+            let (t, c, _) = weather("Moscow", true, false, &mut rng);
+            assert!((7.0..=14.75).contains(&t) && c <= 5);
+            let (t, _, _) = weather("Smolensk", false, true, &mut rng);
+            assert!(t < 5.0);
+            assert_eq!(weather("Hawaii", false, false, &mut rng).1, 0);
+        }
     }
 
     #[test]
