@@ -83,3 +83,52 @@ fn finger_tables_load() {
     assert_eq!((a[0], b[0]), (0, 0));
     assert_ne!(a[1], b[1]);
 }
+
+#[test]
+#[ignore]
+fn more_moving_parts() {
+    use il2_data::anim::Channel;
+    let vfs = il2_vfs::Vfs::open_install(std::env::var("IL2_ROOT").unwrap()).unwrap();
+    let fms = FlightModels::open(&vfs).unwrap();
+    let classes = il2_data::Classes::new(&vfs, &fms.keys);
+    let mut found = std::collections::BTreeMap::<String, usize>::new();
+    for class in [
+        "air.P_51D20NA",
+        "air.BF_109G6",
+        "air.A_20C",
+        "air.B_25J1",
+        "air.JU_87D3",
+        "air.IL_2_1943Early",
+        "air.SPITFIRE9C",
+        "air.FW_190A4",
+        "air.MOSQUITO6",
+        "air.ME_262A1A",
+        "air.PE_2SERIES1",
+        "air.YAK_3",
+        "air.HE_111H6",
+        "air.F4U_1D",
+        "air.TU_2S",
+    ] {
+        let t = std::time::Instant::now();
+        let tracks = classes.animations(class);
+        let mut line = format!("{class} ({} ms):", t.elapsed().as_millis());
+        for tr in tracks.iter().filter(|t| t.imported) {
+            if matches!(
+                tr.channel,
+                Channel::BayDoor
+                    | Channel::AirBrake
+                    | Channel::Canopy
+                    | Channel::Steering
+                    | Channel::WheelSink
+                    | Channel::Radiator
+            ) {
+                *found.entry(format!("{:?}", tr.channel)).or_default() += 1;
+                let names: Vec<_> = tr.nodes.keys().take(6).cloned().collect();
+                line += &format!(" {:?}{names:?}", tr.channel);
+            }
+        }
+        println!("{line}");
+    }
+    println!("{found:?}");
+    assert_eq!(found.len(), 6, "every new channel imports somewhere");
+}

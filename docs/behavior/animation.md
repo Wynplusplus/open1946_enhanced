@@ -52,6 +52,42 @@ The methods sampled are `moveRudder(F)`, `moveElevator(F)`, `moveAileron(F)`, `m
 resolved along the class chain), and the gear statics `moveGear(HierMesh, F, F, F)` (left, right and tail/nose
 gear, all driven by the same value) plus `moveGear(HierMesh, F)`.
 
+## Parts that follow the flight model
+Six more parts are driven by the aircraft's own methods, which read their value from the flight model
+(`this.FM…`) rather than, or as well as, an argument. They are sampled like the others; while sampling, the
+flight model answers: gear down (`FM.CT.getGearL/R/C()` and `getGear()` = 1), near and on the ground, the
+channel's own value where it reads it, and 0 for everything else.
+
+| Channel | Method | Value | Range sampled |
+|---|---|---|---|
+| bomb bay doors | `moveBayDoor(F)` | door position, 0 closed .. 1 open | 0 .. 1 |
+| dive brakes | `moveAirBrake(F)` | brake position | 0 .. 1 |
+| canopy | `moveCockpitDoor(F)` | canopy position, 0 closed .. 1 open | 0 .. 1 |
+| steering | `moveSteering(F)` | nose or tail wheel angle, degrees | −90 .. 90 |
+| wheel sinking | `moveWheelSink()` | `FM.Gears.gWheelSinking[0..2]`, how far the wheels are pressed in, m | 0 .. 0.5 |
+| radiator | `update(F)` | `FM.EI.engines[i].getControlRadiator()` and `FM.EI.getRadiatorPos()` | 0 .. 1 |
+
+- The radiator flaps have no method of their own: each class moves them in its `update`, along with much
+  else. That method is run leniently (unknown calls answer zero values), and only the parts whose state
+  changes with the radiator value are kept. The same filter applies to all six channels; a channel with no
+  such part is left out.
+- Many methods move a part only when the value differs from the one they saw last (`if (|old − x| > …)`).
+  Before each sample the method is therefore run once with a value from the other end of the range, and what
+  that call set is discarded; parts a sample does not touch stay at rest.
+- Parts the methods hide at a position (`chunkVisible(name, false)`, e.g. canopy panes swapped as the canopy
+  slides) are hidden there. This applies to every channel. Hiding a part hides only its own mesh.
+- Inputs in OpenIL2: the dive brake and canopy positions from the controls, the steering angle and the
+  deepest wheel sinking from the gear model, and the first engine's radiator flap position.
+
+### Canopy and bomb bay doors
+Aircraft with `CCockpitDoor 1` in their flight model have an opening canopy; its lever toggles only when the
+canopy is fully closed or open, and the canopy then moves at 0.1 per second.
+
+Bomb bay doors move in steps of the runtime's 30 ms tick: 0.05 per tick opening, 0.025 closing, until within
+0.025 of the lever. The lever opens when a bomb is released from a bay (a hook named `_BombSpawn…`). Aircraft
+with `CBombBay 1` also give the pilot a key, which toggles only when the doors are fully open or closed. AI
+crews close the doors when their bomb attack ends.
+
 ## Propellers
 Each engine `n` (1–6) has three propeller nodes: `Prop<n>_D0` (the blades), `PropRot<n>_D0`
 (a spinning disc, hidden at first) and `Prop<n>_D1` (the stub left when it is shot away,

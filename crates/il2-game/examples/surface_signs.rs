@@ -22,7 +22,7 @@ fn main() {
         let Some(i) = a.rig.find(node) else {
             return println!("{label}: no node {node}");
         };
-        let posed = world::pose(&a, &ct);
+        let posed = world::pose_rig(&a.rig, &a.tracks, &ct, &world::Readings::default());
         let d = probe(&posed[i], &rest[i]);
         println!(
             "{label:28} {node:12} trailing edge moves dz={:+.3} dy={:+.3}",

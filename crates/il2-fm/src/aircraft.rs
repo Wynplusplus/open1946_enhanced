@@ -51,6 +51,10 @@ pub struct Controls {
     /// `CArrestorHook`, `CWingFold`.
     pub arrestor: bool,
     pub wing_fold: bool,
+    /// Opening canopy (`CCockpitDoor`).
+    pub canopy: bool,
+    /// Bomb bay doors the pilot works (`CBombBay`); others open by themselves.
+    pub bomb_bay: bool,
     /// Wing folding rate, travel per second (`1 / WingPeriod`, default 0.1).
     pub wing_rate: f64,
 }
@@ -69,6 +73,8 @@ impl Default for Controls {
             thresholds: [100.0, 100.0, 112.0],
             arrestor: false,
             wing_fold: false,
+            canopy: false,
+            bomb_bay: false,
             wing_rate: 0.1,
         }
     }
@@ -107,6 +113,8 @@ impl Controls {
             ],
             arrestor: flag("CArrestorHook", false),
             wing_fold: flag("CWingFold", false),
+            canopy: flag("CCockpitDoor", false),
+            bomb_bay: flag("CBombBay", false),
             wing_rate: fmd
                 .section_ci("Controls")
                 .and_then(|s| s.get_ci("WingPeriod"))

@@ -751,7 +751,7 @@ impl Traffic {
     pub fn targets(&self, out: &mut Vec<crate::hitbox::Target>) {
         for (n, p) in self.planes.iter().enumerate().filter(|(_, p)| !p.removed) {
             let c = &self.classes[p.class].assets;
-            let mut nodes = world::pose(c, &p.sim.ct);
+            let mut nodes = world::pose(c, &p.sim);
             p.airframe.apply(&mut nodes, &p.sim);
             out.push(
                 crate::hitbox::Target::new(1 + n, p.sim.pos, p.sim.ori, &nodes, &c.boxes)
@@ -1025,7 +1025,7 @@ impl Traffic {
             0.0
         };
         let lean = p.man.rnd.range(-spread, spread);
-        let mut nodes = world::pose(c, &p.sim.ct);
+        let mut nodes = world::pose(c, &p.sim);
         p.airframe.apply(&mut nodes, &p.sim);
         let me = crate::hitbox::Target::new(1 + n, p.sim.pos, p.sim.ori, &nodes, &c.boxes)
             .with_hulls(&c.hulls);
@@ -2041,7 +2041,7 @@ impl Traffic {
                 // Bombs go when the maneuvers release them (`bombsOut`).
                 let bomb = man_fire[3];
                 let before = projectiles.len();
-                weapons::release(
+                p.sim.bay_lever |= weapons::release(
                     &mut p.stores,
                     &[false, false, man_fire[2], bomb],
                     p.sim.pos,
@@ -2051,6 +2051,10 @@ impl Traffic {
                     rng,
                     projectiles,
                 );
+                // The attack is over: the crew closes the bay (`Maneuver`, with `bombsOut`).
+                if p.man.bombs_out && !bomb {
+                    p.sim.bay_lever = false;
+                }
                 // Guided bombs it launched are steered from here on.
                 for q in &mut projectiles[before..] {
                     q.owner = 1 + n;
@@ -2220,7 +2224,7 @@ impl Traffic {
                 g,
                 DMat4::from_rotation_translation(p.sim.ori, p.sim.pos - eye).as_mat4(),
             );
-            let mut nodes = world::pose(&c.assets, &p.sim.ct);
+            let mut nodes = world::pose(&c.assets, &p.sim);
             p.airframe.apply(&mut nodes, &p.sim);
             r.set_nodes(g, &nodes);
         }

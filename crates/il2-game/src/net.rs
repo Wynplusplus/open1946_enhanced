@@ -490,7 +490,7 @@ impl Net {
             if r.states.is_empty() {
                 continue;
             }
-            let mut nodes = world::pose(&r.assets, &r.sim.ct);
+            let mut nodes = world::pose(&r.assets, &r.sim);
             r.airframe.apply(&mut nodes, &r.sim);
             out.push(
                 crate::hitbox::Target::new(
@@ -534,7 +534,7 @@ impl Net {
                 g,
                 DMat4::from_rotation_translation(r.sim.ori, r.sim.pos - eye).as_mat4(),
             );
-            let mut nodes = world::pose(&r.assets, &r.sim.ct);
+            let mut nodes = world::pose(&r.assets, &r.sim);
             r.airframe.apply(&mut nodes, &r.sim);
             rend.set_nodes(g, &nodes);
         }

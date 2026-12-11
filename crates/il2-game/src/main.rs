@@ -192,7 +192,8 @@ struct Args {
     /// Screenshot: hold the triggers (all guns) during the simulated seconds.
     #[arg(long)]
     fire: bool,
-    /// Screenshot: hold these inputs (aileron, elevator, rudder, flaps, gear).
+    /// Screenshot: hold these inputs (aileron, elevator, rudder, flaps, gear, dive brake, canopy,
+    /// bomb bay).
     #[arg(long, value_delimiter = ',', allow_hyphen_values = true)]
     hold: Option<Vec<f64>>,
     /// Screenshot: from the cockpit, looking "yaw,pitch" degrees off the nose.
@@ -434,7 +435,7 @@ fn build_targets(
     ground: Option<&ground::Ground>,
     net: Option<&net::Net>,
 ) -> Vec<hitbox::Target> {
-    let mut nodes = world::pose(assets, &sim.ct);
+    let mut nodes = world::pose(assets, &sim);
     af.apply(&mut nodes, sim);
     let mut out = vec![
         hitbox::Target::new(0, sim.pos, sim.ori, &nodes, &assets.boxes).with_hulls(&assets.hulls),
@@ -866,7 +867,7 @@ impl Combat {
             sim.vel += sim.ori * recoil / sim.mass();
         }
         let before = self.projectiles.len();
-        weapons::release(
+        sim.bay_lever |= weapons::release(
             &mut self.stores,
             triggers,
             sim.pos,
@@ -1094,7 +1095,7 @@ fn hud_lines(s: &Sim, field: &HeightField) -> Vec<String> {
         ));
     }
     l.push(format!(
-        "Flaps {:.0}%   Gear {}   Trim {:+.2}{}{}{}{}",
+        "Flaps {:.0}%   Gear {}   Trim {:+.2}{}{}{}{}{}{}",
         s.ct.flaps * 100.0,
         if s.ct.gear > 0.98 {
             "down"
@@ -1116,6 +1117,16 @@ fn hud_lines(s: &Sim, field: &HeightField) -> Vec<String> {
         },
         if s.ct.wing_fold > 0.5 {
             "   Wings folded"
+        } else {
+            ""
+        },
+        if s.ct.canopy > 0.5 {
+            "   Canopy open"
+        } else {
+            ""
+        },
+        if s.ct.bay_door > 0.5 {
+            "   Bomb bay open"
         } else {
             ""
         },
@@ -1519,7 +1530,7 @@ impl Game {
                 id as usize,
                 &mut self.combat.bullets,
             );
-            weapons::release(
+            let _ = weapons::release(
                 stores,
                 &triggers,
                 sim.pos,
@@ -2176,7 +2187,7 @@ impl Game {
                 &cs.pose(s, &gun_readings(&self.combat.guns), self.time_of_day, dt),
             );
         }
-        let mut nodes = world::pose(&self.assets, &s.ct);
+        let mut nodes = world::pose(&self.assets, &s);
         self.airframe.apply(&mut nodes, s);
         r.set_nodes(plane, &nodes);
         // Sound: engines, guns, explosions (heard from the camera).
@@ -2483,6 +2494,18 @@ impl ApplicationHandler for Game {
                             }
                             KeyCode::KeyT => {
                                 self.inputs.wing_fold = 1.0 - self.inputs.wing_fold.round()
+                            }
+                            KeyCode::KeyP if self.sim.ac.controls.canopy => {
+                                self.inputs.canopy = 1.0 - self.inputs.canopy.round()
+                            }
+                            // Only when the doors have finished moving (`AircraftLH`).
+                            KeyCode::KeyD if self.sim.ac.controls.bomb_bay => {
+                                let d = self.sim.ct.bay_door;
+                                if self.sim.bay_lever && d > 0.99 {
+                                    self.sim.bay_lever = false;
+                                } else if !self.sim.bay_lever && d < 0.01 {
+                                    self.sim.bay_lever = true;
+                                }
                             }
                             KeyCode::KeyJ => self.sim.change_mix(-0.05),
                             KeyCode::KeyH => self.sim.change_mix(0.05),
@@ -3592,7 +3615,11 @@ fn main() {
             inputs.rudder = g(2, 0.0);
             inputs.flaps = g(3, 0.0);
             inputs.gear = g(4, gear0);
+            inputs.airbrake = g(5, 0.0);
+            inputs.canopy = g(6, 0.0);
             sim.ct = inputs;
+            sim.ct.bay_door = g(7, 0.0);
+            sim.bay_lever = g(7, 0.0) > 0.5;
         }
         let mut combat = Combat::new(guns, stores);
         let triggers = [args.fire, args.fire, args.fire, args.fire];
@@ -3814,7 +3841,7 @@ fn main() {
         };
         r.place_sea(&mut terrain, eye);
         place(&r, &terrain, &plane, &sim, eye);
-        let mut posed = world::pose(&assets, &sim.ct);
+        let mut posed = world::pose(&assets, &sim);
         af.apply(&mut posed, &sim);
         if std::env::var_os("IL2_TRACE").is_some() {
             let rest = assets.rig.pose(&[]);

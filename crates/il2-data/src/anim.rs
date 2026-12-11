@@ -18,10 +18,22 @@ pub enum Channel {
     Arrestor,
     /// `moveWingFold(HierMesh, float)`: 0 spread .. 1 folded.
     WingFold,
+    /// `moveBayDoor`: 0 closed .. 1 open.
+    BayDoor,
+    /// `moveAirBrake`: 0 in .. 1 out.
+    AirBrake,
+    /// `moveCockpitDoor`: canopy, 0 closed .. 1 open.
+    Canopy,
+    /// `moveSteering`: nose or tail wheel angle, degrees.
+    Steering,
+    /// `moveWheelSink()`: how far the wheels are pressed in (`FM.Gears.gWheelSinking`), metres.
+    WheelSink,
+    /// The class's `update`, as far as it follows the radiator (`getControlRadiator`), 0 .. 1.
+    Radiator,
 }
 
 impl Channel {
-    pub const ALL: [Channel; 7] = [
+    pub const ALL: [Channel; 13] = [
         Channel::Rudder,
         Channel::Elevator,
         Channel::Aileron,
@@ -29,12 +41,33 @@ impl Channel {
         Channel::Gear,
         Channel::Arrestor,
         Channel::WingFold,
+        Channel::BayDoor,
+        Channel::AirBrake,
+        Channel::Canopy,
+        Channel::Steering,
+        Channel::WheelSink,
+        Channel::Radiator,
     ];
+
+    /// Channels read through the flight model (`this.FM…`) rather than an argument alone.
+    fn uses_world(self) -> bool {
+        matches!(
+            self,
+            Channel::BayDoor
+                | Channel::AirBrake
+                | Channel::Canopy
+                | Channel::Steering
+                | Channel::WheelSink
+                | Channel::Radiator
+        )
+    }
 
     fn range(self) -> (f32, f32) {
         match self {
             Channel::Rudder | Channel::Elevator | Channel::Aileron => (-1.0, 1.0),
-            Channel::Flaps | Channel::Gear | Channel::Arrestor | Channel::WingFold => (0.0, 1.0),
+            Channel::Steering => (-90.0, 90.0),
+            Channel::WheelSink => (0.0, 0.5),
+            _ => (0.0, 1.0),
         }
     }
 }
@@ -94,7 +127,7 @@ pub fn default_track(ch: Channel) -> Track {
         Channel::Elevator => (&["VatorL_D0", "VatorR_D0"], -30.0),
         Channel::Aileron => (&["AroneL_D0", "AroneR_D0"], -30.0),
         Channel::Flaps => (&["Flap01_D0", "Flap02_D0", "Flap03_D0", "Flap04_D0"], -50.0),
-        Channel::Gear | Channel::Arrestor | Channel::WingFold => (&[], 0.0),
+        _ => (&[], 0.0),
     };
     let nodes = names
         .iter()
@@ -1688,6 +1721,37 @@ pub fn record_clinit(
 }
 
 /// Samples one channel of an aircraft; `None` if its methods cannot be evaluated.
+/// The flight model's answers while sampling a channel read through it: gear down, near the
+/// ground, everything else at rest, and the channel's own value `x`.
+fn world_for(ch: Channel, x: f32) -> HashMap<String, f64> {
+    let x = x as f64;
+    let mut w = HashMap::new();
+    for k in ["getGearL()", "getGearR()", "getGearC()", "getGear()"] {
+        w.insert(format!("FM.CT.{k}"), 1.0);
+    }
+    w.insert("FM.Gears.nearGround()".into(), 1.0);
+    w.insert("FM.Gears.onGround()".into(), 1.0);
+    let own = |c: Channel| if c == ch { x } else { 0.0 };
+    for i in 0..3 {
+        w.insert(
+            format!("FM.Gears.gWheelSinking[{i}]"),
+            own(Channel::WheelSink),
+        );
+    }
+    for i in 0..6 {
+        w.insert(
+            format!("FM.EI.engines[{i}].getControlRadiator()"),
+            own(Channel::Radiator),
+        );
+    }
+    w.insert("FM.EI.getRadiatorPos()".into(), own(Channel::Radiator));
+    w.insert("FM.CT.getBayDoor()".into(), own(Channel::BayDoor));
+    w.insert("FM.CT.getAirBrake()".into(), own(Channel::AirBrake));
+    w.insert("FM.CT.getCockpitDoor()".into(), own(Channel::Canopy));
+    w.insert("FM.Gears.getSteeringAngle()".into(), own(Channel::Steering));
+    w
+}
+
 pub fn sample(chain: &[ClassFile], ch: Channel) -> Option<Track> {
     const HM: &str = "Lcom/maddox/il2/engine/HierMesh;";
     let (lo, hi) = ch.range();
@@ -1723,8 +1787,19 @@ pub fn sample(chain: &[ClassFile], ch: Channel) -> Option<Track> {
         Channel::Flaps => "moveFlap",
         Channel::Arrestor => "moveArrestorHook",
         Channel::WingFold => "moveWingFold",
+        Channel::BayDoor => "moveBayDoor",
+        Channel::AirBrake => "moveAirBrake",
+        Channel::Canopy => "moveCockpitDoor",
+        Channel::Steering => "moveSteering",
+        Channel::WheelSink => "moveWheelSink",
+        Channel::Radiator => "update",
         Channel::Gear => "",
     };
+    if ch.uses_world() {
+        // The flight model, as the code reaches it through `this.FM`: gear down and working.
+        m.fields.insert("FM".into(), V::Sym("FM".into()));
+        m.lenient = ch == Channel::Radiator;
+    }
     // Gear: the static methods of the most derived class that declares them.
     let gear3 = chain.iter().find_map(|c| {
         c.method("moveGear", &format!("({HM}FFF)V"))
@@ -1742,6 +1817,8 @@ pub fn sample(chain: &[ClassFile], ch: Channel) -> Option<Track> {
     // Wing folding: the variant on a HierMesh (the plain one also hides guns and pods).
     let virt_desc = if ch == Channel::WingFold {
         format!("({HM}F)V")
+    } else if ch == Channel::WheelSink {
+        "()V".to_owned()
     } else {
         "(F)V".to_owned()
     };
@@ -1756,6 +1833,9 @@ pub fn sample(chain: &[ClassFile], ch: Channel) -> Option<Track> {
     }
     for &x in &inputs {
         m.budget = 200_000;
+        if ch.uses_world() {
+            m.world = Some(world_for(ch, x));
+        }
         let ok = if ch == Channel::Gear {
             let mut ok = true;
             for (c, mm) in [gear3, gear1].into_iter().flatten() {
@@ -1769,8 +1849,29 @@ pub fn sample(chain: &[ClassFile], ch: Channel) -> Option<Track> {
             ok
         } else {
             let (c, mm) = virt?;
+            if ch.uses_world() {
+                // Code that moves a part only when its value changed (`if (|old - x| > …)`)
+                // sees a different value first.
+                let away = if x - lo > (hi - lo) * 0.5 { lo } else { hi };
+                let keep = m.world.replace(world_for(ch, away));
+                let args = match ch {
+                    Channel::WheelSink => vec![V::This],
+                    Channel::Radiator => vec![V::This, V::F(0.03)],
+                    _ => vec![V::This, V::F(away)],
+                };
+                m.budget = 200_000;
+                let _ = m.call(c, mm, args, 0);
+                m.world = keep;
+                m.budget = 200_000;
+                // What the warm-up set is not part of this sample: untouched parts rest.
+                m.out.clear();
+            }
             let args = if ch == Channel::WingFold {
                 vec![V::This, V::Hier, V::F(x)]
+            } else if ch == Channel::WheelSink {
+                vec![V::This]
+            } else if ch == Channel::Radiator {
+                vec![V::This, V::F(0.03)]
             } else {
                 vec![V::This, V::F(x)]
             };
@@ -1791,6 +1892,13 @@ pub fn sample(chain: &[ClassFile], ch: Channel) -> Option<Track> {
                     .map(|f| f.get(name).copied().unwrap_or_default())
                     .collect(),
             );
+        }
+    }
+    if ch.uses_world() {
+        // Only what follows the input: `update` also does unrelated things, set once and fixed.
+        nodes.retain(|_, states| states.iter().any(|s| *s != states[0]));
+        if nodes.is_empty() {
+            return None;
         }
     }
     Some(Track {

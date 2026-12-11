@@ -529,6 +529,8 @@ pub struct Store {
     pub trigger: i32,
     pub count: i32,
     next: f64,
+    /// Carried in a bomb bay (hook `_BombSpawn…`): its doors open to release it.
+    pub in_bay: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -686,13 +688,16 @@ pub fn mount_stores(
             trigger: weapons.triggers.get(i).copied().unwrap_or(3),
             count: (*count).max(1),
             next: 0.0,
+            in_bay: hook.to_ascii_lowercase().starts_with("_bombspawn"),
         });
     }
     out
 }
 
-/// Releases bombs (trigger 3) and fires rockets (trigger 2).
+/// Releases bombs (trigger 3) and fires rockets (trigger 2). True when something left a bomb
+/// bay (its doors open, `Controls`' release code).
 #[allow(clippy::too_many_arguments)]
+#[must_use]
 pub fn release(
     stores: &mut [Store],
     triggers: &[bool; 4],
@@ -702,13 +707,15 @@ pub fn release(
     dt: f64,
     rng: &mut Rng,
     out: &mut Vec<Projectile>,
-) {
+) -> bool {
+    let mut from_bay = false;
     for s in stores.iter_mut() {
         s.next = (s.next - dt).max(0.0);
         let pressed = triggers.get(s.trigger as usize).copied().unwrap_or(false);
         if !pressed || s.count <= 0 || s.next > 0.0 {
             continue;
         }
+        from_bay |= s.in_bay;
         s.count -= 1;
         s.next = s.spec.shot_step;
         let sp = &s.spec;
@@ -817,6 +824,7 @@ pub fn release(
             });
         }
     }
+    from_bay
 }
 
 fn kd(z: f64) -> f64 {

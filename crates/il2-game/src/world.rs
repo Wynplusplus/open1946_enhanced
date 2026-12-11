@@ -374,13 +374,15 @@ pub fn load_aircraft_painted(
         turret_arcs: None,
     };
     // The arrestor hook's contact point is taken lowered as well.
-    let down = pose(
-        &assets_for_pose,
+    let down = pose_rig(
+        &assets_for_pose.rig,
+        &assets_for_pose.tracks,
         &il2_fm::Inputs {
             gear: 1.0,
             arrestor: 1.0,
             ..Default::default()
         },
+        &Readings::default(),
     );
     assets_for_pose.tracks.clear();
     let hooks = loader.hier_hooks_posed(&him, &down)?;
@@ -593,17 +595,41 @@ pub fn load_aircraft_painted(
 }
 
 /// Node transforms for the current control positions (`docs/behavior/animation.md`).
-pub fn pose(a: &AircraftAssets, ct: &il2_fm::Inputs) -> Vec<glam::Mat4> {
-    pose_rig(&a.rig, &a.tracks, ct)
+pub fn pose(a: &AircraftAssets, sim: &il2_fm::Sim) -> Vec<glam::Mat4> {
+    pose_rig(&a.rig, &a.tracks, &sim.ct, &Readings::of(sim))
+}
+
+/// Animated values that are not control positions.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Readings {
+    /// Nose or tail wheel steering, degrees.
+    pub steering: f64,
+    /// Deepest wheel sinking, metres.
+    pub wheel_sink: f64,
+    /// First engine's radiator flaps, 0 .. 1.
+    pub radiator: f64,
+}
+
+impl Readings {
+    pub fn of(sim: &il2_fm::Sim) -> Self {
+        Readings {
+            steering: sim.gear.steer_angle,
+            wheel_sink: sim.gear.sinking.iter().copied().fold(0.0, f64::max),
+            radiator: sim.engines.first().map_or(0.0, |e| e.radiator),
+        }
+    }
 }
 
 pub fn pose_rig(
     rig: &il2_render::scene::Rig,
     tracks: &[il2_data::anim::Track],
     ct: &il2_fm::Inputs,
+    r: &Readings,
 ) -> Vec<glam::Mat4> {
     use il2_data::anim::Channel;
     let mut motion: Vec<Option<il2_render::scene::NodeMotion>> = vec![None; rig.names.len()];
+    // Parts the class code hides at this position (`chunkVisible(…, false)`).
+    let mut hidden = vec![false; rig.names.len()];
     for t in tracks {
         let x = match t.channel {
             Channel::Rudder => ct.rudder,
@@ -613,6 +639,12 @@ pub fn pose_rig(
             Channel::Gear => ct.gear,
             Channel::Arrestor => ct.arrestor,
             Channel::WingFold => ct.wing_fold,
+            Channel::BayDoor => ct.bay_door,
+            Channel::AirBrake => ct.airbrake,
+            Channel::Canopy => ct.canopy,
+            Channel::Steering => r.steering,
+            Channel::WheelSink => r.wheel_sink,
+            Channel::Radiator => r.radiator,
         } as f32;
         for (name, st) in t.eval(x) {
             if let Some(i) = rig.find(name) {
@@ -620,10 +652,20 @@ pub fn pose_rig(
                     angles: st.angles,
                     offset: st.offset,
                 });
+                if let Some(v) = st.visible {
+                    hidden[i] = !v;
+                }
             }
         }
     }
-    rig.pose(&motion)
+    let mut out = rig.pose(&motion);
+    // Hiding a part hides only its own mesh; its children were placed above.
+    for (m, h) in out.iter_mut().zip(hidden) {
+        if h {
+            *m = glam::Mat4::ZERO;
+        }
+    }
+    out
 }
 
 /// A parked aircraft for static display: model, gear-down node transforms, origin height above the
@@ -648,6 +690,7 @@ pub fn parked_model(vfs: &Vfs, fms: &il2_data::FlightModels, class: &str) -> Opt
             gear: 1.0,
             ..Default::default()
         },
+        &Readings::default(),
     );
     let hooks = loader.hier_hooks_posed(&him, &nodes).ok()?;
     let hook = |n: &str| {

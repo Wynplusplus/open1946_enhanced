@@ -27,6 +27,10 @@ pub struct Inputs {
     pub arrestor: f64,
     /// Wing fold lever and position, 0 spread .. 1 folded (`CWingFold`).
     pub wing_fold: f64,
+    /// Canopy lever and position, 0 closed .. 1 open (`CCockpitDoor`).
+    pub canopy: f64,
+    /// Bomb bay door position, 0 closed .. 1 open (the lever is `Sim::bay_lever`).
+    pub bay_door: f64,
 }
 
 /// The runtime's control filter: exponential approach with time constant `tau`, plus a linear
@@ -75,6 +79,8 @@ pub struct Sim {
     pub trim: [f64; 3],
     /// Dive brake position.
     pub airbrake: f64,
+    /// Bomb bay door lever: the pilot's key (`CBombBay`), or set by releasing from the bay.
+    pub bay_lever: bool,
     /// Difficulty: engines suffer from overheating.
     pub engine_overheat: bool,
     pub gear: GearState,
@@ -257,6 +263,7 @@ impl Sim {
             trim_target: ac_trim,
             trim: ac_trim,
             airbrake: 0.0,
+            bay_lever: false,
             engine_overheat: true,
             gear: GearState::default(),
             dry_friction: 1.0,
@@ -441,6 +448,20 @@ impl Sim {
                 999.9,
                 c.wing_rate,
             );
+        }
+        if c.canopy {
+            let target = if input.canopy > 0.5 { 1.0 } else { 0.0 };
+            self.ct.canopy = filter(dt, target, self.ct.canopy, 999.9, 0.1);
+        }
+        // Bomb bay doors move in steps of the runtime's 30 ms tick: 0.05 opening, 0.025 closing.
+        let target = if self.bay_lever { 1.0 } else { 0.0 };
+        if (self.ct.bay_door - target).abs() > 0.025 {
+            let rate = if target > self.ct.bay_door {
+                0.05
+            } else {
+                -0.025
+            } / 0.03;
+            self.ct.bay_door = (self.ct.bay_door + rate * dt).clamp(0.0, 1.0);
         }
         self.wing.set_flaps(self.ct.flaps);
 

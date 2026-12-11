@@ -55,7 +55,8 @@ pub struct GearInputs {
 #[derive(Clone, Debug)]
 pub struct GearState {
     roughness: f64,
-    steer_angle: f64,
+    /// Nose or tail wheel steering angle, degrees.
+    pub steer_angle: f64,
     rng: u64,
     pub wheels_on_ground: usize,
     pub points_on_ground: usize,
