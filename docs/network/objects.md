@@ -56,8 +56,8 @@ Commands: `0` new client, `1` ask (approved), `2` nak (refused, the string is th
 7. With the server parameters in place the client's channel is complete: the original client
    shows its lobby ("Client", "Stand by: Mission Loading"). Its user object then sends
    (guaranteed, to the server):
-   - `1` connect ready, once. The server then sends the current mission to the channel (not yet
-     documented);
+   - `1` connect ready, once. The server then sends the current mission to the channel
+     (`mission.md`);
    - `9` ping report, every 10 s, optionally with the ping (4, int) the client measured to a
      further host. The server adds the channel ping and announces it to everyone from its own
      user object as `8`: ping (4, int) and a reference to the user.

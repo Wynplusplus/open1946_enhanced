@@ -58,8 +58,10 @@ What works today through OpenIL2's own designs, and would be replaced by ports o
   which joins OpenIL2's listener and starts channel traffic (`network/original-server.md`).
   The channel layer (`network/channel.md`: packets, scrambling, acknowledgements, resends)
   and opening a channel (`network/objects.md`) work too: with OpenIL2's user and server
-  parameters objects the original client completes the connection and shows its lobby.
-  Next: sending the mission, then the messages of a running game;
+  parameters objects the original client completes the connection and shows its lobby, and
+  with the mission transfer (`network/mission.md`) it downloads or reuses the mission, loads
+  it and shows the dogfight briefing. Next: the mission's actor ids, mission description
+  files, choosing an aircraft and the messages of a running game;
 - AI: `Maneuver` (with the Hs 293, Fritz X and ToKG attacks), `AirGroup`, `ChiefGround`
   formations, bridges and making way, armed vehicles and ships, and the ships' damage model
   are ported;

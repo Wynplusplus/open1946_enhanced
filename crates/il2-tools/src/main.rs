@@ -56,6 +56,16 @@ enum Cmd {
         port: u16,
         #[arg(long, default_value_t = 60)]
         seconds: u64,
+        /// Mission to send to joined clients (path under `Missions/`, e.g.
+        /// `Net/dogfight/4/01_DF_mount.mis`).
+        #[arg(long)]
+        mission: Option<String>,
+        /// Name the mission is announced under (default: the path given with `--mission`).
+        #[arg(long)]
+        mission_name: Option<String>,
+        /// Drop the sections that create networked actors (statics, chiefs, buildings, wings).
+        #[arg(long)]
+        strip_actors: bool,
     },
     /// Recover archive path names and write them, one per line, to `out`.
     Names {
@@ -232,8 +242,19 @@ fn main() -> ExitCode {
             }
         }
         Cmd::ExportAircraft { .. } => unreachable!("handled above"),
-        Cmd::NetListen { port, seconds } => {
-            if let Err(e) = net_listen(&cli.root, port, seconds) {
+        Cmd::NetListen {
+            port,
+            seconds,
+            mission,
+            mission_name,
+            strip_actors,
+        } => {
+            let opts = NetListenMission {
+                path: mission,
+                name: mission_name,
+                strip_actors,
+            };
+            if let Err(e) = net_listen(&cli.root, port, seconds, &opts) {
                 eprintln!("{e}");
                 return ExitCode::FAILURE;
             }
@@ -299,7 +320,18 @@ fn main() -> ExitCode {
     }
 }
 
-fn net_listen(root: &Path, port: u16, seconds: u64) -> std::io::Result<()> {
+struct NetListenMission {
+    path: Option<String>,
+    name: Option<String>,
+    strip_actors: bool,
+}
+
+fn net_listen(
+    root: &Path,
+    port: u16,
+    seconds: u64,
+    opts: &NetListenMission,
+) -> std::io::Result<()> {
     use il2_net::channel::{Channel, Incoming};
     use il2_net::control::{ServerControl, ServerEvent};
     use il2_net::{ChannelKey, Event, Listener};
@@ -310,6 +342,48 @@ fn net_listen(root: &Path, port: u16, seconds: u64) -> std::io::Result<()> {
     let key_table = il2_data::Classes::new(&vfs, &fms.keys)
         .net_key_table()
         .ok_or_else(|| other("no key table in the install".into()))?;
+    let mission = match &opts.path {
+        Some(path) => {
+            use il2_net::mission::{FingerTables, MissionServer, SectFile};
+            let (a, b) = il2_data::Classes::new(&vfs, &fms.keys)
+                .finger_tables()
+                .ok_or_else(|| other("no fingerprint tables in the install".into()))?;
+            let text = vfs
+                .read(&format!("Missions/{path}"))
+                .map_err(|e| other(format!("{path}: {e}")))?;
+            let mut file = SectFile::parse(&String::from_utf8_lossy(&text));
+            if opts.strip_actors {
+                file = file.without(&[
+                    "NStationary",
+                    "Stationary",
+                    "Chiefs",
+                    "Buildings",
+                    "Wing",
+                    "Bridge",
+                    "House",
+                ]);
+            }
+            let finger = file.finger(&FingerTables { a, b });
+            let time_of_day = file
+                .section("MAIN")
+                .and_then(|l| l.iter().find(|(k, _)| k == "TIME"))
+                .and_then(|(_, v)| v.parse().ok())
+                .unwrap_or(12.0);
+            println!(
+                "mission {path}: {} sections, fingerprint {finger:#018x}",
+                file.sections.len()
+            );
+            Some(MissionServer {
+                id: 302,
+                name: opts.name.clone().unwrap_or_else(|| path.clone()),
+                file,
+                finger,
+                actor_ids: vec![],
+                time_of_day,
+            })
+        }
+        None => None,
+    };
     let sock = std::net::UdpSocket::bind(("0.0.0.0", port))?;
     sock.set_read_timeout(Some(Duration::from_millis(5)))?;
     let mut l = Listener::new(31);
@@ -337,6 +411,26 @@ fn net_listen(root: &Path, port: u16, seconds: u64) -> std::io::Result<()> {
                         for m in msgs {
                             match m {
                                 Incoming::Guaranteed(m) => match sc.on_message(ch, m) {
+                                    ServerEvent::Other(m)
+                                        if mission.is_some()
+                                            && m.obj == mission.as_ref().unwrap().id =>
+                                    {
+                                        let ms = mission.as_ref().unwrap();
+                                        println!("{t:8.3} mission {:?}", ms.on_message(ch, m))
+                                    }
+                                    // The client's user says "connect ready": send the mission.
+                                    ServerEvent::Other(m)
+                                        if m.obj & 0x8000 != 0
+                                            && m.body == [1]
+                                            && mission.is_some() =>
+                                    {
+                                        let ms = mission.as_ref().unwrap();
+                                        ch.send_guaranteed(
+                                            il2_net::channel::OBJ_SPAWN,
+                                            ms.spawn().encode(),
+                                        );
+                                        println!("{t:8.3} connect ready: mission spawned");
+                                    }
                                     ServerEvent::Other(m) => println!(
                                         "{t:8.3} guaranteed obj {:#06x}: {}",
                                         m.obj,

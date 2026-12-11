@@ -71,3 +71,15 @@ fn net_key_table_loads() {
         .expect("Finger.kTable");
     assert!(t.len() > 256, "{} bytes", t.len());
 }
+
+#[test]
+#[ignore]
+fn finger_tables_load() {
+    let vfs = il2_vfs::Vfs::open_install(std::env::var("IL2_ROOT").unwrap()).unwrap();
+    let fms = FlightModels::open(&vfs).unwrap();
+    let (a, b) = il2_data::Classes::new(&vfs, &fms.keys)
+        .finger_tables()
+        .expect("Finger tables");
+    assert_eq!((a[0], b[0]), (0, 0));
+    assert_ne!(a[1], b[1]);
+}

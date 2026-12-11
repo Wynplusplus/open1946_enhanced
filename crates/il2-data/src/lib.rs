@@ -349,6 +349,18 @@ impl<'a> Classes<'a> {
         Some(arrays.get("kTable")?.iter().map(|&v| v as u8).collect())
     }
 
+    /// The two 256-entry tables of the runtime's 64-bit string fingerprint (`FPaTable`,
+    /// `FPbTable` of `com.maddox.rts.Finger`), read from the install.
+    pub fn finger_tables(&self) -> Option<(Vec<u32>, Vec<u32>)> {
+        let class = self.load("com.maddox.rts.Finger")?;
+        let arrays = class.static_arrays().ok()?;
+        let get = |n: &str| -> Option<Vec<u32>> {
+            let v: Vec<u32> = arrays.get(n)?.iter().map(|&x| x as u32).collect();
+            (v.len() == 256).then_some(v)
+        };
+        Some((get("FPaTable")?, get("FPbTable")?))
+    }
+
     /// The score database (`ScoreRegister`'s `ScoreCounter.register` calls): full class name
     /// (dotted) to its score type (`ScoreItem`: 0 aircraft, 1 tank, … 9 radio) and the
     /// points for destroying one as an enemy and as a friend. The runtime looks a class up
