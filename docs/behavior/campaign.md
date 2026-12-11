@@ -375,17 +375,24 @@ derives them from the roles each aircraft has in `DGen/PacificPlanes.txt` and
 | bombers, torpedo and anti-ship roles | 16 |
 
 How OpenIL2 recognises the targets:
-- carriers: ships whose class `IsAirport`;
-- convoys: the other ships;
+- carrier groups, convoys and amphibious groups: DGen's ship groups (below);
 - Armor, cars and trains: columns by class;
 - airfields: the runways, held by the side whose forces are nearer;
 - stations, ports, depots, HQs, batteries and troops: the target clusters of those types;
 - paradrop zones: see "Target clusters and paradrop zones";
 - points of pilots in the water: the `PilotWater` statics of `<Theater>Topo.mis`.
 
-Bridges count as in Europe. Amphibious groups are not recognised yet, so those operations are
-never possible. The places are the theater's towns. DGen's own list of places is not
+Bridges count as in Europe. No shipped theater lists an amphibious operation. The places are the theater's towns. DGen's own list of places is not
 decoded and may hold more. The target is the nearest one of its kind to the place.
+
+#### Ship groups
+DGen groups the ship columns (`Ships.` classes) in file order. A column starts a group when no
+group's leader lies within 5 km of it. Its group is every ship column of the same side within
+15 km, itself included; with fewer than three it is no group. A group with more than four
+landing craft (`LVT_2WAT`, `LCVP`, `DUKW_WAT`, `DaihatsuLC`) is an amphibious group; otherwise
+one with a carrier is a carrier group, and any other is a convoy. There are at most 20 groups.
+The target is the leader. DGen tells carriers by its own class list; OpenIL2 takes the ships
+whose class `IsAirport`. Single ships remain targets of the "ships" kind.
 
 The dynamic campaign setup offers each theater's aircraft of the side, and the sorties flown and won
 are counted in `$XDG_DATA_HOME/openil2/dynamic.ini`.

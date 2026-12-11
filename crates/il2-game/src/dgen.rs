@@ -738,6 +738,47 @@ fn plane_roles(root: &Path, class: &str) -> u8 {
     }
 }
 
+/// DGen's landing craft: a ship group with more than four is an amphibious group.
+const LANDING_CRAFT: [&str; 4] = ["LVT_2WAT", "LCVP", "DUKW_WAT", "DaihatsuLC"];
+
+struct ShipChief {
+    army: u8,
+    pos: (f64, f64),
+    name: String,
+    carrier: bool,
+    landing: bool,
+}
+
+/// DGen's ship groups (`docs/behavior/campaign.md`, "Ship groups"): (leader, kind) with kind 0
+/// convoy, 1 carrier group, 2 amphibious group.
+fn ship_groups(ships: &[ShipChief]) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for (i, s) in ships.iter().enumerate() {
+        if out.len() >= 20 {
+            break;
+        }
+        if out.iter().any(|g| dist(ships[g.0].pos, s.pos) < 5000.0) {
+            continue;
+        }
+        let members: Vec<&ShipChief> = ships
+            .iter()
+            .filter(|o| o.army == s.army && dist(o.pos, s.pos) < 15_000.0)
+            .collect();
+        if members.len() < 3 {
+            continue;
+        }
+        let kind = if members.iter().filter(|m| m.landing).count() > 4 {
+            2
+        } else if members.iter().any(|m| m.carrier) {
+            1
+        } else {
+            0
+        };
+        out.push((i, kind));
+    }
+    out
+}
+
 /// Every class's DGen roles (`Fighter`, `Reconplane`, …) from the planes files, by lower-case
 /// class name without `air.`.
 fn dgen_roles(root: &Path) -> std::collections::HashMap<String, Vec<String>> {
@@ -1303,6 +1344,7 @@ pub fn generate(
     let roles = plane_roles(w.root, class);
     let pac_targets = {
         let mut v: Vec<PacTarget> = Vec::new();
+        let mut ships: Vec<ShipChief> = Vec::new();
         for (side, b) in forces.iter().enumerate() {
             for c in &b.chiefs {
                 let cls = c.1.split_whitespace().next().unwrap_or("");
@@ -1319,11 +1361,14 @@ pub fn generate(
                     continue;
                 }
                 let kinds: &[&str] = if let Some(sh) = cls.strip_prefix("Ships.") {
-                    if is_airport(sh) {
-                        &["Ships", "Carrier"]
-                    } else {
-                        &["Ships", "Convoy"]
-                    }
+                    ships.push(ShipChief {
+                        army: side as u8 + 1,
+                        pos: (p[0], p[1]),
+                        name: format!("{}{}", ["r", "b"][side], c.0),
+                        carrier: is_airport(sh),
+                        landing: LANDING_CRAFT.iter().any(|l| sh.contains(l)),
+                    });
+                    &["Ships"]
                 } else if cls.starts_with("Armor.") {
                     &["Armor"]
                 } else if cls.starts_with("Trains.") {
@@ -1340,6 +1385,14 @@ pub fn generate(
                     });
                 }
             }
+        }
+        for g in ship_groups(&ships) {
+            v.push(PacTarget {
+                kind: ["Convoy", "Carrier", "Amph"][g.1],
+                army: ships[g.0].army,
+                pos: ships[g.0].pos,
+                chief: Some(ships[g.0].name.clone()),
+            });
         }
         let mut statics: Vec<Static> = Vec::new();
         for b in [&red, &blue, &topo] {
@@ -2029,6 +2082,27 @@ mod tests {
         assert_ne!(p[2].group, p[0].group);
         assert_eq!(p[0].window, Some((10622, 50814)));
         assert!(is_player(&p[0].sides[0][0].role) && !is_player(&p[0].sides[1][0].role));
+    }
+
+    #[test]
+    fn ships_form_groups() {
+        let ship = |x: f64, carrier: bool, landing: bool| ShipChief {
+            army: 1,
+            pos: (x, 0.0),
+            name: format!("s{x}"),
+            carrier,
+            landing,
+        };
+        // Three ships with a carrier; two lone ships far away; six landing craft.
+        let mut s = vec![
+            ship(0.0, false, false),
+            ship(1000.0, true, false),
+            ship(2000.0, false, false),
+            ship(100_000.0, false, false),
+            ship(101_000.0, false, false),
+        ];
+        s.extend((0..6).map(|i| ship(200_000.0 + i as f64 * 100.0, false, true)));
+        assert_eq!(ship_groups(&s), [(0, 1), (5, 2)]);
     }
 
     #[test]
