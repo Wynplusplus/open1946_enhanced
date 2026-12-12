@@ -27,9 +27,10 @@ pub enum Entry {
 }
 
 impl Entry {
-    /// Whether the client builds this actor itself when given id 0. The others are not made at
-    /// all (stationary objects, rockets) or are destroyed (chief units, wing aircraft) unless the
-    /// server names a network object for them.
+    /// Whether the client still builds this actor when given id 0 (older servers did so). The
+    /// others are not made at all (stationary objects, rockets) or are destroyed (chief units,
+    /// wing aircraft). Land airfields built that way lack a network object and fail on every
+    /// update, so a server names one for everything.
     pub fn local_ok(self) -> bool {
         matches!(self, Entry::Bridge | Entry::Airport)
     }
@@ -126,7 +127,7 @@ pub fn plan(
 }
 
 /// The map's first static file (`[static]` in its `load.ini`): the only one the runtime loads.
-fn first_static(vfs: &Vfs, map_ini: &str) -> Option<il2_formats::statics::Statics> {
+pub fn first_static(vfs: &Vfs, map_ini: &str) -> Option<il2_formats::statics::Statics> {
     let d = vfs.read(map_ini).ok()?;
     let ini = il2_formats::SectFile::parse(&d);
     let name = ini.section_ci("static")?.entries.first()?.0.clone();
@@ -134,20 +135,9 @@ fn first_static(vfs: &Vfs, map_ini: &str) -> Option<il2_formats::statics::Static
     il2_formats::statics::Statics::parse(&vfs.read(&format!("{dir}{name}")).ok()?).ok()
 }
 
-/// Network ids for a plan: 0 where the client may build the actor itself, otherwise ids from
-/// `first` upwards.
+/// Network ids for a plan: one per entry, from `first` upwards.
 pub fn ids(plan: &[Entry], first: u16) -> Vec<u16> {
-    let mut next = first;
-    plan.iter()
-        .map(|e| {
-            if e.local_ok() {
-                0
-            } else {
-                next += 1;
-                next - 1
-            }
-        })
-        .collect()
+    (0..plan.len() as u16).map(|i| first + i).collect()
 }
 
 #[cfg(test)]

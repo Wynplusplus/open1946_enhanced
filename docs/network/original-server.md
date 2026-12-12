@@ -35,11 +35,18 @@ hosted from the client GUI instead.
 
 ## OpenIL2's server
 `openil2 --serve <port> --mission <path under Missions/>` hosts a dogfight server for original
-clients (`crates/il2-game/src/net_server.rs`). Verified: the original client joins, downloads
-`Net/dogfight/4/01_DF_mount.mis` (172 stationary objects on a map with 11 bridges and 12
-airfields), loads it with the actor list of `mission.md` and shows the dogfight briefing.
+clients (`crates/il2-game/src/net_server.rs`, duties in `relay.md`). Verified with two original
+clients at once: both join, download `Net/dogfight/4/01_DF_mount.mis` (172 stationary objects
+on a map with 11 bridges and 12 airfields), load it with the actor list of `mission.md`, pick a
+born place, get parking spots, fly, and see each other's aircraft.
 
-Driving the original client's menus in tests is not possible without the desktop's permission
-for synthetic input: a nested headless compositor (`kwin_wayland --virtual --xwayland`) runs the
-client fine, but it has no input devices, so neither XTEST nor input sent from inside Wine reaches
-the game there.
+## Driving original clients in tests
+Synthetic input to the user's desktop needs its permission, so tests run the clients on their
+own X servers instead: a headless compositor (`kwin_wayland --virtual`) hosting a rootful
+`Xwayland :3 -geometry 1280x960` per client (XTEST is handled by Xwayland itself there; the
+compositor's own Xwayland gets no input). The client runs windowed (`conf.ini` `[window]`
+`FullScreen=0`, `ChangeScreenRes=0`, `DrawIfNotFocused=1`). It reads the mouse as relative
+motion: move far up-left to pin the pointer in the corner, then move by the target offset.
+Keys need the window to hold the X input focus. A second client needs its own Wine prefix (the
+game allows one instance per Wine session) and its own game folder (a folder of links to the
+install with its own `conf.ini`, `localPort` changed).

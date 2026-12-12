@@ -1,11 +1,13 @@
 //! A server for the original game's network protocol (`docs/network/*.md`): original clients
 //! join it, load its mission and fly. `openil2 --serve <port> --mission <file>` runs it alone.
 
-use il2_net::channel::{Channel, Incoming, Msg, OBJ_SPAWN};
+use il2_net::channel::{Channel, Incoming, Msg, OBJ_DESTROY, OBJ_SPAWN};
 use il2_net::control::{class_id, ServerControl, ServerEvent, Spawn};
 use il2_net::mission::{FingerTables, MissionEvent, MissionServer, SectFile};
 use il2_net::objects::{ServerParams, UserSpawn, NET_SERVER_PARAMS, NET_USER};
+use il2_net::relay::{ClientId, Kind, Out, Peer, Relay};
 use il2_net::{ChannelKey, Event, Listener};
+use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
 use std::time::Instant;
 
@@ -15,14 +17,100 @@ const ID_USER: u16 = 300;
 const ID_PARAMS: u16 = 301;
 const ID_MISSION: u16 = 302;
 const ID_ACTORS: u16 = 1000;
+/// Objects relayed from clients get ids from here up.
+const ID_RELAY: u16 = 0x4000;
 
 /// One joined client.
 struct Client {
+    id: ClientId,
     addr: SocketAddr,
     ch: Channel,
     ctl: ServerControl,
     /// The client's user object (its id on this channel) and name.
     user: Option<(u16, String)>,
+    /// Its chosen born place and the parking spot it was given (`-1`: none).
+    born: Option<u8>,
+    stay: i32,
+    approved: bool,
+    /// Its mission is loaded: it can take aircraft.
+    loaded: bool,
+}
+
+impl Client {
+    fn peer(&self) -> Peer {
+        Peer {
+            id: self.id,
+            users: self.approved,
+            aircraft: self.loaded,
+        }
+    }
+}
+
+/// The aircraft classes' network ids (fingerprints of their Java class names, from `air.ini`).
+pub fn aircraft_classes(vfs: &il2_vfs::Vfs) -> HashMap<i32, String> {
+    let Ok(d) = vfs.read("com/maddox/il2/objects/air.ini") else {
+        return HashMap::new();
+    };
+    let ini = il2_formats::SectFile::parse(&d);
+    let mut out = HashMap::new();
+    for sec in &ini.sections {
+        for (_, v) in &sec.entries {
+            if let Some(c) = v.split_whitespace().next() {
+                let name = format!("com.maddox.il2.objects.{c}");
+                out.insert(class_id(&name), name);
+            }
+        }
+    }
+    out
+}
+
+/// A dogfight born place (`[BornPlace]`): army, radius (m) and position.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BornPlace {
+    pub army: u8,
+    pub r: f64,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// The mission's born places. Each line is `army radius x y ...` in whole numbers; a missing or
+/// bad number (decimals included) takes its default (army 0, radius 1000, position 0); army and
+/// radius are clamped (`0..=16`, `500..=10000`).
+pub fn born_places(file: &SectFile) -> Vec<BornPlace> {
+    let Some(lines) = file.section("BornPlace") else {
+        return Vec::new();
+    };
+    lines
+        .iter()
+        .map(|(k, v)| {
+            let mut t = std::iter::once(k.as_str()).chain(v.split_whitespace());
+            let mut num = |def: i32| t.next().and_then(|w| w.parse::<i32>().ok()).unwrap_or(def);
+            let army = num(0).clamp(0, 16) as u8;
+            let r = num(1000).clamp(500, 10000) as f64;
+            BornPlace {
+                army,
+                r,
+                x: num(0) as f64,
+                y: num(0) as f64,
+            }
+        })
+        .collect()
+}
+
+/// The parking spot for a pilot at born place `b`: the nearest spot (by its last point) within
+/// the born place's radius that nobody holds (`taken`); a later spot wins a tie. `-1` if none.
+pub fn pick_stay(b: &BornPlace, spots: &[[f32; 2]], taken: &[i32]) -> i32 {
+    let mut best = b.r * b.r;
+    let mut pick = -1;
+    for (i, p) in spots.iter().enumerate() {
+        let (dx, dy) = (p[0] as f64 - b.x, p[1] as f64 - b.y);
+        let d = dx * dx + dy * dy;
+        if d <= best && !taken.contains(&(i as i32)) {
+            best = d;
+            pick = i as i32;
+        }
+    }
+    pick
 }
 
 pub struct Server {
@@ -31,6 +119,14 @@ pub struct Server {
     key_table: Vec<u8>,
     clients: Vec<Client>,
     mission: MissionServer,
+    born: Vec<BornPlace>,
+    /// The map's parking spots: the last point of each parking polyline.
+    spots: Vec<[f32; 2]>,
+    relay: Relay,
+    aircraft: HashMap<i32, String>,
+    next_client: ClientId,
+    /// Log filtered messages nobody takes.
+    pub log_filtered: bool,
     name: String,
     start: Instant,
     pub log: bool,
@@ -77,6 +173,11 @@ impl Server {
             .and_then(|(_, v)| v.parse().ok())
             .unwrap_or(12.0);
         let actor_ids = actor_ids(vfs, fms, &text);
+        let born = born_places(&file);
+        let m = il2_formats::mission::Mission::parse(text.as_bytes());
+        let spots = crate::net_actors::first_static(vfs, &format!("maps/{}", m.map))
+            .map(|s| s.parking.iter().filter_map(|p| p.last().copied()).collect())
+            .unwrap_or_default();
         let sock = UdpSocket::bind(("0.0.0.0", port)).map_err(|e| e.to_string())?;
         sock.set_nonblocking(true).map_err(|e| e.to_string())?;
         Ok(Server {
@@ -92,6 +193,12 @@ impl Server {
                 actor_ids,
                 time_of_day,
             },
+            born,
+            spots,
+            relay: Relay::new(ID_RELAY),
+            aircraft: aircraft_classes(vfs),
+            next_client: 0,
+            log_filtered: false,
             name: name.to_owned(),
             start: Instant::now(),
             log: true,
@@ -133,16 +240,52 @@ impl Server {
             self.datagram(from, &buf[..n].to_vec());
         }
         let now = self.ms();
+        let gone: Vec<ClientId> = self
+            .clients
+            .iter()
+            .filter(|c| c.ch.timed_out(now))
+            .map(|c| c.id)
+            .collect();
+        for id in gone {
+            say!(self, "client {id} timed out");
+            self.drop_client(id);
+        }
         for c in &mut self.clients {
             if let Some(p) = c.ch.poll(now) {
                 let _ = self.sock.send_to(&p, c.addr);
             }
         }
-        let before = self.clients.len();
-        self.clients.retain(|c| !c.ch.timed_out(now));
-        if self.clients.len() != before {
-            say!(self, "{} client(s) timed out", before - self.clients.len());
+    }
+
+    fn index(&self, id: ClientId) -> Option<usize> {
+        self.clients.iter().position(|c| c.id == id)
+    }
+
+    fn peers(&self) -> Vec<Peer> {
+        self.clients.iter().map(Client::peer).collect()
+    }
+
+    fn send(&mut self, out: Vec<Out>) {
+        for o in out {
+            let (to, f) = match &o {
+                Out::Guaranteed { to, .. } => (*to, false),
+                Out::Filtered { to, .. } => (*to, true),
+            };
+            let Some(i) = self.index(to) else { continue };
+            let ch = &mut self.clients[i].ch;
+            match o {
+                Out::Guaranteed { obj, body, .. } => ch.send_guaranteed(obj, body),
+                Out::Filtered { obj, body, .. } if f => ch.send_filtered(obj, None, body),
+                Out::Filtered { .. } => {}
+            }
         }
+    }
+
+    /// Removes a client and its objects from the others.
+    fn drop_client(&mut self, id: ClientId) {
+        let out = self.relay.left(id);
+        self.clients.retain(|c| c.id != id);
+        self.send(out);
     }
 
     fn datagram(&mut self, from: SocketAddr, d: &[u8]) {
@@ -157,10 +300,14 @@ impl Server {
             .iter()
             .position(|c| c.addr == from && c.ch.local_id == id)
         {
+            let cid = self.clients[i].id;
             match self.clients[i].ch.receive(now, d) {
                 Ok(msgs) => {
                     for m in msgs {
-                        self.incoming(i, m);
+                        if self.index(cid).is_none() {
+                            break;
+                        }
+                        self.incoming(cid, m);
                     }
                 }
                 Err(e) => say!(self, "bad packet from {from}: {e:?}"),
@@ -169,15 +316,21 @@ impl Server {
         }
         match self.listener.on_datagram(from, d) {
             Event::Opened(c, reply) => {
-                say!(self, "{from} joins (client id {})", c.client_id);
                 let key = ChannelKey::derive(c.stamp, c.server_id, c.client_id, &self.key_table);
                 let mut ctl = ServerControl::new(ID_CONTROL);
                 ctl.objects = self.server_objects();
+                self.next_client += 1;
+                say!(self, "{from} joins as client {}", self.next_client);
                 self.clients.push(Client {
+                    id: self.next_client,
                     addr: from,
                     ch: Channel::new(c.server_id as u16, c.client_id as u16, 1, key, now),
                     ctl,
                     user: None,
+                    born: None,
+                    stay: -1,
+                    approved: false,
+                    loaded: false,
                 });
                 let _ = self.sock.send_to(&reply, from);
             }
@@ -186,89 +339,234 @@ impl Server {
             }
             Event::Dropped(c) => {
                 say!(self, "{from} restarted, dropping its channel");
-                self.clients
-                    .retain(|x| !(x.addr == from && x.ch.local_id == c.server_id as u16));
+                let gone: Vec<ClientId> = self
+                    .clients
+                    .iter()
+                    .filter(|x| x.addr == from && x.ch.local_id == c.server_id as u16)
+                    .map(|x| x.id)
+                    .collect();
+                for id in gone {
+                    self.drop_client(id);
+                }
             }
             Event::Other => {}
         }
     }
 
-    fn incoming(&mut self, i: usize, m: Incoming) {
+    fn incoming(&mut self, cid: ClientId, m: Incoming) {
+        let Some(i) = self.index(cid) else { return };
         match m {
             Incoming::Guaranteed(m) => {
                 let c = &mut self.clients[i];
                 match c.ctl.on_message(&mut c.ch, m) {
-                    ServerEvent::Other(m) => self.guaranteed(i, m),
-                    ServerEvent::Approved => say!(self, "client {i} approved"),
-                    ServerEvent::Closed(r) => {
-                        say!(self, "client {i} left: {r:?}");
+                    ServerEvent::Other(m) => self.guaranteed(cid, m),
+                    ServerEvent::Approved => {
+                        say!(self, "client {cid} approved");
+                        self.clients[i].approved = true;
+                        let out = self.relay.catch_up(self.clients[i].peer());
+                        self.send(out);
                     }
-                    e => say!(self, "client {i}: {e:?}"),
+                    ServerEvent::Closed(r) => {
+                        say!(self, "client {cid} left: {r:?}");
+                        self.drop_client(cid);
+                    }
+                    e => say!(self, "client {cid}: {e:?}"),
                 }
             }
             Incoming::Filtered(f) => {
-                say!(self, "client {i} filtered {:#06x}: {}", f.obj, hex(&f.body));
+                let out = self.relay.filtered(cid, f.obj, &f.body);
+                if out.is_empty() && self.log_filtered {
+                    say!(
+                        self,
+                        "client {cid} filtered {:#06x}: {}",
+                        f.obj,
+                        hex(&f.body)
+                    );
+                }
+                self.send(out);
             }
         }
     }
 
-    fn guaranteed(&mut self, i: usize, m: Msg) {
+    fn guaranteed(&mut self, cid: ClientId, m: Msg) {
+        let Some(i) = self.index(cid) else { return };
+        let peers = self.peers();
         // Spawns of the client's objects.
         if m.obj == OBJ_SPAWN {
-            if let Some(s) = Spawn::parse(&m.body) {
-                if s.class == class_id(NET_USER) {
-                    if let Some(u) = UserSpawn::parse(&s.data) {
-                        say!(self, "client {i} is {:?}", u.name);
-                        self.clients[i].user = Some((s.id, u.name));
-                    }
+            let Some(s) = Spawn::parse(&m.body) else {
+                say!(self, "client {cid} bad spawn: {}", hex(&m.body));
+                return;
+            };
+            if s.class == class_id(NET_USER) {
+                let Some(u) = UserSpawn::parse(&s.data) else {
                     return;
-                }
+                };
+                say!(self, "client {cid} is {:?}", u.name);
+                self.clients[i].user = Some((s.id, u.name.clone()));
+                // The others see it behind our user.
+                let relayed = UserSpawn {
+                    path: vec![ID_USER],
+                    ..u
+                };
+                let out = self.relay.spawn_global(
+                    cid,
+                    s.id,
+                    s.class,
+                    Kind::User,
+                    relayed.encode(),
+                    1,
+                    &peers,
+                );
+                self.send(out);
+            } else if let Some(name) = self.aircraft.get(&s.class) {
+                say!(self, "client {cid} flies {name} as {}", s.id);
+                let out = self
+                    .relay
+                    .spawn(cid, s.id, s.class, Kind::Aircraft, &s.data, 1, &peers);
+                self.send(out);
+            } else {
                 say!(
                     self,
-                    "client {i} spawns class {:#010x} as {}",
+                    "client {cid} spawns class {:#010x} as {}: {}",
                     s.class as u32,
-                    s.id
+                    s.id,
+                    hex(&s.data)
                 );
-                return;
             }
+            return;
+        }
+        if m.obj == OBJ_DESTROY && m.body.len() >= 2 {
+            let r = u16::from_be_bytes([m.body[0], m.body[1]]);
+            if r & 0x8000 != 0 {
+                say!(self, "client {cid} destroys {}", r & 0x7fff);
+                let out = self.relay.destroy(cid, r & 0x7fff, &peers);
+                self.send(out);
+            }
+            return;
         }
         if m.obj == self.mission.id {
             let c = &mut self.clients[i];
             let e = self.mission.on_message(&mut c.ch, m);
-            say!(self, "client {i} mission: {e:?}");
-            if let MissionEvent::Other(m) = e {
-                say!(self, "  unhandled {}", hex(&m.body));
+            say!(self, "client {cid} mission: {e:?}");
+            match e {
+                MissionEvent::Loaded => {
+                    self.clients[i].loaded = true;
+                    let out = self.relay.catch_up(self.clients[i].peer());
+                    self.send(out);
+                }
+                MissionEvent::Other(m) => say!(self, "  unhandled {}", hex(&m.body)),
+                _ => {}
             }
             return;
         }
         let user = self.clients[i].user.as_ref().map(|u| u.0);
-        if Some(m.obj & 0x7fff) == user && m.obj & 0x8000 != 0 {
-            match m.body.first() {
-                // Connect ready: send the mission.
-                Some(1) => {
-                    let s = self.mission.spawn().encode();
-                    self.clients[i].ch.send_guaranteed(OBJ_SPAWN, s);
-                    say!(self, "client {i} ready: sending the mission");
-                }
-                // Ping report: announce the channel ping from our user (`8`).
-                Some(9) => {
-                    let ping = self.clients[i].ch.ping().unwrap_or(0) as i32;
-                    let mut b = vec![8];
-                    b.extend_from_slice(&ping.to_be_bytes());
-                    b.extend_from_slice(&(m.obj & 0x7fff).to_be_bytes());
-                    for c in &mut self.clients {
-                        c.ch.send_guaranteed(ID_USER | 0x8000, b.clone());
-                    }
-                }
-                _ => say!(self, "client {i} user msg: {}", hex(&m.body)),
+        if m.obj & 0x8000 != 0 && Some(m.obj & 0x7fff) == user {
+            self.user_message(cid, m);
+            return;
+        }
+        if m.obj & 0x8000 != 0 {
+            let out = self.relay.from_owner(cid, m.obj & 0x7fff, &m.body);
+            if out.is_empty() && self.relay.find(cid, m.obj & 0x7fff).is_none() {
+                say!(
+                    self,
+                    "client {cid} guaranteed {:#06x}: {}",
+                    m.obj,
+                    hex(&m.body)
+                );
             }
+            self.send(out);
+            return;
+        }
+        if self.relay.get(m.obj).is_some() {
+            let out = self.relay.to_object(cid, m.obj, &m.body);
+            self.send(out);
             return;
         }
         say!(
             self,
-            "client {i} guaranteed {:#06x}: {}",
+            "client {cid} guaranteed {:#06x}: {}",
             m.obj,
             hex(&m.body)
+        );
+    }
+
+    /// A message from a client's user object.
+    fn user_message(&mut self, cid: ClientId, m: Msg) {
+        let Some(i) = self.index(cid) else { return };
+        let local = m.obj & 0x7fff;
+        match m.body.first() {
+            // Connect ready: send the mission.
+            Some(1) => {
+                let s = self.mission.spawn().encode();
+                self.clients[i].ch.send_guaranteed(OBJ_SPAWN, s);
+                say!(self, "client {cid} ready: sending the mission");
+            }
+            // Ping report: announce the user's ping from our user (`8`, ping, the user).
+            Some(9) => {
+                let ping = self.clients[i].ch.ping().unwrap_or(0) as i32;
+                let g = self.relay.global(cid, m.obj);
+                let to: Vec<ClientId> = self
+                    .clients
+                    .iter()
+                    .filter(|c| c.approved)
+                    .map(|c| c.id)
+                    .collect();
+                let out = to
+                    .into_iter()
+                    .map(|to| {
+                        let mut body = vec![8];
+                        body.extend_from_slice(&ping.to_be_bytes());
+                        body.extend_from_slice(&self.relay.local(to, g).to_be_bytes());
+                        Out::Guaranteed {
+                            to,
+                            obj: ID_USER | 0x8000,
+                            body,
+                        }
+                    })
+                    .collect();
+                self.send(out);
+            }
+            // Born place chosen: give it a parking spot (`3`), tell the others.
+            Some(2) if m.body.len() >= 2 => {
+                self.choose_born(i, m.body[1]);
+                let out = self.relay.from_owner(cid, local, &m.body);
+                self.send(out);
+            }
+            Some(&t) if il2_net::relay::user_refs(&m.body).is_some() => {
+                say!(self, "client {cid} user msg {t}: {}", hex(&m.body[1..]));
+                let out = self.relay.from_owner(cid, local, &m.body);
+                self.send(out);
+            }
+            // Statistics (every 20 s), Zuti requests needing no answer here.
+            Some(7) | Some(0x2b) | Some(0x2d) => {}
+            _ => say!(self, "client {cid} user msg: {}", hex(&m.body)),
+        }
+    }
+}
+
+impl Server {
+    fn choose_born(&mut self, i: usize, b: u8) {
+        let born = (b != 255).then_some(b);
+        if self.clients[i].born == born {
+            return;
+        }
+        self.clients[i].born = born;
+        self.clients[i].stay = -1;
+        let Some(place) = born.and_then(|b| self.born.get(b as usize)) else {
+            return;
+        };
+        let taken: Vec<i32> = self.clients.iter().map(|c| c.stay).collect();
+        let stay = pick_stay(place, &self.spots, &taken);
+        let c = &mut self.clients[i];
+        c.stay = stay;
+        let Some((user, _)) = c.user else { return };
+        let mut body = vec![3, b];
+        body.extend_from_slice(&stay.to_be_bytes());
+        c.ch.send_guaranteed(user, body);
+        say!(
+            self,
+            "client {} born place {b}: parking spot {stay}",
+            self.clients[i].id
         );
     }
 }
@@ -294,11 +592,7 @@ fn actor_ids(vfs: &il2_vfs::Vfs, fms: &il2_data::FlightModels, text: &str) -> Ve
         count(crate::net_actors::Entry::Bridge),
         count(crate::net_actors::Entry::Airport)
     );
-    eprintln!(
-        "mission actors: {} ({} built by the clients themselves)",
-        ids.len(),
-        ids.iter().filter(|&&i| i == 0).count()
-    );
+    eprintln!("mission actors: {}", ids.len());
     ids
 }
 
@@ -315,5 +609,56 @@ pub fn run(vfs: &il2_vfs::Vfs, fms: &il2_data::FlightModels, port: u16, mission:
     loop {
         s.poll();
         std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn born_places_take_defaults_and_clamps() {
+        let f = SectFile::parse("[BornPlace]\n  1 3000 12000 13000 1\n  20 100 5.5 9\n");
+        assert_eq!(
+            born_places(&f),
+            vec![
+                BornPlace {
+                    army: 1,
+                    r: 3000.0,
+                    x: 12000.0,
+                    y: 13000.0
+                },
+                BornPlace {
+                    army: 16,
+                    r: 500.0,
+                    x: 0.0,
+                    y: 9.0
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn aircraft_class_ids() {
+        // Observed in an original client's spawn.
+        assert_eq!(
+            class_id("com.maddox.il2.objects.air.A_20C") as u32,
+            0x43002fc2
+        );
+    }
+
+    #[test]
+    fn nearest_free_spot_in_range() {
+        let b = BornPlace {
+            army: 1,
+            r: 1000.0,
+            x: 0.0,
+            y: 0.0,
+        };
+        let spots = [[900.0, 0.0], [100.0, 0.0], [2000.0, 0.0], [100.0, 0.0]];
+        assert_eq!(pick_stay(&b, &spots, &[]), 3);
+        assert_eq!(pick_stay(&b, &spots, &[3]), 1);
+        assert_eq!(pick_stay(&b, &spots, &[1, 3]), 0);
+        assert_eq!(pick_stay(&b, &spots, &[0, 1, 3]), -1);
     }
 }

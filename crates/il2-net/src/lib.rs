@@ -7,6 +7,7 @@ pub mod channel;
 pub mod control;
 pub mod mission;
 pub mod objects;
+pub mod relay;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;

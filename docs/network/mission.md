@@ -58,8 +58,9 @@ setup, missing ones end the load with an index error. The order:
    airfields in file order: an end joins the first airfield that has an end lying 800–2500 m
    behind it, within 15 m of its centre line, and facing the opposite way (direction cosine below
    −0.9); otherwise it starts a new one. Airfields whose first end stands on water are seaplane
-   bases and take no entry. Bridges and airfields given `0` are built locally (only versions
-   newer than 102 list them; the shipped tracks predate that).
+   bases and take no entry. Only versions newer than 102 list bridges and airfields (the shipped
+   tracks predate that). Given `0`, both are still built, but without a network object; a land
+   airfield then fails on every update (its lights logic expects one), so name one for each.
 2. **Wings** that start with the mission (`StartTime` 0): one entry per aircraft. With `0` the
    client builds the aircraft and destroys it at once (it has no network object).
 3. **Chief units**: for each `[Chiefs]` line whose type is in `chief.ini`, one entry per unit the
@@ -71,8 +72,8 @@ setup, missing ones end the load with an index error. The order:
 6. **`[Rocket]`**: one entry per line with at least seven fields; `0` skips it.
 7. **`[StaticCamera]`**: one entry per line.
 
-A server therefore names a network object for everything except bridges and airfields. The
-client makes mirrors of those objects with the given ids; no spawn message is needed.
+A server therefore names a network object for every entry. The client makes mirrors of those
+objects with the given ids; no spawn message is needed.
 
 Checked against the 34 shipped tracks that carry a mission (`Mission` message 3, recorded by
 original servers): leaving out bridges, airfields and the view points (which those older
