@@ -275,6 +275,38 @@ shared. When the roster is first made, the default pilot takes over these files 
 folder, where earlier versions kept them. In multiplayer the pilot's callsign is the player's
 name unless `--name` gives one.
 
+## View Objects
+The right column's View Objects lamp (664,376) opens `GUIView`: a dialog at 334,176 384×480 with
+four lamps at x 70 choosing the type (Aircraft 56, Tanks 120, Vehicles 184, Ships 248: `air`,
+`tanks`, `vehicle`, `ship`), a separator at 32,368 (320 wide) and Main Menu at 425.
+
+A type opens `GUIObjectInspector` (dialog 0,32 1024×736): "obj.SelectCountry" at 40,40, a
+combo at 40,82 (246 wide) choosing Allies or Axis (`i18n/country` `allies`/`axis`), a table at
+40,194 246×400 headed "obj.ObjectTypesList", a separator at 40,620 (250 wide), a vertical one
+at 320,32 (655 high), "obj.Description" at 360,40 over the chosen object's text in a sunken box
+at 360,80 625×514 (shown only when there is text), Back (lamp 64,676) and View (lamp 960,676,
+label right-aligned at 730,652 192 wide). The list: for aircraft the `[AIR]` entries of
+`com/maddox/il2/objects/air.ini` of the chosen side (the number after the class: 1 Allies, 2
+Axis), not those marked `NOINFO`, named by `i18n/plane` and described by `i18n/air` under the
+same key; for the others the `[ALL]` lines of `i18n/<type>.ini`, `key model side`, named and
+described by `i18n/<type>` `<key>_NAME` and `<key>_INFO`.
+
+View opens `GUIObjectView`: the same side combo, list and buttons (Text back to the
+description), and the chosen object in 3D at 360,50 625×540 with the help lines
+"obj.Help0"/"obj.Help1" under it at 606 and 622. The view is cleared to (0.39, 0.35, 0.23) and
+shows the type's backdrop `3do/GUI/ObjectInspector/<type>/mono.sim` and the model at the
+origin, raised so its `Ground_Level` hook is at 0 (aircraft: the class's model; the camouflage
+season from `air.ini` when it names one). The camera has a 50° field and looks at the origin
+from `SCALE_FACTOR` metres back along `Orient(ROT_X, ROT_Y)` (45° lower for ground objects);
+each new object starts at ROT_X 220, ROT_Y 20 and the type's start distance. A left drag turns
+it (ROT_X += dx/2, ROT_Y −= dy/2; for ground objects ROT_Y stays within −50…20), a right drag
+moves it nearer or farther (SCALE −= dy/2) between the near and far limits. `i18n/Distance`
+gives, per type, `near far start gap` (air 30 100 30 4, tanks 10 50 15 −2, ship 100 320 160 6,
+vehicle 10 40 15 −2); the near limit comes down to `radius × cos 15° / sin 25° − gap` for
+aircraft (`cos 45°` for ground objects) when that is smaller. OpenIL2 also zooms with the wheel,
+and draws the propellers still where the original shows their spinning discs. The 3D is drawn by
+the renderer after the menu overlay, inside the view's rectangle.
+
 ## Credits
 The right column's Credits lamp (664,457) opens `GUICredits`: a dialog at 0,32 1024×736 with
 the install's `i18n/credits` text (`credits`, localized like the other `i18n` files) in a

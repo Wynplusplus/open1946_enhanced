@@ -12,6 +12,8 @@ mod credits_screen;
 mod difficulty_screen;
 #[path = "editor.rs"]
 mod editor;
+#[path = "menu_objects.rs"]
+mod objects_screen;
 #[path = "menu_pilots.rs"]
 mod pilots_screen;
 #[path = "menu_setup.rs"]
@@ -243,6 +245,10 @@ enum Screen {
     Credits,
     /// `GUIPlayerSelect`.
     Pilots,
+    /// View Objects: `GUIView`, `GUIObjectInspector`, `GUIObjectView`.
+    ViewTypes,
+    ObjInfo,
+    ObjView,
 }
 
 /// The dynamic campaign's choices and progress.
@@ -860,6 +866,17 @@ pub struct Menu {
     roster: crate::pilots::Roster,
     pilot_sel: (usize, usize),
     pilot_cell: Option<(usize, usize, String)>,
+    /// View Objects: the type (`air`, `tanks`, `vehicle`, `ship`), side (0 Allies, 1 Axis),
+    /// the list and the chosen object, the 3D view, the type's gap and the model's radius.
+    obj_type: &'static str,
+    obj_country: usize,
+    obj_list: Vec<objects_screen::ObjEntry>,
+    obj_sel: usize,
+    obj_view: objects_screen::ObjView,
+    obj_gap: f32,
+    obj_radius: f32,
+    /// The right mouse button is down.
+    held_right: bool,
     /// Windows instead of full screen, for the menus and their flights (`--windowed`).
     windowed: bool,
     /// The flight assist for flights started here (saved in `assist.txt`).
@@ -951,6 +968,14 @@ impl Menu {
             roster: crate::pilots::Roster::load(&data_dir()),
             pilot_sel: (0, 0),
             pilot_cell: None,
+            obj_type: "air",
+            obj_country: 0,
+            obj_list: Vec::new(),
+            obj_sel: 0,
+            obj_view: Default::default(),
+            obj_gap: 6.0,
+            obj_radius: 1.0,
+            held_right: false,
             windowed: false,
             assist: Assist::load(),
             keys: Vec::new(),
@@ -1179,6 +1204,9 @@ impl Menu {
             Screen::Training => return self.draw_training(w, h),
             Screen::Credits => return self.draw_credits(w, h),
             Screen::Pilots => return self.draw_pilots(w, h),
+            Screen::ViewTypes => return self.draw_view_types(w, h),
+            Screen::ObjInfo => return self.draw_objects(w, h),
+            Screen::ObjView => return self.draw_object_view(w, h),
             _ => {}
         }
         if self.screen == Screen::Difficulty {
@@ -1277,6 +1305,9 @@ impl Menu {
             Screen::Training => self.s("training.infoSelect", "Training"),
             Screen::Credits => self.s("credits.info", "Credits"),
             Screen::Pilots => self.s("player.info", "Pilots"),
+            Screen::ViewTypes => self.s("view.info", "View Objects"),
+            Screen::ObjInfo => self.s("obj.infoI", "Object Information"),
+            Screen::ObjView => self.s("obj.infoV", "Object Viewer"),
         };
         self.hud.text(
             24.0,
@@ -1303,6 +1334,9 @@ impl Menu {
             | Screen::Training
             | Screen::Credits
             | Screen::Pilots
+            | Screen::ViewTypes
+            | Screen::ObjInfo
+            | Screen::ObjView
             | Screen::Difficulty => {}
             Screen::Tracks => self.draw_tracks(w, h),
             Screen::Dynamic => self.draw_dynamic(w, h),
@@ -1328,6 +1362,7 @@ impl Menu {
             ("main.Training", "Training"),
             ("main.Credits", "Credits"),
             ("main.Pilot", "Pilot"),
+            ("main.ViewObjects", "View Objects"),
             ("main.Quit", "Quit"),
         ];
         let mut y = h * 0.3;
@@ -1362,6 +1397,7 @@ impl Menu {
                     10 => self.open_training(),
                     11 => self.open_credits(),
                     12 => self.open_pilots(),
+                    13 => self.open_view_types(),
                     _ => std::process::exit(0),
                 }
             }
@@ -1417,7 +1453,7 @@ impl Menu {
             ("main.Training", 376.0, 192.0, Some(11)),
             ("main.PlayTrack", 457.0, 48.0, Some(4)),
         ];
-        let right = [("main.ViewObjects", 376.0)];
+        let right: [(&str, f32); 0] = [];
         let mut buttons: Vec<(f32, f32, f32, Option<usize>)> = left
             .iter()
             .map(|&(_, y, ty, act)| (56.0, y, ty, act))
@@ -1431,6 +1467,7 @@ impl Menu {
         buttons.push((664.0, 568.0, 48.0, Some(10)));
         buttons.push((664.0, 457.0, 48.0, Some(12)));
         buttons.push((664.0, 148.0, 48.0, Some(13)));
+        buttons.push((664.0, 376.0, 48.0, Some(14)));
         for (x, y, ty, act) in buttons {
             let (bx, by) = (px + x1024(x) - size / 2.0, py + y1024(y) - size / 2.0);
             let hover = act.is_some() && cx >= bx && cx <= bx + size && cy >= by && cy <= by + size;
@@ -1545,6 +1582,16 @@ impl Menu {
             &controls,
             gray,
         );
+        let t = self.s("main.ViewObjects", "View Objects");
+        label(
+            &mut self.hud,
+            x1024(416.0),
+            y1024(376.0),
+            x1024(200.0),
+            2,
+            &t,
+            gray,
+        );
         let t = self.s("main.Pilot", "Pilot");
         label(
             &mut self.hud,
@@ -1618,6 +1665,7 @@ impl Menu {
             Some(11) => self.open_training(),
             Some(12) => self.open_credits(),
             Some(13) => self.open_pilots(),
+            Some(14) => self.open_view_types(),
             _ => {}
         }
     }
@@ -4909,6 +4957,14 @@ impl ApplicationHandler for Menu {
                 self.held = false;
                 self.request();
             }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Right,
+                ..
+            } => {
+                self.held_right = state == ElementState::Pressed;
+                self.request();
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 self.wheel = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
@@ -4930,6 +4986,9 @@ impl ApplicationHandler for Menu {
                             | Screen::Training
                             | Screen::Credits
                             | Screen::Pilots
+                            | Screen::ViewTypes
+                            | Screen::ObjInfo
+                            | Screen::ObjView
                     )
                 {
                     if let PhysicalKey::Code(k) = event.physical_key {
@@ -4971,7 +5030,9 @@ impl ApplicationHandler for Menu {
                     }
                 }
                 r.set_overlay(self.hud.finish());
-                r.render(glam::Mat4::IDENTITY, 1.0, None, &[], &[], None);
+                let mut r = self.renderer.take().expect("renderer");
+                self.frame3d(&mut r, false);
+                self.renderer = Some(r);
             }
             _ => {}
         }
@@ -5218,6 +5279,11 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
         "tracks" => Screen::Tracks,
         "difficulty" => Screen::Difficulty,
         "setup" => Screen::Setup,
+        "view-objects" => Screen::ViewTypes,
+        "objects" | "object-view" => {
+            menu.open_objects_shot(screen == "object-view");
+            menu.screen
+        }
         "pilots" => {
             menu.open_pilots();
             Screen::Pilots
@@ -5309,8 +5375,14 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
     }
     menu.cursor = (300.0, 320.0);
     menu.draw(w as f32, h as f32);
+    if menu.screen == Screen::ObjView {
+        // The model loads on the first frame; draw again with it.
+        menu.frame3d(&mut r, true);
+        menu.hud.begin();
+        menu.draw(w as f32, h as f32);
+    }
     r.set_overlay(menu.hud.finish());
-    let px = r.screenshot(glam::Mat4::IDENTITY, 1.0, None, &[], &[], None);
+    let px = menu.frame3d(&mut r, true).unwrap_or_default();
     image::save_buffer(out, &px, w, h, image::ExtendedColorType::Rgba8).expect("png");
 }
 

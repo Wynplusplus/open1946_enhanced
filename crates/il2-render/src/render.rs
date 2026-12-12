@@ -284,6 +284,10 @@ pub struct Renderer {
     terrain_layout: wgpu::BindGroupLayout,
     globals: wgpu::Buffer,
     globals_bg: wgpu::BindGroup,
+    /// Where the foreground pass goes instead of over the whole frame: x, y, width, height
+    /// in pixels. Set, it is drawn after the overlay, inside this rectangle (a 3D view in a
+    /// menu, `Renderer::set_inset`).
+    inset: Option<[u32; 4]>,
     /// Globals of the foreground (cockpit) pass, drawn after clearing depth.
     fg_globals: wgpu::Buffer,
     fg_globals_bg: wgpu::BindGroup,
@@ -853,6 +857,7 @@ impl Renderer {
             overlay_screen_bg,
             overlay_tex_layout,
             overlay_atlas: None,
+            inset: None,
             overlay_vbuf,
             overlay_count: 0,
             terrain_pipeline,
@@ -1352,6 +1357,12 @@ impl Renderer {
         }));
     }
 
+    /// Draws the foreground meshes after the overlay inside `rect` (x, y, width, height in
+    /// pixels; clipped to the frame), or over the whole frame before it (`None`).
+    pub fn set_inset(&mut self, rect: Option<[u32; 4]>) {
+        self.inset = rect;
+    }
+
     /// Replaces the overlay triangles drawn on top of the next frames.
     pub fn set_overlay(&mut self, verts: &[OverlayVertex]) {
         let bytes: &[u8] = bytemuck::cast_slice(verts);
@@ -1440,7 +1451,7 @@ impl Renderer {
             meshes,
             instanced,
         );
-        if let Some((_, fg)) = foreground {
+        if let (Some((_, fg)), None) = (foreground, self.inset) {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("foreground"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1505,6 +1516,40 @@ impl Renderer {
                 pass.set_bind_group(1, atlas, &[]);
                 pass.set_vertex_buffer(0, self.overlay_vbuf.slice(..));
                 pass.draw(0..self.overlay_count, 0..1);
+            }
+        }
+        if let (Some((_, fg)), Some([x, y, w, h])) = (foreground, self.inset) {
+            let (fw, fh) = (self.config.width, self.config.height);
+            let (x, y) = (x.min(fw), y.min(fh));
+            let (w, h) = (w.min(fw - x), h.min(fh - y));
+            if w > 0 && h > 0 {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("inset"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Discard,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0.0, 1.0);
+                pass.set_scissor_rect(x, y, w, h);
+                pass.set_bind_group(0, &self.fg_globals_bg, &[]);
+                for opaque_pass in [true, false] {
+                    self.draw_meshes(&mut pass, fg, 0.0, opaque_pass);
+                }
             }
         }
         enc
