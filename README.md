@@ -54,8 +54,10 @@ target/release/openil2
 #      F1: cockpit (mouse drag looks around), F2: free orbit view with mouse drag and wheel, F3: chase view,
 #      F4: mouse aim on/off (War Thunder style: the mouse moves the target, the aircraft follows; C: free look,
 #      wheel: camera distance; keys/stick override while held; docs/behavior/mouse-aim.md)),
-#      F7: stability assist on/off (on by default, --no-assist starts without it: the stick asks for roll and
-#      pitch rates, hands off holds the attitude, the ball stays centred, pulling stops short of the stall;
+#      F7: stability assist: rudder by hand (default) → rudder too → off (--no-assist starts without it,
+#      --assist-rudder with the rudder: the stick asks for roll and pitch rates, hands off holds the attitude,
+#      an automatic rudder trim (or, with the rudder too, the assist) keeps the ball centred, pulling stops
+#      short of the stall;
 #      it also runs flaps, radiator, propeller pitch and mixture, and holds boost/throttle back before overheating)
 target/release/openil2 --aircraft air.BF_109G6 --map maps/Slovakia/load.ini --at 214500,86500 --agl 300
 target/release/openil2 --mission Missions/Single/SK/Bf-109F-4/Bf-109F-4_1.mis
@@ -86,7 +88,7 @@ target/release/openil2 --devicelink 10000          # or [DeviceLink] port=10000 
 #   ZL / ZR (triggers): rudder left / right      L: next weapon    R: fire the selected weapon
 #   A: gear     B: wheel brakes    X: dive brake    Y: cockpit / outside view
 #   d-pad up/down: throttle           d-pad left/right: flaps up / down
-#   Start: emergency boost            L3: start/stop engine    Back+Start: stability assist on/off
+#   Start: emergency boost            L3: start/stop engine    Back+Start: stability assist mode
 #   Back held: d-pad up/down elevator trim (up = nose down), A canopy, B dive brake,
 #              X tail wheel lock, Y cycle view target
 

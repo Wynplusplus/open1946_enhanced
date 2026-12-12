@@ -178,6 +178,10 @@ struct Args {
     /// Fly without the stability assist (F7 toggles in flight).
     #[arg(long)]
     no_assist: bool,
+    /// Let the stability assist work the rudder too (by default the pedals move it directly,
+    /// with an automatic rudder trim).
+    #[arg(long)]
+    assist_rudder: bool,
     /// Scripted mouse-aim moves for tests: "t,right,up,..." triples (seconds, degrees): at time t
     /// the target turns by that much.
     #[arg(long, value_delimiter = ',', allow_hyphen_values = true)]
@@ -1342,13 +1346,22 @@ impl Game {
                 }
             }
             KeyCode::F7 => {
-                self.assist.on = !self.assist.on;
+                // Cycles: rudder by hand (with rudder trim) → also the rudder → off.
+                let a = &mut self.assist;
+                (a.on, a.rudder) = match (a.on, a.rudder) {
+                    (false, _) => (true, false),
+                    (true, false) => (true, true),
+                    (true, true) => (false, false),
+                };
                 self.assist.release(&mut self.sim);
-                self.hud.message(if self.assist.on {
-                    "Stability assist on (F7 off)"
-                } else {
-                    "Stability assist off (F7 on)"
-                });
+                self.hud
+                    .message(match (self.assist.on, self.assist.rudder) {
+                        (true, false) => {
+                            "Stability assist on, rudder by hand (F7: assist rudder too)"
+                        }
+                        (true, true) => "Stability assist on, rudder too (F7: off)",
+                        _ => "Stability assist off (F7: on)",
+                    });
             }
             KeyCode::KeyC if self.mouse_aim && self.free_look.is_none() => {
                 self.free_look = Some(self.aim);
@@ -2615,7 +2628,11 @@ impl Game {
                 }
             }
             if let Some(last) = l.last_mut().filter(|_| self.assist.on) {
-                last.push_str("   Assist");
+                last.push_str(if self.assist.rudder {
+                    "   Assist+rudder"
+                } else {
+                    "   Assist"
+                });
                 if self.assist.limiting && !self.mouse_aim {
                     last.push_str(" (limit)");
                 }
@@ -4391,6 +4408,7 @@ fn main() {
         eprintln!("gamepad: default scheme (README, \"Gamepad\")");
     }
     game.assist.agility = Some(mouse_aim::Agility::measure(&game.sim.ac));
+    game.assist.rudder = args.assist_rudder;
     game.assist.complex_pref = game.sim.complex_engine;
     if args.mouse_aim {
         game.mouse_aim = true;

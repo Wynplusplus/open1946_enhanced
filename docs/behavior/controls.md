@@ -71,11 +71,20 @@ Gamepad scheme (unless `--joy-map` is given):
 - Buttons act as the keyboard's keys (README), pressed and released with the button: A gear, B wheel
   brakes (held), X dive brake, Y cockpit or outside view, Start boost, L3 engine start/stop.
 - With Back held: d-pad up/down elevator trim (up = nose down), A canopy, B dive brake, X tail wheel lock,
-  Y next view target, Start stability assist on/off.
+  Y next view target, Start stability assist mode (F7).
 
 ## Stability assist (OpenIL2)
-An optional aid for flying, on unless started with `--no-assist`, toggled with F7 (gamepad: Back
-with Start). It is not in the original. The stick and pedals no longer set the control surfaces directly; the
+An optional aid for flying, on unless started with `--no-assist`. It is not in the original. It has two
+settings, cycled with F7 (gamepad: Back with Start) together with off:
+
+1. **Rudder by hand** (the default): everything below except the yaw damper. The pedals move the rudder
+   directly; an automatic rudder trim, learning only while the pedals are centred, slowly takes out the
+   sideslip (rate `1.5 × kr × β` per second, at most ±0.5). After a rudder kick the sideslip dies out within
+   about 5–7 s by the airframe's own damping plus the trim. Status line "Assist".
+2. **Rudder too** (`--assist-rudder` at start): the assist also works the rudder (Yaw, below). Status line
+   "Assist+rudder".
+
+ The stick and pedals no longer set the control surfaces directly; the
 assist works them so that:
 
 - **Roll:** full stick gives the aircraft's full roll rate. With the stick centred the roll is stopped and the
@@ -92,7 +101,7 @@ assist works them so that:
   for pushing the angle giving 40 % of it. The status line shows "Assist (limit)" while it holds back.
   (A first version clamped the elevator travel when the angle of attack predicted ahead neared the limit;
   closing and reopening made hard pulls oscillate.)
-- **Yaw:** the rudder works against sideslip and damps yawing beyond the rate of a coordinated turn at
+- **Yaw** (setting 2 only): the rudder works against sideslip and damps yawing beyond the rate of a coordinated turn at
   the present bank (`g·sin φ / v`, so that turns are not resisted); pedal input adds to it and takes over in
   proportion. (A first version weighted sideslip 8 to 1.5 for yaw rate and damped all yawing; that left the
   yaw rocking after a disturbance and a slip in turns. Now 3 to 4.)

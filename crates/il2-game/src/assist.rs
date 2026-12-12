@@ -20,11 +20,19 @@ const G: f64 = 9.80665;
 /// Stick travel below which the pilot counts as hands-off for the bank hold.
 const HANDS_OFF: f64 = 0.05;
 
+/// How fast the rudder trim follows the sideslip (per second, per unit of the yaw gain).
+const RUDDER_TRIM_RATE: f64 = 1.5;
+
 /// The flight model's step, for the timers run once a step.
 const TICK_HINT: f64 = il2_fm::TICK;
 
 pub struct Assist {
     pub on: bool,
+    /// The assist works the rudder too (sideslip and yaw damping). Off by default: the pedals
+    /// move the rudder directly, and only an automatic rudder trim keeps the ball centred.
+    pub rudder: bool,
+    /// Rudder trim found to centre the ball (with the rudder left to the pilot).
+    rudder_trim: f64,
     /// The aircraft's measured control response, for scaling the gains.
     pub agility: Option<Agility>,
     /// Elevator found to hold the commanded pitch rate (automatic trim).
@@ -49,6 +57,8 @@ impl Assist {
     pub fn new(on: bool) -> Self {
         Assist {
             on,
+            rudder: false,
+            rudder_trim: 0.0,
             agility: None,
             trim: 0.0,
             bank_hold: None,
@@ -64,7 +74,9 @@ impl Assist {
     /// Forgets what it has learnt of the flight (when switched off, or landed).
     pub fn reset(&mut self) {
         let (on, agility, pref) = (self.on, self.agility.take(), self.complex_pref);
+        let rudder = self.rudder;
         *self = Assist::new(on);
+        self.rudder = rudder;
         self.agility = agility;
         self.complex_pref = pref;
     }
@@ -253,8 +265,19 @@ impl Assist {
         let kr = (0.35 / r_gain).clamp(0.2, 8.0);
         // The yaw rate of a coordinated turn at this bank, g sin φ / v, is not damped.
         let r_turn = up.y * G / v;
-        let auto = (kr * (3.0 * beta - 4.0 * (wr - r_turn))).clamp(-0.6, 0.6);
-        let rudder = (ri + (1.0 - ri.abs()) * auto).clamp(-1.0, 1.0);
+        let rudder = if self.rudder {
+            let auto = (kr * (3.0 * beta - 4.0 * (wr - r_turn))).clamp(-0.6, 0.6);
+            (ri + (1.0 - ri.abs()) * auto).clamp(-1.0, 1.0)
+        } else {
+            // The pedals set the rudder; a slow trim takes the sideslip out (engine torque,
+            // speed changes). It learns only with the pedals centred, so it does not wind up
+            // against the pilot's own rudder.
+            if ri.abs() < HANDS_OFF {
+                self.rudder_trim =
+                    (self.rudder_trim + RUDDER_TRIM_RATE * kr * beta * dt).clamp(-0.5, 0.5);
+            }
+            (ri + self.rudder_trim).clamp(-1.0, 1.0)
+        };
 
         let mix = |p: f64, a: f64| p + (a - p) * blend;
         (mix(ai, aileron), mix(ei, elevator), mix(ri, rudder))
@@ -446,6 +469,7 @@ mod tests {
     fn yaw_settles_after_a_rudder_kick() {
         for (class, ac) in aircraft() {
             let (mut sim, mut a) = start(&ac);
+            a.rudder = true;
             fly(&mut sim, &mut a, (0.0, 0.0, 0.6), 0.4);
             let flat = |_: f64, _: f64| 0.0;
             let mut worst: f64 = 0.0;
@@ -465,6 +489,42 @@ mod tests {
                 }
             }
             assert!(worst < 0.5, "{class}: still {worst:.2}° of sideslip");
+        }
+    }
+
+    /// With the rudder left to the pilot (the default) the pedals move the rudder directly, and
+    /// the automatic rudder trim still takes the sideslip out after a kick, without winding up.
+    #[test]
+    fn rudder_trim_centres_the_ball() {
+        let flat = |_: f64, _: f64| 0.0;
+        for (class, ac) in aircraft() {
+            let (mut sim, mut a) = start(&ac);
+            assert!(!a.rudder);
+            let trim = a.rudder_trim;
+            let (_, _, ru) = a.update(&sim, (0.0, 0.0, 0.6), TICK);
+            assert!(
+                (ru - (0.6 + trim)).abs() < 1e-9,
+                "{class}: pedals not direct ({ru})"
+            );
+            fly(&mut sim, &mut a, (0.0, 0.0, 0.6), 0.4);
+            let mut worst: f64 = 0.0;
+            for n in 0..(10.0 / TICK) as usize {
+                let (ail, el, ru) = a.update(&sim, (0.0, 0.0, 0.0), TICK);
+                let i = Inputs {
+                    aileron: ail,
+                    elevator: el,
+                    rudder: ru,
+                    throttle: 1.0,
+                    ..Default::default()
+                };
+                sim.tick(&i, &flat);
+                if n as f64 * TICK > 8.0 {
+                    let vb = sim.ori.inverse() * sim.vel;
+                    worst = worst.max((-vb.y).atan2(vb.x).to_degrees().abs());
+                }
+            }
+            assert!(worst < 0.3, "{class}: still {worst:.2}° of sideslip");
+            assert!(a.rudder_trim.abs() < 0.2, "{class}: trim {}", a.rudder_trim);
         }
     }
 
@@ -625,11 +685,16 @@ mod tests {
         );
         sim.ct.gear = 0.0;
         let mut a = Assist::new(true);
+        a.rudder = std::env::var_os("RUD").is_some();
         a.agility = Some(Agility::measure(&ac));
         fly(&mut sim, &mut a, (0.0, 0.0, 0.0), 2.0);
         let flat = |_: f64, _: f64| 0.0;
         let script = std::env::var("S").unwrap_or("kick".into());
-        for n in 0..(6.0 / TICK) as usize {
+        let secs: f64 = std::env::var("T")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(6.0);
+        for n in 0..(secs / TICK) as usize {
             let t = n as f64 * TICK;
             let stick = match script.as_str() {
                 "kick" if t < 0.4 => (0.0, 0.0, 0.6),
@@ -648,7 +713,7 @@ mod tests {
             sim.tick(&i, &flat);
             let vb = sim.ori.inverse() * sim.vel;
             let beta = (-vb.y).atan2(vb.x).to_degrees();
-            if n % 3 == 0 {
+            if n % 30 == 0 {
                 eprintln!("t={t:4.2} beta={beta:6.2} r={:6.3} p={:6.3} rud={ru:6.3} ail={ail:6.3} bank={:6.1}", -sim.w.z, sim.w.x, sim.bank_deg());
             }
         }
