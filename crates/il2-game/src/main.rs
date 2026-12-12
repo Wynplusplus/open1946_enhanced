@@ -3953,6 +3953,7 @@ fn main() {
                 r.set_nodes(&c, &nodes);
                 if std::env::var_os("IL2_TRACE").is_some() {
                     eprintln!("cockpit reads without values: {:?}", cp.missing());
+                    eprintln!("cockpit soft error: {:?}", cp.soft_error());
                 }
                 Some(c)
             }

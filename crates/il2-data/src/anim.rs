@@ -931,10 +931,7 @@ impl<'a> Machine<'a> {
                         "xyz" => V::Arr(0),
                         "ypr" => V::Arr(1),
                         _ => {
-                            let key = format!("{class}.{name}");
-                            if !self.statics.contains_key(&key) {
-                                self.run_clinit(class, depth);
-                            }
+                            let key = self.static_key(class, name, depth);
                             match self.statics.get(&key) {
                                 Some(v) => v.clone(),
                                 None if self.world.is_some()
@@ -1330,6 +1327,28 @@ impl<'a> Machine<'a> {
     }
 
     /// Runs a class's static initializer once, leniently; statics it sets before any failure are kept.
+    /// Where a static field referenced as `class.name` lives: the JVM looks it up in `class`
+    /// and then its superclasses (code may name a field through a subclass). Static
+    /// initializers run on the way; the referenced name is the answer when none has it.
+    fn static_key(&mut self, class: &str, name: &str, depth: usize) -> String {
+        let mut cur = Some(class.to_owned());
+        while let Some(c) = cur {
+            let key = format!("{c}.{name}");
+            if !self.statics.contains_key(&key) {
+                self.run_clinit(&c, depth);
+            }
+            if self.statics.contains_key(&key) {
+                return key;
+            }
+            cur = self
+                .chain
+                .iter()
+                .find(|f| f.this_class == c)
+                .and_then(|f| f.super_class.clone());
+        }
+        format!("{class}.{name}")
+    }
+
     fn run_clinit(&mut self, class: &str, depth: usize) {
         if !self.clinit_done.insert(class.to_owned()) {
             return;
@@ -1456,7 +1475,9 @@ impl<'a> Machine<'a> {
                     return Ok(Some(V::Hier));
                 }
                 if name == "resetYPRmodifier" {
-                    for a in &mut self.arrays {
+                    // Only the shared position and angle arrays (`xyz`, `ypr`); other arrays
+                    // are the code's own tables (dial scales, atmosphere coefficients).
+                    for a in &mut self.arrays[..2] {
                         a.iter_mut().for_each(|v| *v = 0.0);
                     }
                     return Ok(None);

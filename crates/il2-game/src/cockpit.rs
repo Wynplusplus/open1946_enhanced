@@ -243,7 +243,8 @@ impl Cockpit {
                     *on as u8 as f64,
                 );
             }
-            for (name, st) in ins.update(table, ticks.min(10)) {
+            let states = ins.update(table, ticks.min(10));
+            for (name, st) in states {
                 let Some(i) = self.rig.find(name) else {
                     continue;
                 };
@@ -275,6 +276,11 @@ impl Cockpit {
             }
         }
         nodes
+    }
+
+    /// The first failure inside the instrument code it recovered from (diagnostics).
+    pub fn soft_error(&self) -> Option<&str> {
+        self.instruments.as_ref().and_then(Instruments::soft_error)
     }
 
     /// The paths the instrument code read that `world_table` doesn't provide.
