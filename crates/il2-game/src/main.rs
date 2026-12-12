@@ -1249,7 +1249,7 @@ impl Game {
             }
             KeyCode::F7 => {
                 self.assist.on = !self.assist.on;
-                self.assist.reset();
+                self.assist.release(&mut self.sim);
                 self.hud.message(if self.assist.on {
                     "Stability assist on (F7 off)"
                 } else {
@@ -2122,12 +2122,13 @@ impl Game {
                     i.tail_lock = self.aim_pilot.wants_tail_lock();
                 }
             }
-            // Flying by hand: the stability assist works the surfaces from the stick.
+            // The assist runs flaps and engines, and flying by hand the surfaces from the stick.
             let mut fed = self.inputs;
-            let by_hand = !aim_flies
-                && self.playback.is_none()
-                && !self.sim.structure.destroyed
-                && self.dl_axes.iter().all(Option::is_none);
+            let live = self.playback.is_none() && !self.sim.structure.destroyed;
+            if self.assist.on && live {
+                self.assist.manage(&mut self.sim, &mut fed, TICK);
+            }
+            let by_hand = !aim_flies && live && self.dl_axes.iter().all(Option::is_none);
             if self.assist.on && by_hand {
                 let i = &self.inputs;
                 (fed.aileron, fed.elevator, fed.rudder) =
@@ -2498,12 +2499,14 @@ impl Game {
             Vec::new()
         } else {
             let mut l = hud_lines(s, field);
-            if let Some(last) = l.last_mut().filter(|_| self.assist.on && !self.mouse_aim) {
-                last.push_str(if self.assist.limiting {
-                    "   Assist (limit)"
-                } else {
-                    "   Assist"
-                });
+            if let Some(last) = l.last_mut().filter(|_| self.assist.on) {
+                last.push_str("   Assist");
+                if self.assist.limiting && !self.mouse_aim {
+                    last.push_str(" (limit)");
+                }
+                if self.assist.engine_hot {
+                    last.push_str(" (engine hot)");
+                }
             }
             l
         };
@@ -4263,6 +4266,7 @@ fn main() {
         eprintln!("gamepad: default scheme (README, \"Gamepad\")");
     }
     game.assist.agility = Some(mouse_aim::Agility::measure(&game.sim.ac));
+    game.assist.complex_pref = game.sim.complex_engine;
     if args.mouse_aim {
         game.mouse_aim = true;
         game.aim = mouse_aim::Aim::new(game.sim.ori);

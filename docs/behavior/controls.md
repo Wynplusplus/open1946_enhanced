@@ -74,7 +74,7 @@ Gamepad scheme (unless `--joy-map` is given):
   Y next view target, Start stability assist on/off.
 
 ## Stability assist (OpenIL2)
-An optional aid for flying by hand, on unless started with `--no-assist`, toggled with F7 (gamepad: Back
+An optional aid for flying, on unless started with `--no-assist`, toggled with F7 (gamepad: Back
 with Start). It is not in the original. The stick and pedals no longer set the control surfaces directly; the
 assist works them so that:
 
@@ -95,7 +95,24 @@ assist works them so that:
 - **Yaw:** the rudder keeps the sideslip at zero and damps yawing; pedal input adds to it and takes over the
   damping in proportion.
 
-The gains are scaled per aircraft and speed by its measured response (`Agility`, as for mouse aim). The
+- **Flaps** (aircraft with flaps): the pilot's own setting counts as a minimum. Take-off flaps (the first
+  step) with the gear down and the throttle at 60 % or more; on the approach (gear down, less throttle,
+  airborne) landing flaps below 78 m/s indicated and the take-off-and-landing step (0.33) below 95 m/s;
+  combat flaps (first step) for 2 s after the angle of attack comes within 4° of the stall or the
+  protection holds back, with the gear up. Never a setting that would jam: past the combat position flaps
+  fail when `(IAS − 81 m/s) × position > 8` (`docs/behavior/damage.md`); the assist keeps that product
+  under 5, as the flaps take time to come up. Aircraft with plain up/down flaps get landing flaps only.
+- **Engines:** the mixture looks after itself (as with `--easy-engine`), the propeller pitch is on its
+  governor (automatic), and where the aircraft has a radiator control the radiator stays closed while cool
+  and opens over the last 13 % below critical: from 82 % of the critical oil or coolant temperature
+  (`TOILMAX`, `TWATERMAX`) of the hottest engine, fully open at 95 %, at up to 0.3 of its travel per second.
+  Above 95 % the boost (WEP) is switched off; above 97 % the throttle ceiling comes down by 0.1/s (no
+  lower than 60 %), and goes back up by 0.05/s below 93 %. The status line shows "(engine hot)" while the
+  throttle is held back. In a four-minute full-power climb with boost the Yak-1B, Bf 109 G-6 and F4U-1 peak
+  at 97 % of critical. The pilot's radiator and propeller keys are overruled while the assist is on;
+  turning it off hands back automatic radiator and propeller and, under full realism, the mixture.
+
+The flap and engine management also runs under mouse aim. The gains are scaled per aircraft and speed by its measured response (`Agility`, as for mouse aim). The
 assist fades in between 25 and 45 m/s indicated and is off on the ground, under mouse aim (which flies the
 aircraft itself), while replaying a track and while DeviceLink sets the stick. The cockpit's stick shows
 the surfaces' positions, so it moves on its own.
