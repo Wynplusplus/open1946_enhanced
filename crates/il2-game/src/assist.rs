@@ -24,10 +24,6 @@ pub struct Assist {
     trim: f64,
     /// Bank to hold while the stick is centred (radians), once captured.
     bank_hold: Option<f64>,
-    last_aoa: Option<f64>,
-    e_max: f64,
-    e_min: f64,
-    last_e: f64,
     /// The stall or load limit is holding the elevator back (for the status line).
     pub limiting: bool,
 }
@@ -39,10 +35,6 @@ impl Assist {
             agility: None,
             trim: 0.0,
             bank_hold: None,
-            last_aoa: None,
-            e_max: 1.0,
-            e_min: -1.0,
-            last_e: 0.0,
             limiting: false,
         }
     }
@@ -94,43 +86,34 @@ impl Assist {
         let g_lim = s.structure.limit_load * 0.9;
         let q_max = ((g_lim - up.z) * G / v).max(0.05);
         let q_min = ((-0.4 * g_lim - up.z) * G / v).min(-0.05);
-        let q_cmd = if ei >= 0.0 { ei * q_max } else { -ei * q_min };
-        let err = (q_cmd - wq) / q_gain;
-        let cmd = q_cmd / q_gain + 1.5 * err + self.trim;
+        let q_stick = if ei >= 0.0 { ei * q_max } else { -ei * q_min };
 
-        // Stall and load protection: the elevator's travel closes in when the angle of attack a
-        // moment ahead nears the stall (with a margin), or the angle that gives the load limit.
+        // Stall and load protection, on the commanded rate: the angle of attack changes at the
+        // pitch rate less the flight path's turn rate, (n − cos) g / v. Near a limit the command
+        // is capped at the rate that brings the angle of attack to it smoothly (and then holds
+        // it): 2° short of the stall, or the angle that gives the limit load.
         let (crit_hi, crit_lo) = s.aoa_crit();
-        let aoa_rate = self.last_aoa.map_or(0.0, |a| (s.aoa - a) / dt.max(1e-3));
-        self.last_aoa = Some(s.aoa);
-        let ahead = s.aoa + 0.25 * aoa_rate;
         let mut hi = crit_hi - 2.0;
         let mut lo = crit_lo + 2.0;
         if s.overload > 1.2 && s.aoa > 1.0 {
-            hi = hi.min(s.aoa * s.structure.limit_load * 0.95 / s.overload);
+            hi = hi.min(s.aoa * s.structure.limit_load * 0.9 / s.overload);
         }
         if s.overload < -0.5 && s.aoa < -1.0 {
             lo = lo.max(s.aoa * 0.4 * s.structure.limit_load / -s.overload);
         }
-        if ahead > hi - 1.0 {
-            self.e_max = self.e_max.min(self.last_e + 0.02) + 1.5 * (hi - ahead) * dt;
-        } else {
-            self.e_max += 3.0 * dt;
-        }
-        if ahead < lo + 1.0 {
-            self.e_min = self.e_min.max(self.last_e - 0.02) - 1.5 * (ahead - lo) * dt;
-        } else {
-            self.e_min -= 3.0 * dt;
-        }
-        self.e_max = self.e_max.clamp(-1.0, 1.0);
-        self.e_min = self.e_min.clamp(-1.0, self.e_max);
-        let elevator = cmd.clamp(self.e_min, self.e_max).clamp(-1.0, 1.0);
-        self.limiting = cmd > self.e_max + 0.02 || cmd < self.e_min - 0.02;
-        // The trim learns only while the elevator follows (no wind-up against the limits).
+        let path_rate = (s.overload - up.z) * G / v;
+        let q_hi = path_rate + 2.5 * (hi - s.aoa).to_radians();
+        let q_lo = (path_rate + 2.5 * (lo - s.aoa).to_radians()).min(q_hi);
+        let q_cmd = q_stick.clamp(q_lo, q_hi);
+        self.limiting = q_stick > q_hi + 0.01 || q_stick < q_lo - 0.01;
+
+        let err = (q_cmd - wq) / q_gain;
+        let cmd = q_cmd / q_gain + 1.5 * err + self.trim;
+        let elevator = cmd.clamp(-1.0, 1.0);
+        // The trim learns only while the elevator follows (no wind-up at full travel).
         if (elevator - cmd).abs() < 1e-6 {
             self.trim = (self.trim + 1.0 * err * dt).clamp(-0.6, 0.6);
         }
-        self.last_e = elevator;
 
         // Yaw: keep the ball centred and damp the yawing; the pedals add to it, and take over
         // the damping as they are pressed.
@@ -256,5 +239,94 @@ mod tests {
             assert!(g > 0.5 * lim.min(6.0), "{class}: pulls only {g:.1} g");
             assert!(!sim.structure.destroyed, "{class}");
         }
+    }
+
+    /// Holding a full pull settles: once established the angle of attack does not swing back
+    /// (the old elevator clamp made it bounce by several degrees).
+    #[test]
+    fn full_pull_does_not_oscillate() {
+        let flat = |_: f64, _: f64| 0.0;
+        for (class, ac) in aircraft() {
+            let (mut sim, mut a) = start(&ac);
+            let mut series = Vec::new();
+            for _ in 0..(4.0 / TICK) as usize {
+                let (ail, el, ru) = a.update(&sim, (0.0, 1.0, 0.0), TICK);
+                let i = Inputs {
+                    aileron: ail,
+                    elevator: el,
+                    rudder: ru,
+                    throttle: 1.0,
+                    ..Default::default()
+                };
+                sim.tick(&i, &flat);
+                series.push(sim.aoa);
+            }
+            let settled = &series[(1.0 / TICK) as usize..];
+            let mut peak = f64::MIN;
+            let mut drop: f64 = 0.0;
+            for &x in settled {
+                peak = peak.max(x);
+                drop = drop.max(peak - x);
+            }
+            assert!(drop < 1.0, "{class}: angle of attack fell back {drop:.1}°");
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn trace_pull() {
+        let Ok(root) = std::env::var("IL2_ROOT") else {
+            return;
+        };
+        let vfs = il2_vfs::Vfs::open_install(std::path::Path::new(&root)).unwrap();
+        let fms = il2_data::FlightModels::open(&vfs).unwrap();
+        let class = std::env::var("AC").unwrap_or("air.F2A2".into());
+        let speed: f64 = std::env::var("V")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(110.0);
+        let ac = crate::world::load_aircraft_with(&vfs, &fms, &class, false)
+            .unwrap()
+            .fm;
+        let mut sim = Sim::new(
+            ac.clone(),
+            DVec3::new(0.0, 0.0, 2000.0),
+            DQuat::from_rotation_z(1.5708),
+            speed,
+        );
+        sim.ct.gear = 0.0;
+        let mut a = Assist::new(true);
+        a.agility = Some(Agility::measure(&ac));
+        fly(&mut sim, &mut a, (0.0, 0.0, 0.0), 2.0);
+        let flat = |_: f64, _: f64| 0.0;
+        for n in 0..(5.0 / TICK) as usize {
+            let (ail, el, ru) = a.update(&sim, (0.0, 1.0, 0.0), TICK);
+            let i = Inputs {
+                aileron: ail,
+                elevator: el,
+                rudder: ru,
+                throttle: 1.0,
+                ..Default::default()
+            };
+            sim.tick(&i, &flat);
+            if n % 3 == 0 {
+                eprintln!(
+                    "t={:4.2} aoa={:5.1} el={:5.2} q={:5.2} g={:4.1} trim={:5.2} lim={} ias={:4.0}",
+                    n as f64 * TICK,
+                    sim.aoa,
+                    el,
+                    -sim.w.y,
+                    sim.overload,
+                    a.trim,
+                    a.limiting as u8,
+                    sim.ias * 3.6
+                );
+            }
+        }
+        eprintln!(
+            "crit {:?} limit {}",
+            sim.aoa_crit(),
+            sim.structure.limit_load
+        );
     }
 }

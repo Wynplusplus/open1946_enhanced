@@ -84,10 +84,14 @@ assist works them so that:
   load pulling (`structure.limit_load`) or 40 % of it pushing. Centred, the nose holds its attitude: an
   integrator finds the elevator that holds it (automatic trim). It only learns while the elevator follows,
   so it does not wind up against the limits.
-- **Protection:** the elevator travel closes in when the angle of attack predicted 0.25 s ahead comes within
-  1° of a limit: 2° short of the stall angle at the current flaps (`aoa_crit`), or the angle at which the
-  load factor would reach 95 % of the limit load. The status line shows "Assist (limit)" while it holds
-  back.
+- **Protection:** on the commanded pitch rate, not the elevator. The angle of attack changes at the pitch
+  rate less the flight path's turn rate, `(n − cos θ cos φ)·g / v`; the command is capped at that turn rate
+  plus 2.5/s times the distance to the limit, so the angle of attack runs smoothly up to the limit and stays
+  there. The limit is 2° short of the stall angle at the current flaps (`aoa_crit`), or the angle at which
+  the load factor would reach 90 % of the limit load (by proportion from the present angle and load), and
+  for pushing the angle giving 40 % of it. The status line shows "Assist (limit)" while it holds back.
+  (A first version clamped the elevator travel when the angle of attack predicted ahead neared the limit;
+  closing and reopening made hard pulls oscillate.)
 - **Yaw:** the rudder keeps the sideslip at zero and damps yawing; pedal input adds to it and takes over the
   damping in proportion.
 
