@@ -47,21 +47,26 @@ OpenIL2's own state format (`formats/track.md`). Mission objectives and results,
 through the static campaigns, and dynamic campaigns from OpenIL2's own generator on the DGen data
 (`campaign.md`). Multiplayer over OpenIL2's own UDP protocol (`multiplayer.md`).
 
+## M7: multiplayer over the original protocol (done)
+Dogfights with the original game's clients and servers (`network/`): OpenIL2 serves
+(`--serve`), hosts while flying (`--host` with a dogfight mission) and joins (`--join …
+--original`), with born places and parking spots, replicated aircraft and their updates, hits,
+system damage, torn-off parts, deaths and kill notices both ways, refly, translated chat and
+chat input, and password-protected servers. Checked against the original 4.13.4m client under
+Wine and against a server hosted from its menus (`network/original-server.md`).
+
+## M8: mission editor (next)
+A mission editor in the spirit of the Full Mission Builder, writing `.mis` files the original
+reads.
+
 ## Open: fidelity to the original
 What works today through OpenIL2's own designs, and would be replaced by ports of the runtime:
 - the original network protocol: `records/*.ntrk` tracks play (flight paths, gunfire and
   bombs, damage, smoke and fire, bail-outs, kills, ships and columns on their routes, the
   ground units the recording destroyed) and `*.TRK` batches play their tracks in turn
-  (`formats/ntrk.md`); columns drive their recorded paths; big ships' part states and settling
-  replay; still missing is joining original servers. Started: the join handshake
-  (`network/handshake.md`, crate `il2-net`) is checked against the original client under Wine,
-  which joins OpenIL2's listener and starts channel traffic (`network/original-server.md`).
-  The channel layer (`network/channel.md`: packets, scrambling, acknowledgements, resends)
-  and opening a channel (`network/objects.md`) work too: with OpenIL2's user and server
-  parameters objects the original client completes the connection and shows its lobby, and
-  with the mission transfer (`network/mission.md`) it downloads or reuses the mission, loads
-  it and shows the dogfight briefing. Next: the mission's actor ids, mission description
-  files, choosing an aircraft and the messages of a running game;
+  (`formats/ntrk.md`). Dogfight multiplayer over the protocol is done (M7 below); not yet:
+  cooperative missions, the statistics messages and scoreboard, damage to ground objects
+  in multiplayer, and following a server to its next mission without rejoining;
 - AI: `Maneuver` (with the Hs 293, Fritz X and ToKG attacks), `AirGroup`, `ChiefGround`
   formations, bridges and making way, armed vehicles and ships, and the ships' damage model
   are ported;

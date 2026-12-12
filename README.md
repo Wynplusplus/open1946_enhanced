@@ -26,11 +26,12 @@ No game files, decompiled code or key material are part of this repository. Form
 | Effects and sound | Particle effects from `.eff` files for impacts and explosions; engine, gun and explosion sounds from the game's presets (ALSA) |
 | AI and the world | AI flights fly missions (takeoff, waypoints, formation, air combat, level bombing, landing), gunners, anti-aircraft guns, moving ground and naval columns |
 | Menus | Single missions with localized briefings, Pilot Career (static campaigns), dynamic campaigns from the DGen data, Quick Mission Builder, Play Track |
-| More | Mission objectives and results, track recording and playback (own format), multiplayer (own protocol), DeviceLink |
+| Multiplayer | Dogfights with the original game's clients and servers over its protocol: serve, host while flying, join; damage, kills, refly, chat, passwords; OpenIL2's own protocol for other missions |
+| More | Mission objectives and results, track recording and playback (own format), DeviceLink |
 
 Where OpenIL2 uses its own designs instead of the original's code, and what is not reproduced yet
-(original network protocol and `.ntrk` tracks, the runtime's AI maneuvers, the detailed damage
-model, …), is listed in `docs/roadmap.md`.
+(cooperative multiplayer, the runtime's AI maneuvers, the detailed damage model, …), is listed
+in `docs/roadmap.md`.
 
 ## Usage
 
