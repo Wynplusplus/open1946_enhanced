@@ -6,6 +6,8 @@
 mod arming_screen;
 #[path = "menu_controls.rs"]
 mod controls_screen;
+#[path = "menu_credits.rs"]
+mod credits_screen;
 #[path = "menu_difficulty.rs"]
 mod difficulty_screen;
 #[path = "editor.rs"]
@@ -235,6 +237,8 @@ enum Screen {
     SetupSound,
     /// `GUITrainingSelect`.
     Training,
+    /// `GUICredits`.
+    Credits,
 }
 
 /// The dynamic campaign's choices and progress.
@@ -846,6 +850,8 @@ pub struct Menu {
     /// The training tracks (name, title) and the one chosen.
     training: Vec<(String, String)>,
     training_sel: usize,
+    /// `i18n/credits`.
+    credits: HashMap<String, String>,
     /// Windows instead of full screen, for the menus and their flights (`--windowed`).
     windowed: bool,
     /// The flight assist for flights started here (saved in `assist.txt`).
@@ -933,6 +939,7 @@ impl Menu {
             setup_edit: crate::setup::Setup::default(),
             training: Vec::new(),
             training_sel: 0,
+            credits: HashMap::new(),
             windowed: false,
             assist: Assist::load(),
             keys: Vec::new(),
@@ -1159,6 +1166,7 @@ impl Menu {
             Screen::SetupVideo => return self.draw_setup_video(w, h),
             Screen::SetupSound => return self.draw_setup_sound(w, h),
             Screen::Training => return self.draw_training(w, h),
+            Screen::Credits => return self.draw_credits(w, h),
             _ => {}
         }
         if self.screen == Screen::Difficulty {
@@ -1255,6 +1263,7 @@ impl Menu {
                 self.s("setup.info", "Setup")
             }
             Screen::Training => self.s("training.infoSelect", "Training"),
+            Screen::Credits => self.s("credits.info", "Credits"),
         };
         self.hud.text(
             24.0,
@@ -1279,6 +1288,7 @@ impl Menu {
             | Screen::SetupVideo
             | Screen::SetupSound
             | Screen::Training
+            | Screen::Credits
             | Screen::Difficulty => {}
             Screen::Tracks => self.draw_tracks(w, h),
             Screen::Dynamic => self.draw_dynamic(w, h),
@@ -1302,6 +1312,7 @@ impl Menu {
             ("main.Controls", "Controls"),
             ("main.Setup", "Setup"),
             ("main.Training", "Training"),
+            ("main.Credits", "Credits"),
             ("main.Quit", "Quit"),
         ];
         let mut y = h * 0.3;
@@ -1334,6 +1345,7 @@ impl Menu {
                     8 => self.open_controls(),
                     9 => self.screen = Screen::Setup,
                     10 => self.open_training(),
+                    11 => self.open_credits(),
                     _ => std::process::exit(0),
                 }
             }
@@ -1389,11 +1401,7 @@ impl Menu {
             ("main.Training", 376.0, 192.0, Some(11)),
             ("main.PlayTrack", 457.0, 48.0, Some(4)),
         ];
-        let right = [
-            ("main.Pilot", 148.0),
-            ("main.ViewObjects", 376.0),
-            ("main.Credits", 457.0),
-        ];
+        let right = [("main.Pilot", 148.0), ("main.ViewObjects", 376.0)];
         let mut buttons: Vec<(f32, f32, f32, Option<usize>)> = left
             .iter()
             .map(|&(_, y, ty, act)| (56.0, y, ty, act))
@@ -1405,6 +1413,7 @@ impl Menu {
         buttons.push((664.0, 288.0, 48.0, Some(9)));
         buttons.extend(right.iter().map(|&(_, y)| (664.0, y, 48.0, None)));
         buttons.push((664.0, 568.0, 48.0, Some(10)));
+        buttons.push((664.0, 457.0, 48.0, Some(12)));
         for (x, y, ty, act) in buttons {
             let (bx, by) = (px + x1024(x) - size / 2.0, py + y1024(y) - size / 2.0);
             let hover = act.is_some() && cx >= bx && cx <= bx + size && cy >= by && cy <= by + size;
@@ -1489,6 +1498,16 @@ impl Menu {
             "Dogfight (1 on 1)",
             gray,
         );
+        let credits = self.s("main.Credits", "Credits");
+        label(
+            &mut self.hud,
+            x1024(416.0),
+            y1024(457.0),
+            x1024(200.0),
+            2,
+            &credits,
+            gray,
+        );
         let setup = self.s("main.Setup", "Setup");
         label(
             &mut self.hud,
@@ -1544,6 +1563,7 @@ impl Menu {
             Some(9) => self.open_controls(),
             Some(10) => self.screen = Screen::Setup,
             Some(11) => self.open_training(),
+            Some(12) => self.open_credits(),
             _ => {}
         }
     }
@@ -4854,6 +4874,7 @@ impl ApplicationHandler for Menu {
                             | Screen::SetupVideo
                             | Screen::SetupSound
                             | Screen::Training
+                            | Screen::Credits
                     )
                 {
                     if let PhysicalKey::Code(k) = event.physical_key {
@@ -5142,6 +5163,10 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
         "tracks" => Screen::Tracks,
         "difficulty" => Screen::Difficulty,
         "setup" => Screen::Setup,
+        "credits" => {
+            menu.open_credits();
+            Screen::Credits
+        }
         "training" => {
             menu.open_training();
             Screen::Training

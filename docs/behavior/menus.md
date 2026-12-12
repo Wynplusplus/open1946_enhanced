@@ -247,6 +247,13 @@ Network (280) and Misc (328), labels at x 112, a separator at 32,368 (306 wide) 
 - A `GUISwitch16` dial's state *n* points at 135° + 18°·frame (on screen, clockwise from the
   right); a click picks the state whose direction (±9°) it falls in, otherwise the next state.
 
+## Credits
+The right column's Credits lamp (664,457) opens `GUICredits`: a dialog at 0,32 1024×736 with
+the install's `i18n/credits` text (`credits`, localized like the other `i18n` files) in a
+sunken box at 32,32 960×576 that scrolls (wheel, arrows, page keys), Back (lamp 56,672, label
+at 96,648 in grey) and the two lines `copyright1` and `copyright2` in white at 336,640 and
+336,672 (656×32). The original sets the text in `courb10`; OpenIL2 uses the menu font.
+
 ## Training
 The left column's Training lamp (56,376, the green one) opens `GUITrainingSelect`: a dialog at
 64,194 896×412 with a table at 32,32 832×236 (one column, "training.Tracks"; the chosen row in
