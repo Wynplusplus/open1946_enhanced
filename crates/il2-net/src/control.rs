@@ -1,6 +1,7 @@
 //! Spawn messages and the control object (`docs/network/objects.md`).
 
 use crate::channel::{Channel, Control, Msg, OBJ_CONTROL, OBJ_SPAWN};
+use crate::mission::FingerTables;
 
 /// Class name of the control object.
 pub const NET_CONTROL: &str = "com.maddox.rts.NetControl";
@@ -98,11 +99,19 @@ pub enum ServerEvent {
     Approved,
     /// The client closed the channel.
     Closed(Option<String>),
+    /// We refused the client (a wrong password three times); the refusal is queued.
+    Refused(String),
     /// Anything else, for the caller.
     Other(Msg),
 }
 
-/// Server side of opening a channel, for a server without a password.
+/// The answer to a password challenge `SP <key>`: `SP ` and the 64-bit fingerprint of the
+/// key's text, then of the password, in decimal (`docs/network/objects.md`).
+pub fn password_answer(t: &FingerTables, key: &str, password: &str) -> String {
+    format!("SP {}", t.inc_long(t.inc_long(0, key), password))
+}
+
+/// Server side of opening a channel.
 #[derive(Debug)]
 pub struct ServerControl {
     /// Our control object's id (255 or above).
@@ -110,6 +119,11 @@ pub struct ServerControl {
     pub approved: bool,
     /// Objects spawned to the client once it is approved, in order.
     pub objects: Vec<Spawn>,
+    /// The server's password, and the fingerprint tables to check answers with.
+    pub password: Option<(String, FingerTables)>,
+    /// The challenge's key and the answers so far.
+    key: i64,
+    tries: u8,
 }
 
 impl ServerControl {
@@ -118,7 +132,40 @@ impl ServerControl {
             id,
             approved: false,
             objects: Vec::new(),
+            password: None,
+            key: 0,
+            tries: 0,
         }
+    }
+
+    fn challenge(&mut self, ch: &mut Channel) {
+        self.key = (std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |d| d.as_nanos()) as i64
+            ^ (self.tries as i64) << 40)
+            & 0x7fff_ffff_ffff;
+        let req = ControlMsg {
+            cmd: CTL_REQUEST,
+            channel: -1,
+            text: Some(format!("SP {}", self.key)),
+            host: 0,
+        };
+        ch.send_guaranteed(self.id | 0x8000, req.encode());
+    }
+
+    fn approve(&mut self, ch: &mut Channel) -> ServerEvent {
+        self.approved = true;
+        let ask = ControlMsg {
+            cmd: CTL_ASK,
+            channel: -1,
+            text: None,
+            host: 0,
+        };
+        ch.send_guaranteed(self.id | 0x8000, ask.encode());
+        for o in &self.objects {
+            ch.send_guaranteed(OBJ_SPAWN, o.encode());
+        }
+        ServerEvent::Approved
     }
 
     pub fn on_message(&mut self, ch: &mut Channel, m: Msg) -> ServerEvent {
@@ -146,18 +193,31 @@ impl ServerControl {
         } else if m.obj == self.id {
             if let Some(c) = ControlMsg::parse(&m.body) {
                 if c.cmd == CTL_NEW_CLIENT && c.host == 0 && !self.approved {
-                    self.approved = true;
-                    let ask = ControlMsg {
-                        cmd: CTL_ASK,
-                        channel: -1,
-                        text: None,
-                        host: 0,
-                    };
-                    ch.send_guaranteed(self.id | 0x8000, ask.encode());
-                    for o in &self.objects {
-                        ch.send_guaranteed(OBJ_SPAWN, o.encode());
+                    if self.password.is_some() {
+                        self.challenge(ch);
+                        return ServerEvent::Other(m);
                     }
-                    return ServerEvent::Approved;
+                    return self.approve(ch);
+                }
+                if c.cmd == CTL_ANSWER && !self.approved {
+                    if let Some((pw, t)) = &self.password {
+                        let want = password_answer(t, &self.key.to_string(), pw);
+                        if c.text.as_deref().map(str::trim) == Some(want.as_str()) {
+                            return self.approve(ch);
+                        }
+                        self.tries += 1;
+                        if self.tries >= 3 {
+                            let nak = ControlMsg {
+                                cmd: CTL_NAK,
+                                channel: -1,
+                                text: Some("bad password".into()),
+                                host: 0,
+                            };
+                            ch.send_guaranteed(self.id | 0x8000, nak.encode());
+                            return ServerEvent::Refused("bad password".into());
+                        }
+                        self.challenge(ch);
+                    }
                 }
             }
         }

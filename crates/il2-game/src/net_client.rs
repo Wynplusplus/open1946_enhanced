@@ -6,9 +6,12 @@ use crate::net_server::{aircraft_classes, born_places, properties, GameEvent, Li
 use il2_net::aircraft::AircraftSpawn;
 use il2_net::channel::{Channel, Control, Incoming, Msg, OBJ_CONTROL, OBJ_DESTROY, OBJ_SPAWN};
 use il2_net::control::{
-    class_id, ControlMsg, Spawn, CTL_ASK, CTL_NAK, CTL_NEW_CLIENT, CTL_REQUEST, NET_CONTROL,
+    class_id, ControlMsg, Spawn, CTL_ANSWER, CTL_ASK, CTL_NAK, CTL_NEW_CLIENT, CTL_REQUEST,
+    NET_CONTROL,
 };
-use il2_net::mission::{SectFile, MISSION, M_ACTORS, M_ACTORS_DONE, M_HELLO, M_SEND, M_SENT};
+use il2_net::mission::{
+    FingerTables, SectFile, MISSION, M_ACTORS, M_ACTORS_DONE, M_HELLO, M_SEND, M_SENT,
+};
 use il2_net::objects::{UserSpawn, NET_SERVER_PARAMS, NET_USER};
 use il2_net::relay::{ChatMsg, CHAT};
 use il2_net::{ChannelKey, Oob, VERSION};
@@ -64,6 +67,8 @@ pub struct Client {
     events: Vec<GameEvent>,
     closed: Option<String>,
     seen: HashSet<i32>,
+    password: Option<String>,
+    fingers: Option<FingerTables>,
 }
 
 impl Client {
@@ -73,9 +78,11 @@ impl Client {
         fms: &il2_data::FlightModels,
         addr: &str,
         name: &str,
+        password: Option<&str>,
         log: bool,
     ) -> Result<Client, String> {
         let classes = il2_data::Classes::new(vfs, &fms.keys);
+        let fingers = classes.finger_tables().map(|(a, b)| FingerTables { a, b });
         let key_table = classes
             .net_key_table()
             .ok_or("no network key table in the install")?;
@@ -165,6 +172,8 @@ impl Client {
             events: Vec::new(),
             closed: None,
             seen: HashSet::new(),
+            password: password.map(str::to_owned),
+            fingers,
         };
         say!(
             c,
@@ -369,7 +378,24 @@ impl Client {
             }
             CTL_NAK => self.closed = Some(m.text.unwrap_or("refused".into())),
             CTL_REQUEST => {
-                self.closed = Some("the server wants a password (not supported yet)".into())
+                // The password challenge: `SP <key>`.
+                let text = m.text.unwrap_or_default();
+                let key = text.strip_prefix("SP ").map(str::trim);
+                match (key, &self.password, &self.fingers, self.control) {
+                    (Some(key), Some(pw), Some(t), Some(obj)) => {
+                        let answer = ControlMsg {
+                            cmd: CTL_ANSWER,
+                            channel: -1,
+                            text: Some(il2_net::control::password_answer(t, key, pw)),
+                            host: 0,
+                        };
+                        self.ch.send_guaranteed(obj, answer.encode());
+                    }
+                    (Some(_), None, _, _) => {
+                        self.closed = Some("the server wants a password (--password)".into())
+                    }
+                    _ => say!(self, "control request {text:?}"),
+                }
             }
             _ => {}
         }

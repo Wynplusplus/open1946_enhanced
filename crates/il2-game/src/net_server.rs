@@ -211,6 +211,9 @@ pub struct Server {
     name: String,
     /// Chat notice texts by key (`i18n/netmessages.properties`).
     texts: HashMap<String, String>,
+    /// The password clients must answer for (`--password`), with the tables to check it.
+    password: Option<String>,
+    fingers: FingerTables,
     start: Instant,
     pub log: bool,
 }
@@ -249,7 +252,8 @@ impl Server {
             .map_err(|e| format!("{path}: {e}"))?;
         let text = String::from_utf8_lossy(&text).into_owned();
         let file = SectFile::parse(&text);
-        let finger = file.finger(&FingerTables { a, b });
+        let fingers = FingerTables { a, b };
+        let finger = file.finger(&fingers);
         let time_of_day = file
             .section("MAIN")
             .and_then(|l| l.iter().find(|(k, _)| k == "TIME"))
@@ -287,6 +291,8 @@ impl Server {
             next_client: 0,
             log_filtered: false,
             name: name.to_owned(),
+            password: None,
+            fingers,
             texts: vfs
                 .read("i18n/netmessages.properties")
                 .map(|d| properties(&String::from_utf8_lossy(&d)))
@@ -319,7 +325,13 @@ impl Server {
             Spawn {
                 class: class_id(NET_SERVER_PARAMS),
                 id: ID_PARAMS,
-                data: ServerParams::dedicated(ID_USER | 0x8000, &self.name, 32).encode(),
+                data: {
+                    let mut p = ServerParams::dedicated(ID_USER | 0x8000, &self.name, 32);
+                    if self.password.is_some() {
+                        p.flags |= il2_net::objects::FLAG_PROTECTED;
+                    }
+                    p.encode()
+                },
             },
             Spawn {
                 class: class_id(CHAT),
@@ -487,6 +499,7 @@ impl Server {
                 let key = ChannelKey::derive(c.stamp, c.server_id, c.client_id, &self.key_table);
                 let mut ctl = ServerControl::new(ID_CONTROL);
                 ctl.objects = self.server_objects();
+                ctl.password = self.password.clone().map(|p| (p, self.fingers.clone()));
                 self.next_client += 1;
                 say!(self, "{from} joins as client {}", self.next_client);
                 self.clients.push(Client {
@@ -536,6 +549,16 @@ impl Server {
                     }
                     ServerEvent::Closed(r) => {
                         say!(self, "client {cid} left: {r:?}");
+                        self.drop_client(cid);
+                    }
+                    ServerEvent::Refused(r) => {
+                        say!(self, "client {cid} refused: {r}");
+                        // The refusal goes out before the channel does.
+                        let now = self.ms();
+                        let c = &mut self.clients[i];
+                        if let Some(p) = c.ch.poll(now) {
+                            let _ = self.sock.send_to(&p, c.addr);
+                        }
                         self.drop_client(cid);
                     }
                     e => say!(self, "client {cid}: {e:?}"),
@@ -944,6 +967,11 @@ impl Server {
         self.send(out);
     }
 
+    /// Clients must give this password to join (`None`: anyone may).
+    pub fn set_password(&mut self, password: Option<String>) {
+        self.password = password.filter(|p| !p.is_empty());
+    }
+
     /// A notice's text: its translation with `{0}`, `{1}` filled in (the key itself when the
     /// game has no translation).
     fn translate(&self, key: &str, params: &[String]) -> String {
@@ -1053,7 +1081,13 @@ fn actor_ids(vfs: &il2_vfs::Vfs, fms: &il2_data::FlightModels, text: &str) -> Ve
 }
 
 /// `--serve`: runs the server until interrupted.
-pub fn run(vfs: &il2_vfs::Vfs, fms: &il2_data::FlightModels, port: u16, mission: &str) -> ! {
+pub fn run(
+    vfs: &il2_vfs::Vfs,
+    fms: &il2_data::FlightModels,
+    port: u16,
+    mission: &str,
+    password: Option<String>,
+) -> ! {
     let mut s = match Server::open(vfs, fms, port, mission, "OpenIL2") {
         Ok(s) => s,
         Err(e) => {
@@ -1061,6 +1095,7 @@ pub fn run(vfs: &il2_vfs::Vfs, fms: &il2_data::FlightModels, port: u16, mission:
             std::process::exit(1)
         }
     };
+    s.set_password(password);
     println!("serving {mission} on UDP port {port}");
     loop {
         s.poll();

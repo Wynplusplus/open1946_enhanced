@@ -107,6 +107,10 @@ struct Args {
     /// Pilot name in multiplayer.
     #[arg(long)]
     name: Option<String>,
+    /// Multiplayer over the original protocol: the server's password (hosting: clients must
+    /// give it; joining: the one to give).
+    #[arg(long)]
+    password: Option<String>,
     /// With `--join`: the game uses the original's protocol (an original game's server, or
     /// OpenIL2 hosting a dogfight mission).
     #[arg(long)]
@@ -3574,7 +3578,7 @@ fn main() {
             .clone()
             .unwrap_or_else(|| fail("--serve needs --mission"));
         let m = m.trim_start_matches("Missions/").to_owned();
-        net_server::run(&vfs, &fms, port, &m);
+        net_server::run(&vfs, &fms, port, &m, args.password.clone());
     }
     if args.survey {
         survey(&vfs, &fms);
@@ -3640,6 +3644,7 @@ fn main() {
             args.army,
             &args.aircraft,
             &loadout,
+            args.password.as_deref(),
         )
         .unwrap_or_else(|e| fail(e));
         args.mission = Some(path.to_string_lossy().into_owned());
@@ -3677,6 +3682,7 @@ fn main() {
             args.army,
             &args.aircraft,
             &loadout,
+            args.password.as_deref(),
         )
         .unwrap_or_else(|e| fail(e));
         net_conn = Some(n);

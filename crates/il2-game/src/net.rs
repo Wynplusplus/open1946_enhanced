@@ -206,9 +206,11 @@ impl Net {
         army: u8,
         key: &str,
         loadout: &str,
+        password: Option<&str>,
     ) -> Result<Net, String> {
         let mut server = crate::net_server::Server::open(vfs, fms, port, mission, name)?;
         server.log = std::env::var_os("IL2_NET_LOG").is_some();
+        server.set_password(password.map(str::to_owned));
         eprintln!("net: hosting {mission} on port {port} (original protocol)");
         Ok(Net::original(Box::new(server), name, army, key, loadout))
     }
@@ -224,9 +226,10 @@ impl Net {
         army: u8,
         key: &str,
         loadout: &str,
+        password: Option<&str>,
     ) -> Result<(Net, std::path::PathBuf), String> {
         let log = std::env::var_os("IL2_NET_LOG").is_some();
-        let client = crate::net_client::Client::join(vfs, fms, addr, name, log)?;
+        let client = crate::net_client::Client::join(vfs, fms, addr, name, password, log)?;
         let dir = std::env::temp_dir().join("openil2-net");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let file: String = client

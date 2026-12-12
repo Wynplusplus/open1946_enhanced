@@ -40,10 +40,15 @@ Commands: `0` new client, `1` ask (approved), `2` nak (refused, the string is th
 2. The server spawns its control object to the client (no class data).
 3. The client's mirror checks in: command `0`, channel −1, no string, reference 0.
 4. A server without a password approves at once: command `1`, channel −1, reference 0, sent
-   from its control object. (A protected server instead sends a request
-   `SP <number>` and expects an answer `SP <n>`, where `n` is the runtime's 64-bit
-   fingerprint of the number and then of the password; three wrong answers end with a nak
-   "bad password". Not yet implemented.)
+   from its control object. A protected server (flag `128` in its parameters) instead sends a
+   request (`3`, channel −1, text `SP <key>`, reference 0) with a fresh number as the key. The
+   client answers (`4`, channel −1, `SP <n>`, reference 0), where `n` is the runtime's 64-bit
+   fingerprint (`mission.md`) started from 0 over the key's decimal text and continued over
+   the password, written as a signed decimal. A right answer is approved; a wrong one gets a
+   new request with a new key, and the third wrong one a nak "bad password". The original
+   client shows a password box when the request arrives. Verified both ways: the original
+   client gets into OpenIL2's protected server with the right password, and OpenIL2's client
+   is refused with a wrong one.
 5. Both sides now replicate their objects to each other. The client first spawns its user
    object (`com.maddox.il2.net.NetUser`), data: name (length-prefixed string), birth place
    (1, 255 = none), seat (1, 255 = none), first channel id (2), track writer (1, 0/1).
