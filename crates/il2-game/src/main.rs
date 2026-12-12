@@ -28,6 +28,7 @@ mod mission_objects;
 mod mouse_aim;
 mod net;
 mod net_actors;
+mod net_client;
 mod net_server;
 mod ntrk_play;
 mod objectives;
@@ -106,6 +107,10 @@ struct Args {
     /// Pilot name in multiplayer.
     #[arg(long)]
     name: Option<String>,
+    /// With `--join`: the game uses the original's protocol (an original game's server, or
+    /// OpenIL2 hosting a dogfight mission).
+    #[arg(long)]
+    original: bool,
     /// Side in a multiplayer dogfight: 1 red, 2 blue (picks the born place).
     #[arg(long, default_value_t = 1)]
     army: u8,
@@ -3591,7 +3596,21 @@ fn main() {
         .name
         .clone()
         .unwrap_or_else(|| std::env::var("USER").unwrap_or_else(|_| "pilot".into()));
-    if let Some(addr) = args.join.clone() {
+    if let (Some(addr), true) = (args.join.clone(), args.original) {
+        let loadout = args.loadout.clone().unwrap_or_else(|| "default".into());
+        let (n, path) = net::Net::join_original(
+            &vfs,
+            &fms,
+            &addr,
+            &pilot,
+            args.army,
+            &args.aircraft,
+            &loadout,
+        )
+        .unwrap_or_else(|e| fail(e));
+        args.mission = Some(path.to_string_lossy().into_owned());
+        net_conn = Some(n);
+    } else if let Some(addr) = args.join.clone() {
         let (n, options) =
             net::Net::join(&addr, &pilot, &args.aircraft, 1).unwrap_or_else(|e| fail(e));
         let old = std::mem::replace(

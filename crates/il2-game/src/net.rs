@@ -58,7 +58,7 @@ enum Role {
 
 /// Our side of an original-protocol game.
 struct Original {
-    server: crate::net_server::Server,
+    server: Box<dyn crate::net_server::Link>,
     army: u8,
     /// Our aircraft's class (`air.A_20C`) and loadout.
     key: String,
@@ -80,9 +80,7 @@ struct Original {
     test_hits: Vec<(u16, f64)>,
 }
 
-/// Our aircraft as its owner names it in references, and the type bit for messages to an
-/// aircraft's owner (`docs/network/relay.md`).
-const OWN_REF: [u8; 2] = [0x80, 0x01];
+/// The type bit for messages to an aircraft's owner (`docs/network/relay.md`).
 const TO_OWNER: u8 = 0x80;
 
 /// Seconds between our updates over the original protocol (its pilots send about 60 a second).
@@ -212,7 +210,60 @@ impl Net {
         let mut server = crate::net_server::Server::open(vfs, fms, port, mission, name)?;
         server.log = std::env::var_os("IL2_NET_LOG").is_some();
         eprintln!("net: hosting {mission} on port {port} (original protocol)");
-        Ok(Net {
+        Ok(Net::original(Box::new(server), name, army, key, loadout))
+    }
+
+    /// Joins an original-protocol game at `addr` (an original game's server, or OpenIL2
+    /// hosting a dogfight). Returns the connection and the received mission, saved to a file.
+    #[allow(clippy::too_many_arguments)]
+    pub fn join_original(
+        vfs: &Vfs,
+        fms: &il2_data::FlightModels,
+        addr: &str,
+        name: &str,
+        army: u8,
+        key: &str,
+        loadout: &str,
+    ) -> Result<(Net, std::path::PathBuf), String> {
+        let log = std::env::var_os("IL2_NET_LOG").is_some();
+        let client = crate::net_client::Client::join(vfs, fms, addr, name, log)?;
+        let dir = std::env::temp_dir().join("openil2-net");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let file: String = client
+            .mission_name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '.' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let path = dir.join(if file.is_empty() {
+            "mission.mis".into()
+        } else {
+            file
+        });
+        std::fs::write(&path, client.mission_text()).map_err(|e| e.to_string())?;
+        eprintln!(
+            "net: joined {addr}, mission {} (original protocol)",
+            client.mission_name
+        );
+        Ok((
+            Net::original(Box::new(client), name, army, key, loadout),
+            path,
+        ))
+    }
+
+    fn original(
+        server: Box<dyn crate::net_server::Link>,
+        name: &str,
+        army: u8,
+        key: &str,
+        loadout: &str,
+    ) -> Net {
+        Net {
             socket: None,
             role: Role::Original(Box::new(Original {
                 server,
@@ -236,7 +287,7 @@ impl Net {
             last_bullet: 0,
             pending_fire: Vec::new(),
             peers_info: HashMap::new(),
-        })
+        }
     }
 
     /// We fly a new aircraft: the old one leaves the game, the new one joins with our next
@@ -481,7 +532,7 @@ impl Net {
                 return;
             };
             o.server.poll();
-            std::mem::take(&mut o.server.events)
+            o.server.take_events()
         };
         use crate::net_server::GameEvent;
         for e in news {
@@ -549,7 +600,11 @@ impl Net {
                         Some(9) => rm.airframe.cut_part(&mut rm.sim, il2_fm::damage::CF),
                         Some(10) if body.len() >= 3 => {
                             let killer = u16::from_be_bytes([body[1], body[2]]);
-                            let by = if killer == 1 {
+                            let own = match &self.role {
+                                Role::Original(o) => o.server.own_local(),
+                                _ => 0,
+                            };
+                            let by = if killer == own {
                                 Some(self.name.clone())
                             } else {
                                 match &self.role {
@@ -719,9 +774,7 @@ impl Net {
                     while left > 0 {
                         let n = left.min(4);
                         left -= n;
-                        let mut m = vec![TO_OWNER | 6, n as u8 | 2 << 4, part];
-                        m.extend_from_slice(&OWN_REF);
-                        hits.push((r.id as u16, m));
+                        hits.push((r.id as u16, vec![TO_OWNER | 6, n as u8 | 2 << 4, part]));
                     }
                 }
             }
@@ -735,13 +788,14 @@ impl Net {
                         return true;
                     }
                     if let Some(part) = part {
-                        let mut m = vec![TO_OWNER | 6, 4 | 2 << 4, part];
-                        m.extend_from_slice(&OWN_REF);
-                        hits.push((gid, m));
+                        hits.push((gid, vec![TO_OWNER | 6, 4 | 2 << 4, part]));
                     }
                     false
                 });
-                for (gid, m) in hits {
+                // The shooter: our aircraft, as we name our own objects when sending.
+                let shooter = (o.server.own_local() | 0x8000).to_be_bytes();
+                for (gid, mut m) in hits {
+                    m.extend_from_slice(&shooter);
                     o.server.to_aircraft(gid, &m);
                 }
             }
@@ -827,6 +881,7 @@ impl Net {
     pub fn bye(&mut self) {
         if let Role::Original(o) = &mut self.role {
             o.server.land_own();
+            o.server.leave();
             o.server.poll();
             return;
         }

@@ -1,0 +1,563 @@
+//! Joining an original-protocol game (an original game's server, or OpenIL2 hosting a
+//! dogfight): the client's side of `docs/network/handshake.md`, `objects.md`, `mission.md`
+//! and `relay.md`.
+
+use crate::net_server::{aircraft_classes, born_places, properties, GameEvent, Link};
+use il2_net::aircraft::AircraftSpawn;
+use il2_net::channel::{Channel, Control, Incoming, Msg, OBJ_CONTROL, OBJ_DESTROY, OBJ_SPAWN};
+use il2_net::control::{
+    class_id, ControlMsg, Spawn, CTL_ASK, CTL_NAK, CTL_NEW_CLIENT, CTL_REQUEST, NET_CONTROL,
+};
+use il2_net::mission::{SectFile, MISSION, M_ACTORS, M_ACTORS_DONE, M_HELLO, M_SEND, M_SENT};
+use il2_net::objects::{UserSpawn, NET_SERVER_PARAMS, NET_USER};
+use il2_net::relay::{ChatMsg, CHAT};
+use il2_net::{ChannelKey, Oob, VERSION};
+use std::collections::{HashMap, HashSet};
+use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+use std::time::{Duration, Instant};
+
+/// Our user object's id.
+const USER_ID: u16 = 256;
+/// Our channel id (the joining side's are even).
+const CLIENT_ID: i32 = 2;
+
+macro_rules! say {
+    ($c:expr, $($t:tt)*) => {
+        if $c.log {
+            eprintln!("{:8.3} {}", $c.start.elapsed().as_secs_f64(), format!($($t)*));
+        }
+    };
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Our end of a joined game.
+pub struct Client {
+    sock: UdpSocket,
+    server: SocketAddr,
+    ch: Channel,
+    start: Instant,
+    name: String,
+    pub log: bool,
+    control: Option<u16>,
+    ready_sent: bool,
+    /// User objects (the server's ids) and their names; the first is the server's own.
+    users: HashMap<u16, String>,
+    mission_obj: Option<u16>,
+    mission_parts: Vec<Vec<u8>>,
+    mission: Option<SectFile>,
+    /// The mission's path under `Missions/` as the server named it.
+    pub mission_name: String,
+    /// The actor list arrived and we told the server we loaded.
+    loaded: bool,
+    chat_obj: Option<u16>,
+    born_reply: Option<(u8, i32)>,
+    classes: HashMap<i32, (String, String)>,
+    /// Other pilots' aircraft (the server's ids) and who flies them.
+    aircraft: HashMap<u16, String>,
+    /// Our aircraft's id, while it flies; the next id to use.
+    own: Option<u16>,
+    next_id: u16,
+    texts: HashMap<String, String>,
+    events: Vec<GameEvent>,
+    closed: Option<String>,
+    seen: HashSet<i32>,
+}
+
+impl Client {
+    /// Joins the game at `addr` as `name` and waits until the mission has arrived.
+    pub fn join(
+        vfs: &il2_vfs::Vfs,
+        fms: &il2_data::FlightModels,
+        addr: &str,
+        name: &str,
+        log: bool,
+    ) -> Result<Client, String> {
+        let classes = il2_data::Classes::new(vfs, &fms.keys);
+        let key_table = classes
+            .net_key_table()
+            .ok_or("no network key table in the install")?;
+        let server = addr
+            .to_socket_addrs()
+            .map_err(|e| format!("{addr}: {e}"))?
+            .next()
+            .ok_or(format!("{addr}: no address"))?;
+        let sock = UdpSocket::bind(("0.0.0.0", 0)).map_err(|e| e.to_string())?;
+        sock.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let stamp = (std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |d| d.as_millis()) as i32)
+            & 0x7fff_ffff;
+        let connect = Oob::Connect {
+            version: VERSION.into(),
+            client_id: CLIENT_ID,
+            stamp,
+        }
+        .encode();
+        // Ask every half second until the server answers (30 s at most).
+        let t0 = Instant::now();
+        let mut asked: Option<Instant> = None;
+        let mut buf = [0u8; 65536];
+        let server_id = loop {
+            if t0.elapsed() > Duration::from_secs(30) {
+                return Err(format!("joining {addr}: no answer"));
+            }
+            if asked.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
+                let _ = sock.send_to(&connect, server);
+                asked = Some(Instant::now());
+            }
+            match sock.recv_from(&mut buf) {
+                Ok((n, from)) if from == server => match Oob::decode(&buf[..n]) {
+                    Some(Oob::Connected {
+                        version,
+                        client_id,
+                        stamp: s,
+                        server_id,
+                    }) if version == VERSION && client_id == CLIENT_ID && s == stamp => {
+                        break server_id;
+                    }
+                    Some(Oob::Reject { reason, .. }) => {
+                        return Err(format!("{addr} refused: {reason}"));
+                    }
+                    _ => {}
+                },
+                _ => std::thread::sleep(Duration::from_millis(10)),
+            }
+        };
+        let key = ChannelKey::derive(stamp, server_id, CLIENT_ID, &key_table);
+        let mut ch = Channel::new(CLIENT_ID as u16, server_id as u16, 7, key, 0);
+        ch.send_guaranteed(
+            OBJ_CONTROL,
+            Control::RequestCreating {
+                flags: 7,
+                speed_milli: 25000,
+                control: Some(0),
+            }
+            .encode(),
+        );
+        let mut c = Client {
+            sock,
+            server,
+            ch,
+            start: t0,
+            name: name.to_owned(),
+            log,
+            control: None,
+            ready_sent: false,
+            users: HashMap::new(),
+            mission_obj: None,
+            mission_parts: Vec::new(),
+            mission: None,
+            mission_name: String::new(),
+            loaded: false,
+            chat_obj: None,
+            born_reply: None,
+            classes: aircraft_classes(vfs),
+            aircraft: HashMap::new(),
+            own: None,
+            next_id: USER_ID,
+            texts: vfs
+                .read("i18n/netmessages.properties")
+                .map(|d| properties(&String::from_utf8_lossy(&d)))
+                .unwrap_or_default(),
+            events: Vec::new(),
+            closed: None,
+            seen: HashSet::new(),
+        };
+        say!(
+            c,
+            "joined {addr} as channel {CLIENT_ID} (server {server_id})"
+        );
+        let t1 = Instant::now();
+        while !c.loaded {
+            if let Some(r) = &c.closed {
+                return Err(format!("{addr}: {r}"));
+            }
+            if t1.elapsed() > Duration::from_secs(120) {
+                return Err(format!("{addr}: no mission"));
+            }
+            c.poll_net();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(c)
+    }
+
+    /// The mission as text.
+    pub fn mission_text(&self) -> String {
+        self.mission
+            .as_ref()
+            .map(|m| m.to_text())
+            .unwrap_or_default()
+    }
+
+    fn ms(&self) -> u64 {
+        self.start.elapsed().as_millis() as u64
+    }
+
+    fn poll_net(&mut self) {
+        let mut buf = [0u8; 65536];
+        while let Ok((n, from)) = self.sock.recv_from(&mut buf) {
+            if from != self.server || Oob::decode(&buf[..n]).is_some() {
+                continue;
+            }
+            let now = self.ms();
+            match self.ch.receive(now, &buf[..n]) {
+                Ok(msgs) => {
+                    for m in msgs {
+                        self.incoming(m);
+                    }
+                }
+                Err(e) => say!(self, "bad packet: {e:?}"),
+            }
+        }
+        let now = self.ms();
+        if let Some(p) = self.ch.poll(now) {
+            let _ = self.sock.send_to(&p, self.server);
+        }
+        if self.ch.timed_out(now) && self.closed.is_none() {
+            self.closed = Some("timeout".into());
+            self.events
+                .push(GameEvent::Message("Connection to the server lost".into()));
+        }
+    }
+
+    fn incoming(&mut self, m: Incoming) {
+        match m {
+            Incoming::Filtered(f) => {
+                let id = f.obj & 0x7fff;
+                if f.obj & 0x8000 != 0 && self.aircraft.contains_key(&id) {
+                    if let Some(update) = il2_formats::ntrk_play::NetUpdate::parse(&f.body) {
+                        self.events.push(GameEvent::Update { gid: id, update });
+                    }
+                }
+            }
+            Incoming::Guaranteed(m) => self.guaranteed(m),
+        }
+    }
+
+    fn guaranteed(&mut self, m: Msg) {
+        match m.obj {
+            OBJ_CONTROL => {
+                if let Some(Control::Close(r)) = Control::parse(&m.body) {
+                    let r = r.filter(|r| !r.is_empty()).unwrap_or("closed".into());
+                    self.events
+                        .push(GameEvent::Message(format!("Disconnected: {r}")));
+                    self.closed = Some(r);
+                }
+            }
+            OBJ_SPAWN => {
+                if let Some(s) = Spawn::parse(&m.body) {
+                    self.spawn(s);
+                }
+            }
+            OBJ_DESTROY if m.body.len() >= 2 => {
+                let r = u16::from_be_bytes([m.body[m.body.len() - 2], m.body[m.body.len() - 1]]);
+                let id = r & 0x7fff;
+                if self.aircraft.remove(&id).is_some() {
+                    self.events.push(GameEvent::Gone { gid: id });
+                }
+                self.users.remove(&id);
+            }
+            o if o & 0x8000 != 0 => {
+                let id = o & 0x7fff;
+                if Some(id) == self.control {
+                    self.control_msg(&m.body);
+                } else if Some(id) == self.mission_obj {
+                    self.mission_msg(&m.body);
+                } else if Some(id) == self.chat_obj {
+                    self.chat(&m.body);
+                } else if self.aircraft.contains_key(&id) {
+                    self.events.push(GameEvent::Remote {
+                        gid: id,
+                        body: m.body,
+                    });
+                }
+            }
+            USER_ID => {
+                // The server's answer to our born place: the place and our parking spot.
+                if m.body.len() >= 6 && m.body[0] == 3 {
+                    let stay = i32::from_be_bytes([m.body[2], m.body[3], m.body[4], m.body[5]]);
+                    say!(self, "born place {}: parking spot {stay}", m.body[1]);
+                    self.born_reply = Some((m.body[1], stay));
+                }
+            }
+            o if Some(o) == self.own => {
+                say!(self, "to our aircraft: {}", hex(&m.body));
+                self.events.push(GameEvent::ToOwn(m.body));
+            }
+            o => say!(self, "guaranteed {o:#06x}: {}", hex(&m.body)),
+        }
+    }
+
+    fn spawn(&mut self, s: Spawn) {
+        let c = s.class;
+        if c == class_id(NET_CONTROL) {
+            self.control = Some(s.id);
+            let check_in = ControlMsg {
+                cmd: CTL_NEW_CLIENT,
+                channel: -1,
+                text: None,
+                host: 0,
+            };
+            self.ch.send_guaranteed(s.id, check_in.encode());
+        } else if c == class_id(NET_USER) {
+            if let Some(u) = UserSpawn::parse(&s.data) {
+                say!(self, "user {} is {:?}", s.id, u.name);
+                self.users.insert(s.id, u.name);
+            }
+        } else if c == class_id(NET_SERVER_PARAMS) {
+            if !self.ready_sent {
+                self.ch.send_guaranteed(USER_ID | 0x8000, vec![1]);
+                self.ready_sent = true;
+            }
+        } else if c == class_id(MISSION) {
+            self.mission_obj = Some(s.id);
+            self.ch.send_guaranteed(s.id, vec![M_HELLO]);
+        } else if c == class_id(CHAT) {
+            self.chat_obj = Some(s.id);
+        } else if let Some((name, key)) = self.classes.get(&c).cloned() {
+            if let Some(spawn) = AircraftSpawn::parse(&s.data) {
+                let pilot = self
+                    .users
+                    .get(&(spawn.user & 0x7fff))
+                    .cloned()
+                    .unwrap_or_else(|| spawn.name.clone());
+                say!(self, "{pilot} flies {name} as {}", s.id);
+                self.aircraft.insert(s.id, pilot.clone());
+                self.events.push(GameEvent::Added {
+                    gid: s.id,
+                    pilot,
+                    key,
+                    spawn,
+                });
+            }
+        } else if self.seen.insert(c) {
+            say!(self, "spawn of class {c:#x} as {}", s.id);
+        }
+    }
+
+    fn control_msg(&mut self, body: &[u8]) {
+        let Some(m) = ControlMsg::parse(body) else {
+            return;
+        };
+        match m.cmd {
+            CTL_ASK => {
+                say!(self, "approved");
+                let user = UserSpawn {
+                    name: self.name.clone(),
+                    born_place: None,
+                    place: None,
+                    first_channel: 0,
+                    track_writer: false,
+                    path: Vec::new(),
+                };
+                let spawn = Spawn {
+                    class: class_id(NET_USER),
+                    id: USER_ID,
+                    data: user.encode(),
+                };
+                self.ch.send_guaranteed(OBJ_SPAWN, spawn.encode());
+            }
+            CTL_NAK => self.closed = Some(m.text.unwrap_or("refused".into())),
+            CTL_REQUEST => {
+                self.closed = Some("the server wants a password (not supported yet)".into())
+            }
+            _ => {}
+        }
+    }
+
+    fn mission_msg(&mut self, body: &[u8]) {
+        let Some(obj) = self.mission_obj else { return };
+        match body.first().copied() {
+            Some(M_HELLO) => {
+                let n = body.get(1).copied().unwrap_or(0) as usize;
+                self.mission_name =
+                    String::from_utf8_lossy(body.get(2..2 + n).unwrap_or(&[])).into_owned();
+                say!(self, "mission {}", self.mission_name);
+                // Always fetch it: the server's copy is the one that counts.
+                self.ch.send_guaranteed(obj, vec![M_SEND]);
+            }
+            Some(M_SEND) => self.mission_parts.push(body.to_vec()),
+            Some(M_SENT) => {
+                self.mission = SectFile::from_stream(&self.mission_parts);
+                self.ch.send_guaranteed(obj, vec![M_ACTORS]);
+            }
+            Some(M_ACTORS_DONE) => {
+                self.loaded = true;
+                self.ch.send_guaranteed(obj, vec![M_ACTORS_DONE]);
+            }
+            Some(20) => self
+                .events
+                .push(GameEvent::Message("The mission has ended".into())),
+            _ => {}
+        }
+    }
+
+    fn chat(&mut self, body: &[u8]) {
+        let Some(m) = ChatMsg::parse(body) else {
+            return;
+        };
+        let refs: Vec<u16> = body[body.len() - 2 * m.refs..]
+            .chunks(2)
+            .map(|r| u16::from_be_bytes([r[0], r[1]]) & 0x7fff)
+            .collect();
+        let user = |r: Option<&u16>| {
+            r.and_then(|r| self.users.get(r))
+                .cloned()
+                .unwrap_or_default()
+        };
+        let line = match (m.flags & 14) >> 1 {
+            0 => format!("{}: {}", user(refs.first()), m.text),
+            mode @ (2 | 3) => {
+                let names: Vec<String> = refs
+                    .iter()
+                    .skip(1)
+                    .take(mode as usize - 1)
+                    .map(|r| user(Some(r)))
+                    .collect();
+                self.translate(&m.text, &names)
+            }
+            _ => self.translate(&m.text, &m.strings),
+        };
+        say!(self, "chat: {line}");
+        self.events.push(GameEvent::Message(line));
+    }
+
+    fn translate(&self, key: &str, params: &[String]) -> String {
+        let mut t = self
+            .texts
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| key.to_owned());
+        for (i, p) in params.iter().enumerate() {
+            t = t.replace(&format!("{{{i}}}"), p);
+        }
+        t.replace("''", "'")
+    }
+}
+
+impl Link for Client {
+    fn poll(&mut self) {
+        self.poll_net();
+    }
+
+    fn take_events(&mut self) -> Vec<GameEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// Asks the server for a spot at the born place and waits for the answer (10 s at most).
+    fn own_start(
+        &mut self,
+        vfs: &il2_vfs::Vfs,
+        army: u8,
+        born: Option<usize>,
+    ) -> Option<(f64, f64, f64)> {
+        let m = self.mission.as_ref()?;
+        let places = born_places(m);
+        let idx = born.or_else(|| places.iter().position(|b| b.army == army))?;
+        places.get(idx)?;
+        let map = m
+            .section("MAIN")
+            .and_then(|l| l.iter().find(|(k, _)| k == "MAP"))
+            .map(|(_, v)| format!("maps/{v}"))?;
+        self.born_reply = None;
+        self.ch
+            .send_guaranteed(USER_ID | 0x8000, vec![2, idx as u8]);
+        let t0 = Instant::now();
+        while self.born_reply.is_none() && t0.elapsed() < Duration::from_secs(10) {
+            self.poll_net();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (_, stay) = self.born_reply?;
+        crate::net_server::spot_start(vfs, &map, stay)
+    }
+
+    fn class_of(&self, key: &str) -> Option<i32> {
+        self.classes
+            .iter()
+            .find(|(_, (_, k))| k == key)
+            .map(|(id, _)| *id)
+    }
+
+    fn fly_own(&mut self, class: i32, mut spawn: AircraftSpawn) {
+        self.land_own();
+        self.next_id += 1;
+        let id = self.next_id;
+        spawn.user = USER_ID | 0x8000;
+        let s = Spawn {
+            class,
+            id,
+            data: spawn.encode(),
+        };
+        self.ch.send_guaranteed(OBJ_SPAWN, s.encode());
+        self.own = Some(id);
+        say!(self, "our aircraft flies as {id}");
+    }
+
+    fn own_update(&mut self, body: &[u8]) {
+        if let Some(id) = self.own {
+            self.ch.send_filtered(id | 0x8000, None, body.to_vec());
+        }
+    }
+
+    fn own_message(&mut self, body: &[u8]) {
+        if let Some(id) = self.own {
+            say!(self, "our aircraft says: {}", hex(body));
+            self.ch.send_guaranteed(id | 0x8000, body.to_vec());
+        }
+    }
+
+    fn land_own(&mut self) {
+        if let Some(id) = self.own.take() {
+            self.ch
+                .send_guaranteed(OBJ_DESTROY, (id | 0x8000).to_be_bytes().to_vec());
+        }
+    }
+
+    fn own_local(&self) -> u16 {
+        self.own.unwrap_or(0)
+    }
+
+    fn to_aircraft(&mut self, gid: u16, body: &[u8]) {
+        say!(self, "to aircraft {gid}: {}", hex(body));
+        self.ch.send_guaranteed(gid, body.to_vec());
+    }
+
+    fn pilot_of(&self, gid: u16) -> Option<String> {
+        self.aircraft.get(&gid).cloned()
+    }
+
+    fn announce(&mut self, key: &str, names: &[&str]) {
+        if let Some(chat) = self.chat_obj {
+            self.ch.send_guaranteed(chat, ChatMsg::notice(key, names));
+        }
+        let params: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        let line = self.translate(key, &params);
+        self.events.push(GameEvent::Message(line));
+    }
+
+    fn own_name(&self) -> &str {
+        &self.name
+    }
+
+    fn say(&mut self, text: &str) {
+        let Some(chat) = self.chat_obj else { return };
+        let t = &text.as_bytes()[..text.len().min(80)];
+        let mut body = vec![0u8, t.len() as u8];
+        body.extend_from_slice(t);
+        body.extend_from_slice(&(USER_ID | 0x8000).to_be_bytes());
+        self.ch.send_guaranteed(chat, body);
+    }
+
+    fn leave(&mut self) {
+        self.land_own();
+        self.ch
+            .send_guaranteed(OBJ_CONTROL, Control::Close(None).encode());
+        for _ in 0..20 {
+            self.poll_net();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}

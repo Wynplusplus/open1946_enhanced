@@ -103,7 +103,7 @@ const OWN: ClientId = 0;
 const OWN_AIRCRAFT: u16 = 1;
 
 /// A Java properties file's `key value` lines (enough for the game's message tables).
-fn properties(text: &str) -> HashMap<String, String> {
+pub(crate) fn properties(text: &str) -> HashMap<String, String> {
     text.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with('!'))
@@ -114,6 +114,21 @@ fn properties(text: &str) -> HashMap<String, String> {
             Some((k.to_owned(), v.to_owned()))
         })
         .collect()
+}
+
+/// Where an aircraft parked at spot `stay` of the map (`maps/.../load.ini`) stands: the last
+/// point of the spot's polyline (x, y), facing back along it (heading from +x).
+pub fn spot_start(vfs: &il2_vfs::Vfs, map_ini: &str, stay: i32) -> Option<(f64, f64, f64)> {
+    let st = crate::net_actors::first_static(vfs, map_ini)?;
+    let line = st.parking.get(usize::try_from(stay).ok()?)?;
+    let last = *line.last()?;
+    let prev = if line.len() >= 2 {
+        line[line.len() - 2]
+    } else {
+        [last[0] + 1.0, last[1]]
+    };
+    let heading = ((prev[1] - last[1]) as f64).atan2((prev[0] - last[0]) as f64);
+    Some((last[0] as f64, last[1] as f64, heading))
 }
 
 /// Whether a mission is a dogfight: it has born places.
@@ -773,6 +788,88 @@ impl Server {
     }
 }
 
+/// The game's end of an original-protocol game: hosting (`Server`) or joining
+/// (`net_client::Client`). References in what it reports and takes follow the protocol's
+/// numbering from our side (`relay.md`): our objects by their id with bit 15 set when we
+/// send, without it when we receive; the other side's the other way round.
+pub trait Link {
+    /// Sends and receives; news land in the events.
+    fn poll(&mut self);
+    fn take_events(&mut self) -> Vec<GameEvent>;
+    /// Where our pilot starts (x, y, heading from +x): a parking spot at born place `born`
+    /// or at the first of `army`.
+    fn own_start(
+        &mut self,
+        vfs: &il2_vfs::Vfs,
+        army: u8,
+        born: Option<usize>,
+    ) -> Option<(f64, f64, f64)>;
+    fn class_of(&self, key: &str) -> Option<i32>;
+    fn fly_own(&mut self, class: i32, spawn: il2_net::aircraft::AircraftSpawn);
+    fn own_update(&mut self, body: &[u8]);
+    fn own_message(&mut self, body: &[u8]);
+    fn land_own(&mut self);
+    /// Our aircraft's id as we name it in references we receive.
+    fn own_local(&self) -> u16;
+    fn to_aircraft(&mut self, gid: u16, body: &[u8]);
+    fn pilot_of(&self, gid: u16) -> Option<String>;
+    fn announce(&mut self, key: &str, names: &[&str]);
+    fn own_name(&self) -> &str;
+    fn say(&mut self, text: &str);
+    /// We leave the game.
+    fn leave(&mut self) {}
+}
+
+impl Link for Server {
+    fn poll(&mut self) {
+        Server::poll(self)
+    }
+    fn take_events(&mut self) -> Vec<GameEvent> {
+        std::mem::take(&mut self.events)
+    }
+    fn own_start(
+        &mut self,
+        vfs: &il2_vfs::Vfs,
+        army: u8,
+        born: Option<usize>,
+    ) -> Option<(f64, f64, f64)> {
+        Server::own_start(self, vfs, army, born)
+    }
+    fn class_of(&self, key: &str) -> Option<i32> {
+        Server::class_of(self, key)
+    }
+    fn fly_own(&mut self, class: i32, spawn: il2_net::aircraft::AircraftSpawn) {
+        Server::fly_own(self, class, spawn)
+    }
+    fn own_update(&mut self, body: &[u8]) {
+        Server::own_update(self, body)
+    }
+    fn own_message(&mut self, body: &[u8]) {
+        Server::own_message(self, body)
+    }
+    fn land_own(&mut self) {
+        Server::land_own(self)
+    }
+    fn own_local(&self) -> u16 {
+        OWN_AIRCRAFT
+    }
+    fn to_aircraft(&mut self, gid: u16, body: &[u8]) {
+        Server::to_aircraft(self, gid, body)
+    }
+    fn pilot_of(&self, gid: u16) -> Option<String> {
+        Server::pilot_of(self, gid)
+    }
+    fn announce(&mut self, key: &str, names: &[&str]) {
+        Server::announce(self, key, names)
+    }
+    fn own_name(&self) -> &str {
+        Server::own_name(self)
+    }
+    fn say(&mut self, text: &str) {
+        Server::say(self, text)
+    }
+}
+
 /// The game's own pilot (`--host` with a dogfight mission): its start, aircraft and chat.
 impl Server {
     /// Where our pilot starts: the nearest free parking spot of born place `born` (its index
@@ -790,17 +887,9 @@ impl Server {
         };
         let taken: Vec<i32> = self.clients.iter().map(|c| c.stay).collect();
         let stay = pick_stay(&b, &self.spots, &taken);
-        let st = crate::net_actors::first_static(vfs, &format!("{}/load.ini", self.map()))?;
-        let line = st.parking.get(usize::try_from(stay).ok()?)?;
+        let at = spot_start(vfs, &format!("{}/load.ini", self.map()), stay)?;
         self.own_stay = stay;
-        let last = *line.last()?;
-        let prev = if line.len() >= 2 {
-            line[line.len() - 2]
-        } else {
-            [last[0] + 1.0, last[1]]
-        };
-        let heading = ((prev[1] - last[1]) as f64).atan2((prev[0] - last[0]) as f64);
-        Some((last[0] as f64, last[1] as f64, heading))
+        Some(at)
     }
 
     /// The network class id of an aircraft class (`air.A_20C`).

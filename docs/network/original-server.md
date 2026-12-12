@@ -79,6 +79,39 @@ the client's left wing tear it off there and, through the client's report, on ou
 The client's guns set our tanks on fire and kill our pilot; the client shows the smoke and fire
 and "Friendly Aircraft: Destroyed", and after Backspace a fresh aircraft stands at the start.
 
+## Joining
+`openil2 --join <host:port> --original --aircraft air.A_20C [--army N] [--born N]` joins an
+original-protocol game: a server the original game hosts, OpenIL2 hosting a dogfight, or
+`openil2 --serve` (`crates/il2-game/src/net_client.rs`). It does the client's half of
+`handshake.md`, `objects.md` and `mission.md`:
+
+1. `connect` until `connected` arrives (30 s at most), then the channel with flags 7, speed
+   25000 and control byte 0.
+2. On the server's control object spawn it checks in (command 0, channel −1, no text, no
+   host); on the approval (1) it spawns its user (name, no born place or seat, first channel
+   0). A password request ends the join (not supported yet).
+3. With the server parameters spawned it sends "connect ready" (1) from its user, and on the
+   mission object's spawn asks for the mission (0). It always fetches the file (1), rebuilds
+   it from the records, asks for the actor list (3) and, when that ends (4), answers that it
+   has loaded (4). The game then starts from the received mission, saved as a file.
+4. The born place goes to the server as user message 2, and the answer (3: place, parking
+   spot) gives the start; the aircraft then spawns with its user as reference and sends its
+   updates and news as when hosting.
+
+Everything else is the same as hosting, seen from the other side: other pilots' aircraft come
+as the server's spawns, their updates as filtered messages from the server's objects, their
+news as guaranteed messages from them, and hits on ours as messages to our aircraft.
+
+An original server binds to its network interface, not loopback: join it at the machine's
+LAN address. It tells each new user its clock check ("checkTimeSpeed 17sec 20%"): it compares
+the rate of the client's packet time stamps with its own clock over 32 one-second samples and
+acts after 17 bad ones in a row; steady time stamps pass.
+
+Verified: OpenIL2 joins a dogfight hosted from the original game's menus (16-army
+"DOGFIGHT 1"), gets a parking spot, and each side sees the other's aircraft; it joins OpenIL2
+hosting, and an original client in the same game sees both OpenIL2 pilots; hits between two
+OpenIL2s tear the wing off on both.
+
 ## Driving original clients in tests
 Synthetic input to the user's desktop needs its permission, so tests run the clients on their
 own X servers instead: a headless compositor (`kwin_wayland --virtual`) hosting a rootful

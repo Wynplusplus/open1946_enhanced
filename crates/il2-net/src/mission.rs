@@ -153,6 +153,22 @@ impl SectFile {
         out
     }
 
+    /// The file as text: `[section]` lines, each followed by its `key value` lines.
+    pub fn to_text(&self) -> String {
+        let mut t = String::new();
+        for (name, lines) in &self.sections {
+            t.push_str(&format!("[{name}]\n"));
+            for (k, v) in lines {
+                if v.is_empty() {
+                    t.push_str(&format!("  {k}\n"));
+                } else {
+                    t.push_str(&format!("  {k} {v}\n"));
+                }
+            }
+        }
+        t
+    }
+
     /// Rebuilds a file from streamed record bodies (each starting with its command byte).
     pub fn from_stream(bodies: &[Vec<u8>]) -> Option<Self> {
         let mut f = SectFile::default();
@@ -279,6 +295,15 @@ impl MissionServer {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn text_survives_streaming() {
+        let f = SectFile::parse(
+            "[MAIN]\n  MAP Net/load.ini\n  TIME 12.0\n[BornPlace]\n  1 1000 2 3\n[Empty]\n",
+        );
+        let g = SectFile::from_stream(&f.stream(1)).unwrap();
+        assert_eq!(SectFile::parse(&g.to_text()).sections, f.sections);
+    }
+
     use super::*;
 
     fn tables() -> FingerTables {

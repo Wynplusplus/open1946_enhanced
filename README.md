@@ -80,6 +80,8 @@ target/release/openil2 --host 27015 --aircraft air.BF_109G6 --map maps/Slovakia/
 target/release/openil2 --join 192.168.1.10:27015 --aircraft air.LAGG_3SERIES4
 # a dogfight mission is hosted over the original game's protocol: its clients can join too
 target/release/openil2 --host 21000 --mission Missions/Net/dogfight/4/01_DF_mount.mis --aircraft air.A_20C --army 1
+# join such a game, or a server hosted by the original game
+target/release/openil2 --join 192.168.1.10:21000 --original --aircraft air.BF_109G6 --army 2
 target/release/openil2 --devicelink 10000          # or [DeviceLink] port=10000 in conf.ini
 
 # Joystick or gamepad (Linux /dev/input/js*): picked up automatically, a gamepad or stick before other
