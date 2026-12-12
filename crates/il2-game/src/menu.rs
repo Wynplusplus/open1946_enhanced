@@ -420,6 +420,66 @@ fn dgen_path() -> PathBuf {
     data_dir().join("dynamic.ini")
 }
 
+/// The stability assist the menu's flights start with (F7 cycles them in flight).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Assist {
+    /// The assist flies, the pedals move the rudder directly (with an automatic rudder trim).
+    RudderByHand,
+    /// The assist works the rudder too.
+    Full,
+    Off,
+}
+
+impl Assist {
+    fn load() -> Self {
+        match std::fs::read_to_string(data_dir().join("assist.txt"))
+            .unwrap_or_default()
+            .trim()
+        {
+            "full" => Assist::Full,
+            "off" => Assist::Off,
+            _ => Assist::RudderByHand,
+        }
+    }
+
+    fn save(self) {
+        let _ = std::fs::create_dir_all(data_dir());
+        let _ = std::fs::write(
+            data_dir().join("assist.txt"),
+            match self {
+                Assist::RudderByHand => "rudder-by-hand",
+                Assist::Full => "full",
+                Assist::Off => "off",
+            },
+        );
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Assist::RudderByHand => Assist::Full,
+            Assist::Full => Assist::Off,
+            Assist::Off => Assist::RudderByHand,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Assist::RudderByHand => "Flight assist: rudder by hand",
+            Assist::Full => "Flight assist: full",
+            Assist::Off => "Flight assist: off",
+        }
+    }
+
+    /// The flight's arguments for it.
+    fn args(self) -> &'static [&'static str] {
+        match self {
+            Assist::RudderByHand => &[],
+            Assist::Full => &["--assist-rudder"],
+            Assist::Off => &["--no-assist"],
+        }
+    }
+}
+
 fn data_dir() -> PathBuf {
     std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
@@ -752,6 +812,10 @@ pub struct Menu {
     awards_cache: Option<((String, i32), Vec<i32>)>,
     /// The mission editor, once opened.
     editor: Option<editor::Editor>,
+    /// Print a flight's arguments instead of starting it (`--menu-shot write-dogfight`).
+    dry_run: bool,
+    /// The flight assist for flights started here (saved in `assist.txt`).
+    assist: Assist,
     /// Keys pressed and text typed since the last frame.
     keys: Vec<KeyCode>,
     typed: String,
@@ -822,6 +886,8 @@ impl Menu {
             fms: None,
             awards_cache: None,
             editor: None,
+            dry_run: false,
+            assist: Assist::load(),
             keys: Vec::new(),
             typed: String::new(),
         }
@@ -840,6 +906,15 @@ impl Menu {
     }
 
     fn launch_with(&mut self, args: &[String], career: bool) {
+        let mut args = args.to_vec();
+        if !args.iter().any(|a| a == "--play") {
+            args.extend(self.assist.args().iter().map(|a| a.to_string()));
+        }
+        let args = &args[..];
+        if self.dry_run {
+            println!("{}", args.join(" "));
+            return;
+        }
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("openil2"));
         let result = std::env::temp_dir().join("openil2_result.txt");
         let _ = std::fs::remove_file(&result);
@@ -1129,6 +1204,7 @@ impl Menu {
             ("main.PlayTrack", "Play Track"),
             ("", "Dogfight (1 on 1)"),
             ("main.Builder", "Full Mission Builder"),
+            ("", self.assist.label()),
             ("main.Quit", "Quit"),
         ];
         let mut y = h * 0.3;
@@ -1154,6 +1230,10 @@ impl Menu {
                     }
                     5 => self.dogfight(),
                     6 => self.open_builder(),
+                    7 => {
+                        self.assist = self.assist.next();
+                        self.assist.save();
+                    }
                     _ => std::process::exit(0),
                 }
             }
@@ -1211,7 +1291,6 @@ impl Menu {
         ];
         let right = [
             ("main.Pilot", 148.0),
-            ("main.Controls", 288.0),
             ("main.ViewObjects", 376.0),
             ("main.Credits", 457.0),
             ("main.Setup", 568.0),
@@ -1223,6 +1302,8 @@ impl Menu {
         buttons.push((120.0, 568.0, 96.0, Some(5)));
         // OpenIL2: a one-on-one dogfight, in the free slot of the right-hand column.
         buttons.push((664.0, 232.0, 48.0, Some(6)));
+        // OpenIL2: the flight assist, cycled, where the original has its Controls.
+        buttons.push((664.0, 288.0, 48.0, Some(8)));
         buttons.extend(right.iter().map(|&(_, y)| (664.0, y, 48.0, None)));
         for (x, y, ty, act) in buttons {
             let (bx, by) = (px + x1024(x) - size / 2.0, py + y1024(y) - size / 2.0);
@@ -1308,6 +1389,15 @@ impl Menu {
             "Dogfight (1 on 1)",
             gray,
         );
+        label(
+            &mut self.hud,
+            x1024(416.0),
+            y1024(288.0),
+            x1024(200.0),
+            2,
+            self.assist.label(),
+            gray,
+        );
         for (k, y) in right {
             let t = self.s(k, "");
             label(
@@ -1336,6 +1426,10 @@ impl Menu {
             Some(5) => std::process::exit(0),
             Some(6) => self.dogfight(),
             Some(7) => self.open_builder(),
+            Some(8) => {
+                self.assist = self.assist.next();
+                self.assist.save();
+            }
             _ => {}
         }
     }
@@ -3891,7 +3985,18 @@ impl Menu {
             name(&enemy),
             s.map
         );
-        self.fly_setup_with(s, &["--mark-enemies"]);
+        // An arranged duel: the enemy starts 3 km ahead and comes straight at the player.
+        self.fly_setup_edit(s, &["--mark-enemies"], |doc| {
+            let player = doc.player().map(str::to_owned);
+            let enemy = doc
+                .wings
+                .iter()
+                .find(|w| Some(w.name.as_str()) != player.as_deref())
+                .map(|w| w.name.clone());
+            if let (Some(p), Some(e)) = (player, enemy) {
+                crate::quick::duel_start(doc, &p, &e, 3000.0);
+            }
+        });
     }
 
     /// Writes the mission for the setup and starts it.
@@ -3909,6 +4014,16 @@ impl Menu {
 
     /// `fly_setup` with further command-line options for the flight.
     fn fly_setup_with(&mut self, s: crate::quick::Setup, extra: &[&str]) {
+        self.fly_setup_edit(s, extra, |_| {});
+    }
+
+    /// Like `fly_setup_with`, with a last change to the written mission.
+    fn fly_setup_edit(
+        &mut self,
+        s: crate::quick::Setup,
+        extra: &[&str],
+        edit: impl FnOnce(&mut il2_formats::mission_doc::MissionDoc),
+    ) {
         let list = crate::quick::templates(&self.root, &s.map, &crate::quick::prefix(&s));
         if list.is_empty() {
             self.status = "no template for these choices".into();
@@ -3923,7 +4038,15 @@ impl Menu {
             .join("Missions/Quick")
             .join(&s.map)
             .join(&list[pick]);
-        match self.qmb_write(&s, &path) {
+        let written = self.qmb_write(&s, &path).and_then(|out| {
+            let mut doc = il2_formats::mission_doc::MissionDoc::parse(
+                &std::fs::read(&out).map_err(|e| e.to_string())?,
+            );
+            edit(&mut doc);
+            std::fs::write(&out, doc.to_bytes()).map_err(|e| e.to_string())?;
+            Ok(out)
+        });
+        match written {
             Ok(out) => {
                 let mut args = vec!["--mission".into(), out.to_string_lossy().into_owned()];
                 args.extend(extra.iter().map(|a| a.to_string()));
@@ -4878,6 +5001,15 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
         std::process::exit(1)
     });
     let mut menu = Menu::new(root, vfs);
+    if screen == "write-dogfight" {
+        // The 1-on-1 dogfight's mission: prints the flight's arguments.
+        menu.dry_run = true;
+        menu.dogfight();
+        if !menu.status.is_empty() {
+            eprintln!("{}", menu.status);
+        }
+        return;
+    }
     if let Some(spec) = screen.strip_prefix("write-dynamic:") {
         // `write-dynamic:Theater/red|blue/air.CLASS[/seed]`: generates a sortie and prints its path
         // (`/`, as `--menu-shot` splits its argument at commas).

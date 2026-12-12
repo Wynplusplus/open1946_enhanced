@@ -96,6 +96,9 @@ pub struct Traffic {
     pub planes: Vec<AiPlane>,
     /// The player's side.
     pub player_army: u8,
+    /// Enemy flights know where the player is from the start (the menu's 1-on-1 dogfight,
+    /// an arranged duel; OpenIL2).
+    pub reveal_player: bool,
     /// Simulation time (s), for the pilots' aim error.
     clock: f64,
     /// The player's flight and place in it.
@@ -245,6 +248,7 @@ impl Traffic {
             classes: Vec::new(),
             planes: Vec::new(),
             player_army,
+            reveal_player: false,
             clock: 0.0,
             player_wing: m.player_wing.clone(),
             player_slot: Some(m.player_num as usize),
@@ -520,6 +524,7 @@ impl Traffic {
                 score: crate::score::ScoreDb::new(&classes_db).lookup(&classes_db, class),
             }],
             player_army: 2,
+            reveal_player: false,
             clock: 0.0,
             player_wing: None,
             player_slot: None,
@@ -1373,6 +1378,23 @@ impl Traffic {
             });
         }
         self.update_light();
+        if self.reveal_player && player.3 {
+            if let Some(pw) = self.player_wing.clone() {
+                let mut enemies: Vec<String> = self
+                    .planes
+                    .iter()
+                    .filter(|p| p.army != player.2 && !p.removed)
+                    .map(|p| p.wing.clone())
+                    .collect();
+                enemies.sort();
+                enemies.dedup();
+                for w in enemies {
+                    if !self.known.get(&w).is_some_and(|k| k.contains(&pw)) {
+                        self.know(&w, &pw, &others);
+                    }
+                }
+            }
+        }
         self.detect(&others, field);
         self.chain_leaders(&others);
         let mut messages: Vec<crate::maneuver::Message> = Vec::new();
@@ -2120,10 +2142,11 @@ impl Traffic {
                     p.trace_t = 0.0;
                     let s = &p.sim;
                     eprintln!(
-                        "{} {:?} man {}/{:.0}s {:?} task {} lead {:?} tgt {:?} dng {:?}/{:.2} wp {} pos {:.0} {:.0} {:.0} agl {:.0} {:.0} km/h pitch {:+.1} bank {:+.0} aoa {:+.1} ct a{:+.2} e{:+.2} r{:+.2} t{:.2} fire {fire} {}",
+                        "{} {:?} man {}/{:.0}s {:?} task {} lead {:?} tgt {:?} dng {:?}/{:.2} wp {} pos {:.0} {:.0} {:.0} agl {:.0} {:.0} km/h pitch {:+.1} bank {:+.0} aoa {:+.1} ct a{:+.2} e{:+.2} r{:+.2} t{:.2} fire {fire} player {:.0} m {} {}",
                         p.name, p.pilot.phase, p.man.get_maneuver(), p.man.mn_time, p.man.stack(), p.man.task, p.man.leader, p.man.target, p.man.danger, p.man.danger_aggressiveness, p.pilot.cur, s.pos.x, s.pos.y, s.pos.z, s.pos.z - g, s.vel.length() * 3.6,
                         (s.ori * DVec3::X).z.asin().to_degrees(), s.bank_deg(), s.aoa,
                         s.ct.aileron, s.ct.elevator, s.ct.rudder, s.ct.throttle,
+                        (player.0 - s.pos).length(), if player.3 { "flying" } else { "down" },
                         p.airframe.messages.join(", ")
                     );
                 }

@@ -185,7 +185,7 @@ fuel), custom plane lists (`QMBair_n.ini`); their buttons are dimmed.
 
 ## Dogfight (1 on 1) (OpenIL2)
 Not in the original. The main menu's "Dogfight (1 on 1)" (in the original look, the free slot of the
-right-hand column between Pilot and Controls) starts a one-on-one fight at once, through the Quick Mission
+right-hand column below Pilot) starts a one-on-one fight at once, through the Quick Mission
 Builder: its current player aircraft and side, against one aircraft of the other side, both at 2000 m, no
 target (the "None" templates; the first level that has templates), no AAA, no altitude difference, the
 opponent at average skill with its first loadout. The builder's map is used if it has such templates, else
@@ -201,9 +201,22 @@ British and Polish; Italian against British, American and Soviet; American, Brit
 against German, Italian and Japanese; Japanese against American, British and Dutch. Among those the one
 whose `yearService` is nearest the player's; off-theatre opponents only when there is no historical one.
 
+It is an arranged duel: after the template is written, the opponent's first waypoint is moved 3 km ahead of
+the player's start along the player's first leg (300 m to its right, at the player's height) and its
+second 4 km behind the player's start, so the two meet head-on within seconds; and the opponent's flight
+knows the player's flight from the start (`--mark-enemies`), instead of having to sight it first. The
+sighting test alone could miss a head-on opponent for its whole approach: in level flight with some angle
+of attack the own cowling blocks the line of sight to a target dead ahead.
+
 The flight starts with `--mark-enemies`: every live enemy aircraft gets red corner brackets with its
 distance beneath (metres below 1 km, then kilometres to a tenth), and when it is off screen a red arrow on a
 ring around the screen centre points its way, with the distance inside the ring.
+
+## Flight assist button (OpenIL2)
+Not in the original. The main menu's "Flight assist: …" entry (in the original look, the right-hand
+column's Controls slot, 664,288) cycles the stability assist every flight started from the menu begins
+with: rudder by hand (the default) → full (`--assist-rudder`) → off (`--no-assist`). The choice is kept in
+`assist.txt` in the data directory. F7 still cycles it in flight (docs/behavior/controls.md).
 
 ## Briefing
 Single missions and career missions open the runtime's briefing (`GUIBriefing`) before the flight.

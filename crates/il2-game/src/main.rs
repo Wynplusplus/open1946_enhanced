@@ -200,7 +200,8 @@ struct Args {
     /// (a path under `Missions/`).
     #[arg(long)]
     serve: Option<u16>,
-    /// Mark the enemy aircraft on screen (box and distance, an arrow when off screen).
+    /// The menu's dogfight: mark the enemy aircraft on screen (box and distance, an arrow when
+    /// off screen), and the enemy flights know where the player is from the start.
     #[arg(long)]
     mark_enemies: bool,
     /// Let the stability assist work the rudder too (by default the pedals move it directly,
@@ -3924,6 +3925,9 @@ fn main() {
             columns.as_ref(),
         )
     });
+    if let Some(t) = traffic.as_mut() {
+        t.reveal_player = args.mark_enemies;
+    }
 
     if args.test && !matches!(start, Start::Takeoff { .. } | Start::Deck { .. }) {
         let fmd = fms.sect_file(&fmd_name).unwrap_or_else(|e| fail(e));

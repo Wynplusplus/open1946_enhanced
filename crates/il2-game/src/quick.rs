@@ -130,6 +130,49 @@ fn foes(country: &str) -> &'static [&'static str] {
     }
 }
 
+/// The one-on-one dogfight's start (OpenIL2): the `enemy` flight starts `dist` metres ahead of
+/// the `player` flight's start along its first leg (300 m to the right, at the player's height)
+/// and heads back at it.
+pub fn duel_start(
+    doc: &mut il2_formats::mission_doc::MissionDoc,
+    player: &str,
+    enemy: &str,
+    dist: f64,
+) {
+    let Some(pw) = doc.wings.iter().find(|w| w.name == player) else {
+        return;
+    };
+    let (Some(a), Some(b)) = (pw.way.first(), pw.way.get(1)) else {
+        return;
+    };
+    let (x0, y0, z) = (a.x, a.y, a.z);
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let len = dx.hypot(dy);
+    if len < 1.0 {
+        return;
+    }
+    let (ux, uy) = (dx / len, dy / len);
+    // Right of the heading (x east, y north).
+    let (rx, ry) = (uy, -ux);
+    let Some(ew) = doc.wings.iter_mut().find(|w| w.name == enemy) else {
+        return;
+    };
+    let start = (x0 + ux * dist + rx * 300.0, y0 + uy * dist + ry * 300.0);
+    let past = (x0 - ux * 4000.0 + rx * 300.0, y0 - uy * 4000.0 + ry * 300.0);
+    for (i, (x, y)) in [start, past].into_iter().enumerate() {
+        if let Some(w) = ew.way.get_mut(i).filter(|w| w.base() != "LANDING") {
+            w.x = x;
+            w.y = y;
+            w.z = z;
+        } else if let Some(model) = ew.way.first().cloned() {
+            let mut w = model;
+            w.kind = "NORMFLY".into();
+            (w.x, w.y, w.z) = (x, y, z);
+            ew.way.insert(i, w);
+        }
+    }
+}
+
 /// The opponent for a one-on-one dogfight (OpenIL2): a dogfighter of the other side, from a
 /// country the player's aircraft met historically where there is one, the one whose service year
 /// is nearest (the first in list order on a tie). `info` tells of a class whether it is a
@@ -503,6 +546,21 @@ pub fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duel_starts_ahead_of_the_player() {
+        let text = "[MAIN]\n  MAP x/load.ini\n  player r0100\n[Wing]\n  r0100\n  g0100\n\
+            [r0100]\n  Planes 1\n  Class air.YAK_1\n[r0100_Way]\n  NORMFLY 1000.00 1000.00 2000.00 300.00 &0\n\
+            NORMFLY 11000.00 1000.00 2000.00 300.00 &0\n[g0100]\n  Planes 1\n  Class air.BF_109G2\n\
+            [g0100_Way]\n  NORMFLY 50000.00 50000.00 1500.00 300.00 &0\n  NORMFLY 60000.00 50000.00 1500.00 300.00 &0\n\
+            LANDING 70000.00 50000.00 0.00 0.00 &0\n";
+        let mut doc = il2_formats::mission_doc::MissionDoc::parse_str(text);
+        duel_start(&mut doc, "r0100", "g0100", 3000.0);
+        let e = &doc.wings.iter().find(|w| w.name == "g0100").unwrap().way;
+        assert_eq!((e[0].x, e[0].y, e[0].z), (4000.0, 700.0, 2000.0));
+        assert_eq!((e[1].x, e[1].y), (-3000.0, 700.0));
+        assert_eq!(e[2].base(), "LANDING");
+    }
 
     const TEMPLATE: &str = "[MAIN]\n  MAP Test/load.ini\n  TIME 9.0\n[Wing]\n  r0100\n  r0101\n  r0102\n  r0103\n  r0110\n  r0111\n  r0112\n  r0113\n  g0100\n  g0101\n  g0102\n  g0103\n  g0110\n  g0111\n  g0112\n  g0113\n[r0100]\n  Planes 2\n[r0100_Way]\n  NORMFLY 10.0 20.0 500.00 900.00 g0100 1\n  TAKEOFF 1 2 0 0\n[r0101]\n  Planes 1\n[r0101_Way]\n  NORMFLY 1 2 3 100 r0100 0\n[g0100]\n  Planes 1\n[g0100_Way]\n  GATTACK 5 6 7 250 r0101 2\n[Stationary]\n  vehicles.artillery.Artillery$Flak 2 1 1 0\n  vehicles.artillery.Artillery$Tank 2 1 1 0\n  ships.Ship$Boat 2 1 1 0 0 0 0 1\n  vehicles.artillery.Artillery$Flak 1 1 1 0\n[Chiefs]\n  0_Chief Ships.Destroyer 2 0 2 1\n  1_Chief Armor.Tanks 2\n";
 
