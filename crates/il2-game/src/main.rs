@@ -17,6 +17,7 @@ mod flak;
 mod forest;
 mod ground;
 mod group_love;
+mod gui;
 mod gunners;
 mod hitbone;
 mod hitbox;
@@ -34,6 +35,7 @@ mod ntrk_play;
 mod objectives;
 mod objects;
 mod particles;
+mod pause;
 mod quick;
 mod roads;
 mod roster;
@@ -204,6 +206,9 @@ struct Args {
     /// off screen), and the enemy flights know where the player is from the start.
     #[arg(long)]
     mark_enemies: bool,
+    /// Run in a window instead of full screen (the menus pass it on to their flights).
+    #[arg(long)]
+    windowed: bool,
     /// Let the stability assist work the rudder too (by default the pedals move it directly,
     /// with an automatic rudder trim).
     #[arg(long)]
@@ -1229,6 +1234,17 @@ struct Game {
     manual: [bool; 3],
     aim_script: Vec<(f64, f64, f64)>,
     focused: bool,
+    /// The Esc menu is open (`pause`); single-player time stands still meanwhile.
+    paused: bool,
+    /// A left click on the Esc menu, for the next frame.
+    pause_click: bool,
+    pause_labels: Option<pause::Labels>,
+    /// Quit Mission was chosen.
+    quit: bool,
+    /// Return to mission was chosen (applied after the frame).
+    resume: bool,
+    /// Start in a window instead of full screen (`--windowed`).
+    windowed: bool,
     time_scale: f64,
     /// Pending `--capture-at` times, ascending.
     captures: Vec<f64>,
@@ -1367,6 +1383,16 @@ impl Game {
         self.grab_cursor(on);
     }
 
+    /// Opens or closes the Esc menu (the cursor is set free for it under mouse aim).
+    fn set_paused(&mut self, on: bool) {
+        self.paused = on;
+        self.pause_click = false;
+        self.dragging = false;
+        if self.mouse_aim {
+            self.grab_cursor(!on && self.focused);
+        }
+    }
+
     fn grab_cursor(&self, grab: bool) {
         let Some(w) = self.renderer.as_ref().and_then(|r| r.window.as_ref()) else {
             return;
@@ -1385,7 +1411,7 @@ impl Game {
     /// A key's action in flight (keyboard, or a gamepad button standing in for it). True: leave.
     fn press_key(&mut self, code: KeyCode) -> bool {
         match code {
-            KeyCode::Escape => return true,
+            KeyCode::Escape => self.set_paused(true),
             KeyCode::F1 => {
                 self.orbit = None;
                 self.in_cockpit = true;
@@ -1670,7 +1696,7 @@ impl Game {
             self.pad_look(look, dt);
         }
         // Gamepad buttons act as the keys they stand for: pressed and released on the edges.
-        if let Some(now) = pad_keys {
+        if let Some(now) = pad_keys.filter(|_| !self.paused) {
             let before = std::mem::take(&mut self.pad_held);
             for &c in now.iter().filter(|c| !before.contains(c)) {
                 // One button changes between cockpit and outside view.
@@ -2280,12 +2306,27 @@ impl Game {
     fn frame(&mut self) {
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f64().min(0.25) * self.time_scale;
+        // The Esc menu stops single-player time (`GUI.activate`: not in multiplayer).
+        let dt = if self.paused && self.net.is_none() {
+            0.0
+        } else {
+            dt
+        };
         self.last = now;
         self.update_inputs(dt);
         self.device_link();
         self.net_step();
         self.acc += dt;
         self.clock += dt;
+        // Tests: open the Esc menu at a given flight time.
+        if let Some(t) = std::env::var("IL2_PAUSE_AT")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+        {
+            if !self.paused && self.clock >= t && self.clock - dt < t {
+                self.set_paused(true);
+            }
+        }
         if self.playback.is_some() {
             self.acc = 0.0;
             self.playback_step(dt);
@@ -2781,6 +2822,19 @@ impl Game {
             let marks = enemy_marks(self.traffic.as_ref(), vp, eye, s.pos, w, h);
             self.hud.enemy_markers(w, h, &marks);
         }
+        if self.paused {
+            let c = self
+                .cursor
+                .map_or((-1.0, -1.0), |(x, y)| (x as f32, y as f32));
+            let click = std::mem::take(&mut self.pause_click);
+            if let Some(labels) = self.pause_labels.as_ref() {
+                match pause::draw(&mut self.hud, labels, w, h, c, click) {
+                    pause::Action::Quit => self.quit = true,
+                    pause::Action::Resume => self.resume = true,
+                    pause::Action::None => {}
+                }
+            }
+        }
         r.set_overlay(self.hud.finish());
         let cockpit: Vec<&GpuMesh> = self.cockpit.iter().collect();
         if let Some(g) = self.ground.as_mut() {
@@ -2849,13 +2903,31 @@ impl Game {
     }
 }
 
+/// The game's window: borderless full screen on the current monitor, as the original starts,
+/// unless `windowed`.
+pub fn window_attributes(windowed: bool, el: &ActiveEventLoop) -> winit::window::WindowAttributes {
+    let a = winit::window::Window::default_attributes().with_title("OpenIL2");
+    if windowed {
+        return a;
+    }
+    // Also sized to the monitor, for desktops without a window manager to honour the request.
+    let monitor = el
+        .primary_monitor()
+        .or_else(|| el.available_monitors().next());
+    let a = match &monitor {
+        Some(m) => a.with_inner_size(m.size()).with_position(m.position()),
+        None => a,
+    };
+    a.with_fullscreen(Some(winit::window::Fullscreen::Borderless(monitor)))
+}
+
 impl ApplicationHandler for Game {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.renderer.is_some() {
             return;
         }
         let window = Arc::new(
-            el.create_window(winit::window::Window::default_attributes().with_title("OpenIL2"))
+            el.create_window(window_attributes(self.windowed, el))
                 .expect("window"),
         );
         let mut r = Renderer::new(window);
@@ -2927,6 +2999,14 @@ impl ApplicationHandler for Game {
                     }
                 }
             }
+            WindowEvent::KeyboardInput { event, .. } if self.paused => {
+                // The Esc menu: Esc returns to the mission.
+                if event.state == ElementState::Pressed
+                    && event.physical_key == PhysicalKey::Code(KeyCode::Escape)
+                {
+                    self.set_paused(false);
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let (PhysicalKey::Code(KeyCode::Backquote), true, ElementState::Pressed) =
                     (event.physical_key, self.net.is_some(), event.state)
@@ -2947,7 +3027,10 @@ impl ApplicationHandler for Game {
             }
             WindowEvent::RedrawRequested => {
                 self.frame();
-                if self.quit_after.is_some_and(|q| self.clock >= q) {
+                if std::mem::take(&mut self.resume) {
+                    self.set_paused(false);
+                }
+                if self.quit || self.quit_after.is_some_and(|q| self.clock >= q) {
                     el.exit();
                 }
             }
@@ -2956,7 +3039,11 @@ impl ApplicationHandler for Game {
                 button: winit::event::MouseButton::Left,
                 ..
             } => {
-                self.dragging = state == ElementState::Pressed;
+                if self.paused {
+                    self.pause_click |= state == ElementState::Pressed;
+                } else {
+                    self.dragging = state == ElementState::Pressed;
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 if let (Some((x, y)), true) = (self.cursor, self.dragging) {
@@ -3566,8 +3653,8 @@ fn main() {
         return;
     }
     // Without any options: the menus.
-    if args.menu || std::env::args().len() == 1 {
-        menu::run(args.root.clone());
+    if args.menu || std::env::args().skip(1).all(|a| a == "--windowed") {
+        menu::run(args.root.clone(), args.windowed);
         return;
     }
     let vfs = il2_vfs::Vfs::open_install(&args.root).unwrap_or_else(|e| fail(e));
@@ -4626,7 +4713,15 @@ fn main() {
             .map(|c| (c[0], c[1].to_radians(), c[2].to_radians()))
             .collect(),
         focused: true,
+        paused: false,
+        pause_click: false,
+        pause_labels: None,
+        quit: false,
+        resume: false,
+        windowed: args.windowed,
     };
+    game.hud.add_images(&gui::dialog_art(&game.vfs));
+    game.pause_labels = Some(pause::Labels::load(&game.vfs));
     game.pad_mode = args.joy_map.is_none()
         && game
             .joystick

@@ -218,6 +218,22 @@ column's Controls slot, 664,288) cycles the stability assist every flight starte
 with: rudder by hand (the default) → full (`--assist-rudder`) → off (`--no-assist`). The choice is kept in
 `assist.txt` in the data directory. F7 still cycles it in flight (docs/behavior/controls.md).
 
+## Mission menu (Esc in flight)
+The original's `GUIMission`: Esc in flight opens a dialog panel at 350,80 352×656 on the 1024×768 grid
+(scaled to the window like the main menu) over the frozen picture. Lamp buttons (`buttons2`, 48 px) at
+x 56 and y 56, 120, 184, 248, 312 for Video Modes, Video Options, Sound Setup, Controls and Misc Settings
+(`miss.VideoModes` … `miss.MiscOptions`), a separator at y 367, Quit Mission (`miss.QuitMiss`, the red lamp,
+row 96) at 424, a separator at 480, Return to mission (`miss.Return2Miss`, the green lamp, row 192; also
+Esc) at 536, and Start/Stop Recording at 600; labels at x 96. The menu pauses the game when the mission
+is single-player (`GUI.activate` sets the pause unless a multiplayer mission is playing); online the
+flight runs on behind it.
+
+OpenIL2: Quit Mission ends the flight as leaving it did before (the menus show the debriefing), Return to
+mission or Esc closes the dialog. The settings buttons and the recording button are shown dimmed (every
+flight started from the menus is recorded anyway). Under mouse aim the cursor is set free while the dialog
+is open. The window starts full screen (borderless, on the primary monitor), as the original does;
+`--windowed` runs the menus and their flights in a window.
+
 ## Briefing
 Single missions and career missions open the runtime's briefing (`GUIBriefing`) before the flight.
 Layout (panel 0,32 1024×736):

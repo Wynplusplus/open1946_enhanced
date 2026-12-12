@@ -47,7 +47,8 @@ target/release/il2 cat com/maddox/il2/objects/air.ini
 target/release/il2 names --out names.txt    # recover archive path names (~83%, a few minutes)
 target/release/il2 parse-all --names names.txt
 
-# Menus: single missions with briefings, Quick Mission Builder, Full Mission Builder (mission editor), Dogfight (1 on 1) (no options = menus)
+# Menus: single missions with briefings, Quick Mission Builder, Full Mission Builder (mission editor), Dogfight (1 on 1) (no options = menus).
+# Menus and flights run full screen; --windowed runs them in a window.
 target/release/openil2
 
 # Fly (arrows: stick, Z/X: rudder, PageUp/PageDown or 1-9/0/W: throttle, F/V: flaps, G: gear, B: brakes,
@@ -56,6 +57,7 @@ target/release/openil2
 #      F1: cockpit (mouse drag looks around), F2: free orbit view with mouse drag and wheel, F3: chase view,
 #      F4: mouse aim on/off (War Thunder style: the mouse moves the target, the aircraft follows; C: free look,
 #      wheel: camera distance; keys/stick override while held; docs/behavior/mouse-aim.md)),
+#      Esc: the mission menu (Quit Mission, Return to mission; single-player time stops meanwhile),
 #      F7: stability assist: rudder by hand (default) → rudder too → off (--no-assist starts without it,
 #      --assist-rudder with the rudder: the stick asks for roll and pitch rates, hands off holds the attitude,
 #      an automatic rudder trim (or, with the rudder too, the assist) keeps the ball centred, pulling stops

@@ -29,7 +29,11 @@ pub fn language() -> Option<String> {
 }
 
 /// A localized `.properties` file: `base_<lang>.properties` if present, else `base.properties`.
-fn properties_vfs(vfs: &Vfs, base: &str, lang: &Option<String>) -> HashMap<String, String> {
+pub(crate) fn properties_vfs(
+    vfs: &Vfs,
+    base: &str,
+    lang: &Option<String>,
+) -> HashMap<String, String> {
     let localized = lang
         .as_ref()
         .and_then(|l| vfs.read(&format!("{base}_{l}.properties")).ok());
@@ -289,7 +293,7 @@ fn roster_country(root: &Path, theater: &str, red: bool) -> String {
 }
 
 /// The menu font's line height at scale 1 (`hud`), for centring labels.
-const PX_LINE: f32 = 26.0;
+use crate::gui::PX_LINE;
 
 /// The Quick Mission Builder's state (`quick.rs`).
 #[derive(Default)]
@@ -354,19 +358,7 @@ fn gui_art(vfs: &Vfs, root: &Path) -> Vec<(String, il2_render::Image)> {
         .collect();
     let mut out: Vec<(String, il2_render::Image)> = files
         .iter()
-        .filter_map(|(k, path)| {
-            let d = vfs.read(path).ok()?;
-            let mut img = il2_render::scene::decode_image(&d, path).ok()?;
-            if *k == "detail" {
-                // `detail.mat`: the 8-bit picture is the alpha of a black layer scaled by
-                // `ColorScale 0 0 0 0.15`, blended over the panel.
-                for px in img.rgba.chunks_mut(4) {
-                    let v = px[3] as f32 * 0.15;
-                    px.copy_from_slice(&[0, 0, 0, v.round() as u8]);
-                }
-            }
-            Some((k.to_string(), img))
-        })
+        .filter_map(|(k, path)| Some((k.to_string(), crate::gui::load(vfs, k, path)?)))
         .collect();
     out.append(&mut icons);
     // The briefing map's place (`blit_image`) and the map icons (`icons/<name>.mat`).
@@ -814,6 +806,8 @@ pub struct Menu {
     editor: Option<editor::Editor>,
     /// Print a flight's arguments instead of starting it (`--menu-shot write-dogfight`).
     dry_run: bool,
+    /// Windows instead of full screen, for the menus and their flights (`--windowed`).
+    windowed: bool,
     /// The flight assist for flights started here (saved in `assist.txt`).
     assist: Assist,
     /// Keys pressed and text typed since the last frame.
@@ -887,6 +881,7 @@ impl Menu {
             awards_cache: None,
             editor: None,
             dry_run: false,
+            windowed: false,
             assist: Assist::load(),
             keys: Vec::new(),
             typed: String::new(),
@@ -909,6 +904,9 @@ impl Menu {
         let mut args = args.to_vec();
         if !args.iter().any(|a| a == "--play") {
             args.extend(self.assist.args().iter().map(|a| a.to_string()));
+        }
+        if self.windowed {
+            args.push("--windowed".into());
         }
         let args = &args[..];
         if self.dry_run {
@@ -1450,99 +1448,12 @@ impl Menu {
             .image(bg, [0.0, 0.0, 1024.0, 512.0], 0.0, 0.0, w, h, [1.0; 4]);
     }
 
-    /// `GUIDialogClient`'s panel: the bevel of `basicelements`, the tiled detail texture and
-    /// bolts from `staticelements` around the edge, one per ~156 px.
     fn panel(&mut self, x: f32, y: f32, w: f32, h: f32) {
-        self.bevel("panel", x, y, w, h);
-        // Detail, one texel per pixel, tiled.
-        let (tw, th) = (128.0, 128.0);
-        let mut ty = 0.0;
-        while ty < h - 6.0 {
-            let mut tx = 0.0;
-            let dh = (h - 6.0 - ty).min(th);
-            while tx < w - 6.0 {
-                let dw = (w - 6.0 - tx).min(tw);
-                self.hud.image(
-                    "detail",
-                    [0.0, 0.0, dw, dh],
-                    x + 3.0 + tx,
-                    y + 3.0 + ty,
-                    x + 3.0 + tx + dw,
-                    y + 3.0 + ty + dh,
-                    [1.0; 4],
-                );
-                tx += tw;
-            }
-            ty += th;
-        }
-        // Bolts: 16 px pictures, centred on the inner edge of the frame.
-        let (l, t) = (15.0, 15.0);
-        let (rx, ry) = (x + l - 8.0, y + t - 8.0);
-        let (rw, rh) = (w - 2.0 * l + 4.0, h - 2.0 * t + 4.0);
-        let nx = ((rw / 156.0).round() as i32).max(1);
-        let ny = ((rh / 156.0).round() as i32).max(1);
-        let mut k = 0;
-        let mut bolt = |hud: &mut Hud, bx: f32, by: f32| {
-            hud.image(
-                "static",
-                [(k % 8) as f32 * 16.0, 32.0, 16.0, 16.0],
-                bx.round(),
-                by.round(),
-                bx.round() + 16.0,
-                by.round() + 16.0,
-                [1.0; 4],
-            );
-            k += 1;
-        };
-        for i in 0..=nx {
-            let bx = rx + i as f32 * rw / nx as f32;
-            bolt(&mut self.hud, bx, ry);
-            bolt(&mut self.hud, bx, ry + rh);
-        }
-        for j in 1..ny {
-            let by = ry + j as f32 * rh / ny as f32;
-            bolt(&mut self.hud, rx, by);
-            bolt(&mut self.hud, rx + rw, by);
-        }
+        crate::gui::panel(&mut self.hud, x, y, w, h);
     }
 
-    /// A bevelled plate from `basicelements` (`GBevel`: outer and inner rectangles; the
-    /// corners keep their size, the edges and middle stretch).
     fn bevel(&mut self, kind: &str, x: f32, y: f32, w: f32, h: f32) {
-        let (o, i) = match kind {
-            "red" => ([64.0, 192.0, 32.0, 32.0], [69.0, 197.0, 22.0, 22.0]),
-            "black" => ([32.0, 192.0, 32.0, 32.0], [41.0, 201.0, 14.0, 14.0]),
-            "button_up" => ([160.0, 160.0, 32.0, 32.0], [172.0, 172.0, 8.0, 8.0]),
-            "button_down" => ([192.0, 160.0, 32.0, 32.0], [204.0, 172.0, 8.0, 8.0]),
-            "combo_down" => ([32.0, 240.0, 16.0, 16.0], [35.0, 243.0, 10.0, 10.0]),
-            "combo_up" => ([32.0, 224.0, 16.0, 16.0], [36.0, 228.0, 8.0, 8.0]),
-            _ => ([224.0, 192.0, 32.0, 32.0], [239.0, 207.0, 2.0, 2.0]),
-        };
-        let (l, t) = (i[0] - o[0], i[1] - o[1]);
-        let (r, b) = (o[2] - i[2] - l, o[3] - i[3] - t);
-        let cols = [
-            (o[0], l, x, l),
-            (i[0], i[2], x + l, w - l - r),
-            (i[0] + i[2], r, x + w - r, r),
-        ];
-        let rows = [
-            (o[1], t, y, t),
-            (i[1], i[3], y + t, h - t - b),
-            (i[1] + i[3], b, y + h - b, b),
-        ];
-        for (sy, sh, dy, dh) in rows {
-            for (sx, sw, dx, dw) in cols {
-                self.hud.image(
-                    "basic",
-                    [sx, sy, sw, sh],
-                    dx,
-                    dy,
-                    dx + dw,
-                    dy + dh,
-                    [1.0; 4],
-                );
-            }
-        }
+        crate::gui::bevel(&mut self.hud, kind, x, y, w, h);
     }
 
     /// A closed drop-down (`GWindowComboControl`): the sunken field with the value and the
@@ -4735,7 +4646,7 @@ impl ApplicationHandler for Menu {
             return;
         }
         let window = Arc::new(
-            el.create_window(Window::default_attributes().with_title("OpenIL2"))
+            el.create_window(crate::window_attributes(self.windowed, el))
                 .expect("window"),
         );
         let mut r = Renderer::new(window.clone());
@@ -4983,12 +4894,13 @@ impl Menu {
 }
 
 /// The menu's own entry point.
-pub fn run(root: PathBuf) {
+pub fn run(root: PathBuf, windowed: bool) {
     let vfs = Vfs::open_install(&root).unwrap_or_else(|e| {
         eprintln!("error: {e}");
         std::process::exit(1)
     });
     let mut menu = Menu::new(root, vfs);
+    menu.windowed = windowed;
     let el = winit::event_loop::EventLoop::new().expect("event loop");
     el.run_app(&mut menu).expect("run");
     let _ = &menu.vfs;
