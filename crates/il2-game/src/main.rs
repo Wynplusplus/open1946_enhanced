@@ -48,6 +48,7 @@ mod sky;
 mod smoke;
 mod track;
 mod traffic;
+mod training;
 mod view;
 mod vis;
 mod weapons;
@@ -219,6 +220,10 @@ struct Args {
     /// (docs/behavior/arming.md); without it, the arming.ini of the user data directory.
     #[arg(long)]
     arming: Option<String>,
+    /// Instructor lines shown while the flight or track runs (a training `.msg` file:
+    /// `m:ss text` under `[all]`).
+    #[arg(long)]
+    subtitles: Option<PathBuf>,
     /// Run in a window instead of full screen (the menus pass it on to their flights).
     #[arg(long)]
     windowed: bool,
@@ -1212,6 +1217,11 @@ struct Game {
     audio: audio::Audio,
     hud: hud::Hud,
     keys: HashSet<KeyCode>,
+    /// Training: instructor lines (s from the start, text), the next one's index, and the
+    /// line shown.
+    subtitles: Vec<(f64, String)>,
+    subtitle_next: usize,
+    subtitle: Option<String>,
     /// The key bindings (`controls.ini` of the user data directory).
     bind: bindings::Bindings,
     #[cfg(feature = "gamepad")]
@@ -2880,6 +2890,32 @@ impl Game {
             let marks = enemy_marks(self.traffic.as_ref(), vp, eye, s.pos, w, h);
             self.hud.enemy_markers(w, h, &marks);
         }
+        // Training: the instructor's line (`HUD.renderTraining`): red, from 30 % across and
+        // 5 % down, wrapped at half the width, at most 45 % of the height.
+        while self
+            .subtitles
+            .get(self.subtitle_next)
+            .is_some_and(|(t, _)| self.clock >= *t)
+        {
+            let line = self.subtitles[self.subtitle_next].1.clone();
+            self.subtitle = (!line.is_empty()).then_some(line);
+            self.subtitle_next += 1;
+        }
+        if let Some(text) = &self.subtitle {
+            let scale = (h / 30.0) / self.hud.line_height().max(1.0);
+            let lh = self.hud.line_height() * scale;
+            let rows = ((h * 0.45) / lh).max(1.0) as usize;
+            let lines = training::wrap(text, w * 0.5, rows, |s| self.hud.text_width(s) * scale);
+            for (i, l) in lines.iter().enumerate() {
+                self.hud.text_sized(
+                    w * 0.3,
+                    h * 0.05 + i as f32 * lh,
+                    l,
+                    scale,
+                    [1.0, 0.0, 0.0, 1.0],
+                );
+            }
+        }
         if self.sim.realism.blackouts && self.playback.is_none() {
             let crew = self.sim.systems.crew.first().copied().unwrap_or(0) as f32;
             let hurt = if self.sim.structure.destroyed {
@@ -3757,19 +3793,28 @@ fn main() {
     // A track: set the flight up from the options it was recorded with.
     let mut playback_track = None;
     if let Some(p) = args.play.clone() {
+        // `.ntrk`, or a file in the `InOutStreams` container (training tracks have no
+        // extension).
         let is_ntrk = p
             .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("ntrk"));
+            .is_some_and(|e| e.eq_ignore_ascii_case("ntrk"))
+            || std::fs::read(&p)
+                .ok()
+                .is_some_and(|d| d.starts_with(&[0x4A, 0x3B, 0x2C, 0x1D]));
         let t = if is_ntrk {
             ntrk_play::load(&p, &vfs)
         } else {
             track::read(&p)
         }
         .unwrap_or_else(|e| fail(format!("{}: {e}", p.display())));
+        // The viewer's install, also when it came as `--root` and not `IL2_ROOT`.
+        let root_opt = ["--root".to_owned(), args.root.display().to_string()];
         let old = std::mem::replace(
             &mut args,
             Args::parse_from(
-                std::iter::once("openil2".to_owned()).chain(t.options.iter().cloned()),
+                std::iter::once("openil2".to_owned())
+                    .chain(root_opt)
+                    .chain(t.options.iter().cloned()),
             ),
         );
         args.root = old.root;
@@ -3780,6 +3825,10 @@ fn main() {
         args.capture_prefix = old.capture_prefix;
         args.view_plane = old.view_plane;
         args.exit_at_end = old.exit_at_end;
+        args.subtitles = old.subtitles;
+        args.screenshot = old.screenshot;
+        args.seconds = old.seconds;
+        args.windowed = old.windowed;
         if old.orbit.is_some() {
             args.orbit = old.orbit;
         }
@@ -4793,6 +4842,14 @@ fn main() {
         hud: hud::Hud::new(&args.root.join("lib/fonts/LucidaSansRegular.ttf")),
         vfs: Arc::new(vfs),
         keys: HashSet::new(),
+        subtitles: args
+            .subtitles
+            .as_deref()
+            .and_then(|p| std::fs::read(p).ok())
+            .map(|d| training::parse_msg(&d))
+            .unwrap_or_default(),
+        subtitle_next: 0,
+        subtitle: None,
         bind: bindings::Bindings::load(&menu::data_dir()),
         #[cfg(feature = "gamepad")]
         gilrs: Gilrs::new().ok(),

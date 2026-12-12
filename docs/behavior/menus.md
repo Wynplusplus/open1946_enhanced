@@ -247,6 +247,20 @@ Network (280) and Misc (328), labels at x 112, a separator at 32,368 (306 wide) 
 - A `GUISwitch16` dial's state *n* points at 135° + 18°·frame (on screen, clockwise from the
   right); a click picks the state whose direction (±9°) it falls in, otherwise the next state.
 
+## Training
+The left column's Training lamp (56,376, the green one) opens `GUITrainingSelect`: a dialog at
+64,194 896×412 with a table at 32,32 832×236 (one column, "training.Tracks"; the chosen row in
+white on black), a separator at 32,300 (832 wide), Main Menu (lamp 56,356, label at 96,332)
+and Play (lamp 840,356, label right-aligned in 512…800 at 332). The tracks are the lines of
+`[all]` in the install's `Training/all.ini`, titled from `Training/all[_<lang>].properties`.
+Each is a recorded flight in the `InOutStreams` container (docs/formats/ntrk.md) without an
+extension, played like a `.ntrk` track. Its instructor (`GUITrainingPlay`) reads
+`Training/<name>_<lang>.msg`, else `<name>.msg`: under `[all]`, lines `m:ss text` (or plain
+seconds), the text with `\uXXXX` escapes. Each line replaces the last at its time from the
+start of playback (an empty one clears it). `HUD.renderTraining` draws it in red with the large
+font, from 30 % across and 5 % down, wrapped at half the screen's width and cut at 45 % of its
+height. OpenIL2 passes the file to the flight as `--subtitles`.
+
 ## Mission menu (Esc in flight)
 The original's `GUIMission`: Esc in flight opens a dialog panel at 350,80 352×656 on the 1024×768 grid
 (scaled to the window like the main menu) over the frozen picture. Lamp buttons (`buttons2`, 48 px) at

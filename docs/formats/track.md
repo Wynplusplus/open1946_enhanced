@@ -1,8 +1,10 @@
 # Tracks (`.otrk`, OpenIL2's own format)
 
-The original's tracks are `records/*.ntrk`, encrypted recordings of the game's network
-replication stream, and the older `*.TRK` key recordings. OpenIL2 can't play those yet (that needs
-the network protocol). It records and plays its own state tracks instead.
+The original's tracks are `records/*.ntrk` (and the training tracks, the same container without
+an extension), recordings of the game's network replication stream, and the older `*.TRK` key
+recordings. OpenIL2 plays the first kind (docs/formats/ntrk.md; detected by extension or by the
+container's signature) but not the key recordings, which would need the original simulation
+step for step. It records and plays its own state tracks as well.
 
 All numbers are little-endian. Strings are a `u16` byte length, then UTF-8.
 

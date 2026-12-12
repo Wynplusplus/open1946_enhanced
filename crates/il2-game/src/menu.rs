@@ -12,6 +12,8 @@ mod difficulty_screen;
 mod editor;
 #[path = "menu_setup.rs"]
 mod setup_screen;
+#[path = "menu_training.rs"]
+mod training_screen;
 
 use crate::hud::Hud;
 use il2_formats::SectFile;
@@ -231,6 +233,8 @@ enum Screen {
     Setup,
     SetupVideo,
     SetupSound,
+    /// `GUITrainingSelect`.
+    Training,
 }
 
 /// The dynamic campaign's choices and progress.
@@ -839,6 +843,9 @@ pub struct Menu {
     /// The Setup screens' settings (`setup.ini`), and Video Modes' until applied.
     setup: crate::setup::Setup,
     setup_edit: crate::setup::Setup,
+    /// The training tracks (name, title) and the one chosen.
+    training: Vec<(String, String)>,
+    training_sel: usize,
     /// Windows instead of full screen, for the menus and their flights (`--windowed`).
     windowed: bool,
     /// The flight assist for flights started here (saved in `assist.txt`).
@@ -924,6 +931,8 @@ impl Menu {
             controls_labels: HashMap::new(),
             setup: crate::setup::Setup::load(&data_dir()),
             setup_edit: crate::setup::Setup::default(),
+            training: Vec::new(),
+            training_sel: 0,
             windowed: false,
             assist: Assist::load(),
             keys: Vec::new(),
@@ -1149,6 +1158,7 @@ impl Menu {
             Screen::Setup => return self.draw_setup(w, h),
             Screen::SetupVideo => return self.draw_setup_video(w, h),
             Screen::SetupSound => return self.draw_setup_sound(w, h),
+            Screen::Training => return self.draw_training(w, h),
             _ => {}
         }
         if self.screen == Screen::Difficulty {
@@ -1244,6 +1254,7 @@ impl Menu {
             Screen::Setup | Screen::SetupVideo | Screen::SetupSound => {
                 self.s("setup.info", "Setup")
             }
+            Screen::Training => self.s("training.infoSelect", "Training"),
         };
         self.hud.text(
             24.0,
@@ -1267,6 +1278,7 @@ impl Menu {
             | Screen::Setup
             | Screen::SetupVideo
             | Screen::SetupSound
+            | Screen::Training
             | Screen::Difficulty => {}
             Screen::Tracks => self.draw_tracks(w, h),
             Screen::Dynamic => self.draw_dynamic(w, h),
@@ -1289,6 +1301,7 @@ impl Menu {
             ("", self.assist.label()),
             ("main.Controls", "Controls"),
             ("main.Setup", "Setup"),
+            ("main.Training", "Training"),
             ("main.Quit", "Quit"),
         ];
         let mut y = h * 0.3;
@@ -1320,6 +1333,7 @@ impl Menu {
                     }
                     8 => self.open_controls(),
                     9 => self.screen = Screen::Setup,
+                    10 => self.open_training(),
                     _ => std::process::exit(0),
                 }
             }
@@ -1372,7 +1386,7 @@ impl Menu {
             ("main.Multiplay", 176.0, 48.0, None),
             ("main.Quick", 232.0, 48.0, Some(3)),
             ("main.Builder", 288.0, 48.0, Some(7)),
-            ("main.Training", 376.0, 192.0, None),
+            ("main.Training", 376.0, 192.0, Some(11)),
             ("main.PlayTrack", 457.0, 48.0, Some(4)),
         ];
         let right = [
@@ -1529,6 +1543,7 @@ impl Menu {
             }
             Some(9) => self.open_controls(),
             Some(10) => self.screen = Screen::Setup,
+            Some(11) => self.open_training(),
             _ => {}
         }
     }
@@ -4838,6 +4853,7 @@ impl ApplicationHandler for Menu {
                             | Screen::Setup
                             | Screen::SetupVideo
                             | Screen::SetupSound
+                            | Screen::Training
                     )
                 {
                     if let PhysicalKey::Code(k) = event.physical_key {
@@ -5126,6 +5142,10 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
         "tracks" => Screen::Tracks,
         "difficulty" => Screen::Difficulty,
         "setup" => Screen::Setup,
+        "training" => {
+            menu.open_training();
+            Screen::Training
+        }
         "setup-video" => {
             menu.setup_edit = menu.setup;
             Screen::SetupVideo
