@@ -2,6 +2,8 @@
 //! Quick Mission Builder. Labels come from the install's `i18n/gui.properties`; a flight runs as a
 //! child process of the menu (`openil2 --mission …`).
 
+#[path = "menu_arming.rs"]
+mod arming_screen;
 #[path = "menu_difficulty.rs"]
 mod difficulty_screen;
 #[path = "editor.rs"]
@@ -217,6 +219,8 @@ enum Screen {
     Builder,
     /// `GUIDifficulty` (`menu_difficulty.rs`).
     Difficulty,
+    /// The briefing's Arming screen (`GUIAirArming`).
+    Arming,
 }
 
 /// The dynamic campaign's choices and progress.
@@ -476,7 +480,7 @@ impl Assist {
     }
 }
 
-fn data_dir() -> PathBuf {
+pub(crate) fn data_dir() -> PathBuf {
     std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
@@ -814,6 +818,9 @@ pub struct Menu {
     difficulty: crate::difficulty::Difficulty,
     diff_page: usize,
     diff_back: Screen,
+    /// The Arming screen's state, and the pilot's arming settings (`arming.ini`).
+    arm: Option<arming_screen::ArmScreen>,
+    arming: crate::arming::Arming,
     /// Windows instead of full screen, for the menus and their flights (`--windowed`).
     windowed: bool,
     /// The flight assist for flights started here (saved in `assist.txt`).
@@ -892,6 +899,8 @@ impl Menu {
             difficulty: crate::difficulty::Difficulty::load(&data_dir()),
             diff_page: 0,
             diff_back: Screen::Main,
+            arm: None,
+            arming: crate::arming::Arming::load(&data_dir()),
             windowed: false,
             assist: Assist::load(),
             keys: Vec::new(),
@@ -922,6 +931,10 @@ impl Menu {
         if !args.iter().any(|a| a == "--play" || a == "--difficulty") {
             args.push("--difficulty".into());
             args.push(self.difficulty.0.to_string());
+        }
+        if !args.iter().any(|a| a == "--play" || a == "--arming") {
+            args.push("--arming".into());
+            args.push(self.arming.arg());
         }
         let args = &args[..];
         if self.dry_run {
@@ -1101,6 +1114,10 @@ impl Menu {
             self.draw_builder(w, h);
             return;
         }
+        if self.screen == Screen::Arming {
+            self.draw_arming(w, h);
+            return;
+        }
         if self.screen == Screen::Difficulty {
             if self.classic() {
                 self.draw_difficulty(w, h);
@@ -1189,6 +1206,7 @@ impl Menu {
             Screen::Roster => self.s("dgenroster.info", "Roster"),
             Screen::Builder => self.s("main.Builder", "Full Mission Builder"),
             Screen::Difficulty => self.s("diff.info", "Difficulty"),
+            Screen::Arming => self.s("neta.info", "Arming"),
         };
         self.hud.text(
             24.0,
@@ -1207,6 +1225,7 @@ impl Menu {
             | Screen::Stats
             | Screen::Roster
             | Screen::Builder
+            | Screen::Arming
             | Screen::Difficulty => {}
             Screen::Tracks => self.draw_tracks(w, h),
             Screen::Dynamic => self.draw_dynamic(w, h),
@@ -2135,7 +2154,7 @@ impl Menu {
         let back = self.lamp(px + x1024(85.0), py + y1024(689.0), size, 96.0, true);
         let second = self.lamp(px + x1024(298.0), py + y1024(689.0), size, 48.0, true);
         let fly = self.lamp(px + x1024(512.0), py + y1024(689.0), size, 192.0, true);
-        self.lamp(px + x1024(768.0), py + y1024(689.0), size, 48.0, false);
+        let arming = self.lamp(px + x1024(768.0), py + y1024(689.0), size, 48.0, true);
         // The map.
         let (mx, my, mw, mh) = (
             px + x1024(32.0),
@@ -2251,8 +2270,16 @@ impl Menu {
                 .text_sized(dx + 6.0, y, l, self.fs, [0.0, 0.0, 0.0, 1.0]);
             y += lh;
         }
-        let (career, mission) = (b.career, b.mission.clone());
+        let (career, mission) = (
+            b.career,
+            b.armed
+                .as_ref()
+                .map_or(b.mission.clone(), |p| p.display().to_string()),
+        );
         self.brief = Some(b);
+        if arming {
+            self.open_arming(Screen::Briefing);
+        }
         if back {
             self.screen = if dgen {
                 Screen::Dynamic
@@ -4744,7 +4771,10 @@ impl ApplicationHandler for Menu {
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state == ElementState::Pressed
-                    && matches!(self.screen, Screen::Builder | Screen::Difficulty)
+                    && matches!(
+                        self.screen,
+                        Screen::Builder | Screen::Difficulty | Screen::Arming
+                    )
                 {
                     if let PhysicalKey::Code(k) = event.physical_key {
                         self.keys.push(k);
@@ -5031,6 +5061,20 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
         "career-stats" => Screen::CareerStats,
         "tracks" => Screen::Tracks,
         "difficulty" => Screen::Difficulty,
+        "arming" => {
+            // The first single mission's briefing, then its Arming screen.
+            let first = menu
+                .single
+                .first()
+                .and_then(|c| c.items.first())
+                .and_then(|p| p.missions.first())
+                .map(|m| (m.path.clone(), m.briefing.clone()));
+            if let Some((path, text)) = first {
+                menu.open_briefing(&path, text, false);
+                menu.open_arming(Screen::Briefing);
+            }
+            menu.screen
+        }
         "dynamic" => Screen::Dynamic,
         "roster" => Screen::Roster,
         "dgen-brief" => {

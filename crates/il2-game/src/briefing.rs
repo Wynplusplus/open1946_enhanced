@@ -58,6 +58,8 @@ pub struct Brief {
     pub targets: Vec<Target>,
     /// The view: centre (metres) and metres per screen pixel.
     pub view: (f64, f64, f64),
+    /// The mission as the Arming screen changed it (loadout, fuel), flown instead.
+    pub armed: Option<std::path::PathBuf>,
 }
 
 /// The player's route: the `_Way` points of the player's wing. `TAKEOFF_004` and `TAKEOFF_005`
@@ -156,6 +158,7 @@ pub fn load(vfs: &Vfs, root: &Path, path: &str, text: String, career: bool, fit:
         path: path_pts,
         targets: tg,
         view,
+        armed: None,
     }
 }
 

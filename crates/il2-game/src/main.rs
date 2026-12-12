@@ -1,6 +1,7 @@
 mod ai;
 mod aim_test;
 mod airframe;
+mod arming;
 mod assist;
 mod audio;
 mod blast;
@@ -211,6 +212,11 @@ struct Args {
     /// (docs/behavior/difficulty.md); without it, Normal.
     #[arg(long)]
     difficulty: Option<u64>,
+    /// The pilot's arming settings: convergence of machine guns, cannons and rockets (m),
+    /// rocket lifetime and bomb delay (s), number on (0/1), comma separated
+    /// (docs/behavior/arming.md); without it, the arming.ini of the user data directory.
+    #[arg(long)]
+    arming: Option<String>,
     /// Run in a window instead of full screen (the menus pass it on to their flights).
     #[arg(long)]
     windowed: bool,
@@ -4032,11 +4038,25 @@ fn main() {
     if args.at.is_some() {
         start = Start::Default;
     }
-    // The player's aircraft wears its flight's markings and its own number.
+    let arming = args
+        .arming
+        .as_deref()
+        .and_then(arming::Arming::parse)
+        .unwrap_or_else(|| arming::Arming::load(&menu::data_dir()));
+    // The player's aircraft wears its flight's markings and, with numbers on, its own number.
     let paint = mission
         .as_ref()
         .and_then(|m| Some((m.player()?, m.player_num)))
-        .map(|(w, n)| world::markings(&vfs, &fms, &args.aircraft, &w.name, n as usize, true))
+        .map(|(w, n)| {
+            world::markings(
+                &vfs,
+                &fms,
+                &args.aircraft,
+                &w.name,
+                n as usize,
+                arming.number_on,
+            )
+        })
         .unwrap_or_default();
     let assets = world::load_aircraft_painted(&vfs, &fms, &args.aircraft, true, &paint)
         .unwrap_or_else(|e| fail(e));
@@ -4181,8 +4201,24 @@ fn main() {
         });
         let mut armoury = weapons::Armoury::default();
         let w = classes.aircraft_weapons(&args.aircraft).unwrap_or_default();
-        let guns = weapons::mount(&mut armoury, &classes, &w, &loadout, &assets.hook_frames);
-        let stores = weapons::mount_stores(&classes, &w, &loadout, &assets.hook_frames);
+        let mut guns = weapons::mount(&mut armoury, &classes, &w, &loadout, &assets.hook_frames);
+        let mut stores = weapons::mount_stores(&classes, &w, &loadout, &assets.hook_frames);
+        // The pilot's convergence and timers (`Aircraft.loadWeapons` for the player).
+        let los = match classes
+            .class_properties(&format!("com.maddox.il2.objects.{}", args.aircraft))
+            .get("LOSElevation")
+        {
+            Some(il2_data::anim::Value::Num(v)) => *v,
+            _ => 0.75,
+        };
+        weapons::converge(&mut guns, arming.mg as f64, arming.cannon as f64, los);
+        for s in &mut stores {
+            match s.trigger {
+                2 => s.life = Some(arming.rocket_delay as f64),
+                3 => s.delay = arming.bomb_delay as f64,
+                _ => {}
+            }
+        }
         eprintln!(
             "loadout {loadout}: {}",
             guns.iter()

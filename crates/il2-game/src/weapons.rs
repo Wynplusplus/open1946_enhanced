@@ -1,6 +1,6 @@
 //! Aircraft guns and bullets (`docs/behavior/weapons.md`).
 
-use glam::{DMat3, DQuat, DVec3, Mat4};
+use glam::{DMat3, DMat4, DQuat, DVec3, Mat4};
 use il2_data::anim::Value;
 use il2_formats::map::HeightField;
 use std::collections::HashMap;
@@ -39,6 +39,8 @@ pub struct GunSpec {
     pub bullets: Vec<BulletType>,
     /// Sound preset while firing (`weapon.mgun_13_800`).
     pub sound: Option<String>,
+    /// Converges sideways as well (`bUseHookAsRel`).
+    pub hook_rel: bool,
 }
 
 impl GunSpec {
@@ -75,6 +77,7 @@ impl GunSpec {
             trace_freq: (v.num("traceFreq").unwrap_or(1.0) as u32).max(1),
             bullets,
             sound: v.str("sound").map(str::to_owned),
+            hook_rel: v.num("bUseHookAsRel").unwrap_or(0.0) != 0.0,
         })
     }
 }
@@ -213,6 +216,48 @@ pub fn mount(
         });
     }
     out
+}
+
+/// The player's convergence (`setConvDistance`, docs/behavior/weapons.md "Convergence"):
+/// machine guns (trigger 0) to `mg` metres, cannons (trigger 1) to `cannon`; `los` is the
+/// aircraft's `LOSElevation`, the sight line's height above the gun datum. Each gun pitches up
+/// so that its rounds, dropping as they fly, cross the sight line at that distance; guns that
+/// converge sideways (`bUseHookAsRel`) also turn towards the centre line.
+pub fn converge(guns: &mut [Gun], mg: f64, cannon: f64, los: f64) {
+    for g in guns.iter_mut() {
+        let dist = match g.trigger {
+            0 => mg,
+            1 => cannon,
+            _ => continue,
+        };
+        let p = g.frame.w_axis.truncate().as_dvec3();
+        let (mut yaw, mut range) = (0.0, dist);
+        if g.spec.hook_rel {
+            yaw = (-p.y / dist).atan();
+            range = (p.y * p.y + dist * dist).sqrt();
+        }
+        let b = &g.spec.bullets[0];
+        let rise = drop_at(b.speed, b.kv, range) + los - p.z;
+        let pitch = (rise / range).atan();
+        let r = DQuat::from_rotation_z(yaw) * DQuat::from_rotation_y(-pitch);
+        let axes = DMat3::from_quat(r) * DMat3::from_mat4(g.frame.as_dmat4());
+        let mut m = DMat4::from_mat3(axes);
+        m.w_axis = g.frame.as_dmat4().w_axis;
+        g.frame = m.as_mat4();
+    }
+}
+
+/// How far a round fired level falls over `range` metres, with the flight's drag and gravity.
+fn drop_at(speed: f64, kv: f64, range: f64) -> f64 {
+    let dt = 0.01;
+    let (mut v, mut x, mut vz, mut z) = (speed, 0.0, 0.0, 0.0);
+    while x < range && v > 1.0 {
+        v += kv * v * v * dt;
+        vz += 9.8 * dt;
+        x += v * dt;
+        z += vz * dt;
+    }
+    z
 }
 
 /// Gaussian random numbers (Box–Muller) from a small xorshift generator.
@@ -534,6 +579,10 @@ pub struct Store {
     next: f64,
     /// Carried in a bomb bay (hook `_BombSpawn…`): its doors open to release it.
     pub in_bay: bool,
+    /// The player's rocket lifetime (`setRocketTimeLife`), instead of the rocket's own.
+    pub life: Option<f64>,
+    /// The player's bomb fuze delay (`setBombDelay`), seconds.
+    pub delay: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -559,6 +608,11 @@ pub struct Projectile {
     turn: f32,
     /// Who released it: 0 the player, 1 + n AI aircraft n (`usize::MAX` unknown).
     pub owner: usize,
+    /// Seconds before it bursts in the air (rockets) or ends.
+    life: f64,
+    /// A delayed fuze: seconds from impact to explosion, and whether it lies there waiting.
+    delay: f64,
+    parked: bool,
 }
 
 impl Projectile {
@@ -692,6 +746,8 @@ pub fn mount_stores(
             count: (*count).max(1),
             next: 0.0,
             in_bay: hook.to_ascii_lowercase().starts_with("_bombspawn"),
+            life: None,
+            delay: 0.0,
         });
     }
     out
@@ -722,6 +778,15 @@ pub fn release(
         s.count -= 1;
         s.next = s.spec.shot_step;
         let sp = &s.spec;
+        let life = s
+            .life
+            .filter(|_| sp.rocket && !sp.guided)
+            .unwrap_or(sp.time_life);
+        let delay = if sp.rocket || sp.guided || sp.torpedo.is_some() {
+            0.0
+        } else {
+            s.delay
+        };
         let at = pos + ori * s.frame.w_axis.truncate().as_dvec3();
         let fwd = ori * DVec3::X;
         let sign = |rng: &mut Rng, a: f64, b: f64| {
@@ -758,6 +823,9 @@ pub fn release(
                 gyro_set: 0.0,
                 gyro: 0.0,
                 turn: 0.0,
+                life,
+                delay,
+                parked: false,
             });
         } else if sp.rocket {
             // Launch along the aircraft axis at 200 m/s more, a third of the vertical speed kept.
@@ -785,6 +853,9 @@ pub fn release(
                 gyro_set: 0.0,
                 gyro: 0.0,
                 turn: 0.0,
+                life,
+                delay,
+                parked: false,
             });
         } else {
             let k = 0.04;
@@ -824,6 +895,9 @@ pub fn release(
                 gyro_set: 0.0,
                 gyro: 0.0,
                 turn: 0.0,
+                life,
+                delay,
+                parked: false,
             });
         }
     }
@@ -859,12 +933,22 @@ pub fn fly(
         p.prev = p.pos;
         p.t += dt;
         let sp = p.spec.clone();
+        if p.parked {
+            // A delayed fuze: it lies where it struck until its time is up.
+            if p.t < p.delay {
+                i += 1;
+                continue;
+            }
+            p.parked = false;
+            p.delay = 0.0;
+            p.life = -1.0;
+        }
         let s = std::f64::consts::PI * sp.kalibr * sp.kalibr / 4.0;
         let speed = p.vel.length();
         if sp.guided {
             // Its owner gone, or its life over: it bursts in the air (`doExplosionAir`).
             let lost = p.guide.as_ref().is_some_and(|g| !g.here);
-            if lost || p.t > sp.time_life {
+            if lost || p.t > p.life {
                 let at = p.pos;
                 booms.push((at, sp.power, 0, p.owner));
                 if let Some(b) = blasts.as_deref_mut() {
@@ -939,7 +1023,7 @@ pub fn fly(
             Some(DVec3::new(at.x, at.y, at.z.max(ground)))
         } else if p.pos.z <= ground {
             Some(DVec3::new(p.pos.x, p.pos.y, ground))
-        } else if p.t > sp.time_life {
+        } else if p.t > p.life {
             Some(p.pos)
         } else {
             None
@@ -960,6 +1044,15 @@ pub fn fly(
             } else {
                 projectiles.swap_remove(i);
             }
+            continue;
+        }
+        if let (Some(at), true) = (at, p.delay > 0.0) {
+            p.pos = at;
+            p.prev = at;
+            p.vel = DVec3::ZERO;
+            p.t = 0.0;
+            p.parked = true;
+            i += 1;
             continue;
         }
         if let Some(at) = at {
@@ -1207,5 +1300,60 @@ mod tracer_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod convergence_tests {
+    use super::*;
+
+    #[test]
+    fn converged_rounds_cross_the_sight_line() {
+        let kv = -1.346_275_1 * 1e-4 * 1e-4 / (8.0 * 0.012);
+        let spec = Arc::new(GunSpec {
+            name: "test".into(),
+            shot_step: 0.1,
+            max_delta_angle: 0.0,
+            cannon: false,
+            trace_freq: 1,
+            bullets: vec![BulletType {
+                mass: 0.012,
+                kalibr: 1e-4,
+                speed: 830.0,
+                power: 0.0,
+                power_type: 0,
+                power_radius: 0.0,
+                time_life: 3.0,
+                trace_color: 0,
+                trace_mesh: None,
+                kv,
+            }],
+            sound: None,
+            hook_rel: true,
+        });
+        let mut guns = vec![Gun {
+            spec,
+            hook: None,
+            firing: false,
+            frame: Mat4::from_translation(glam::Vec3::new(1.0, 2.0, -0.3)),
+            trigger: 0,
+            ammo: 10,
+            next_shot: 0.0,
+            index: 0,
+            count: 0,
+        }];
+        converge(&mut guns, 400.0, 600.0, 0.75);
+        // Fly one round with the flight's ballistics and see where it is at 400 m.
+        let axes = DMat3::from_mat4(guns[0].frame.as_dmat4());
+        let mut p = guns[0].frame.w_axis.truncate().as_dvec3();
+        let mut v = axes * DVec3::X * 830.0;
+        while p.x < 401.0 {
+            let speed = v.length();
+            v += v * (kv * 0.001 * speed);
+            v.z -= 9.8 * 0.001;
+            p += v * 0.001;
+        }
+        assert!((p.z - 0.75).abs() < 0.1, "{p:?}");
+        assert!(p.y.abs() < 0.1, "{p:?}");
     }
 }

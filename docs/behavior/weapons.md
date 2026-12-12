@@ -31,6 +31,17 @@ Status: **specified from the runtime** for guns, bombs and rockets; turrets, tor
 - **Velocity.** `direction·speed + aircraft velocity`.
 - **Recoil.** An impulse `massa·speed` per round against the aircraft.
 
+## Convergence
+The player's guns are aimed at mission start (`setConvDistance`): machine guns (trigger 0) at
+the pilot's machine gun distance, cannons (trigger 1) at the cannon distance (arming.md). With
+*d* the distance and the gun's hook at (x, y, z) in the aircraft frame (z up), a round fired
+level is flown with the round's drag and gravity until it has covered *r* = *d* (or
+√(y² + d²) for guns that converge sideways, `bUseHookAsRel`); its fall *f* there, plus the
+aircraft's `LOSElevation` (the sight line's height, default 0.75 m), minus z gives the climb
+needed, and the gun pitches up by atan((f + LOSElevation − z)/*r*). Guns with `bUseHookAsRel`
+also turn by atan(−y/*d*) towards the centre line. Online players get 400 m; the AI's distance
+(`convAI`) is never set in the code we have, so AI guns fire along their hooks.
+
 ## Flight
 Per step: `v += KV·|v|·v·dt`, `v_z −= 9.8·dt`, with `KV = −1.3462751·kalibr²/(8·massa)` ("realistic
 gunnery"; without it there is neither drag nor gravity). A round lives `timeLife` seconds.
