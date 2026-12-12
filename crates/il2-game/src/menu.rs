@@ -1108,6 +1108,7 @@ impl Menu {
             ("main.DynamicCampaign", "Dynamic Campaign"),
             ("main.Quick", "Quick Mission Builder"),
             ("main.PlayTrack", "Play Track"),
+            ("", "Dogfight (1 on 1)"),
             ("main.Quit", "Quit"),
         ];
         let mut y = h * 0.3;
@@ -1131,6 +1132,7 @@ impl Menu {
                         self.sel = [0; 3];
                         self.scroll = [0; 3];
                     }
+                    5 => self.dogfight(),
                     _ => std::process::exit(0),
                 }
             }
@@ -1198,6 +1200,8 @@ impl Menu {
             .map(|&(_, y, ty, act)| (56.0, y, ty, act))
             .collect();
         buttons.push((120.0, 568.0, 96.0, Some(5)));
+        // OpenIL2: a one-on-one dogfight, in the free slot of the right-hand column.
+        buttons.push((664.0, 232.0, 48.0, Some(6)));
         buttons.extend(right.iter().map(|&(_, y)| (664.0, y, 48.0, None)));
         for (x, y, ty, act) in buttons {
             let (bx, by) = (px + x1024(x) - size / 2.0, py + y1024(y) - size / 2.0);
@@ -1274,6 +1278,15 @@ impl Menu {
             &sel,
             gray,
         );
+        label(
+            &mut self.hud,
+            x1024(416.0),
+            y1024(232.0),
+            x1024(200.0),
+            2,
+            "Dogfight (1 on 1)",
+            gray,
+        );
         for (k, y) in right {
             let t = self.s(k, "");
             label(
@@ -1300,6 +1313,7 @@ impl Menu {
                 self.scroll = [0; 3];
             }
             Some(5) => std::process::exit(0),
+            Some(6) => self.dogfight(),
             _ => {}
         }
     }
@@ -3746,11 +3760,128 @@ impl Menu {
         self.qmb.avail = (t, l);
     }
 
+    /// OpenIL2's one-on-one dogfight: the Quick Mission Builder's player aircraft against one
+    /// fighter of the other side from the nearest year, both at 2000 m, no target (the builder's
+    /// "None" templates), and started straight away.
+    fn dogfight(&mut self) {
+        self.ensure_qmb();
+        let Some(mut s) = self.qmb.setup.clone() else {
+            return;
+        };
+        if self.fms.is_none() {
+            self.fms = il2_data::FlightModels::open(&self.vfs).ok();
+        }
+        // The two aircraft (`air.ini` keys and classes), looked up first.
+        let picked = {
+            let Some(fms) = self.fms.as_ref() else {
+                self.status = "no flight models".into();
+                return;
+            };
+            let c = il2_data::Classes::new(&self.vfs, &fms.keys);
+            let info = |class: &str| {
+                let full = format!("com.maddox.il2.objects.{class}");
+                let year = match c.class_properties(&full).get("yearService") {
+                    Some(il2_data::anim::Value::Num(y)) => *y,
+                    _ => 1943.0,
+                };
+                let i = c.interfaces(class);
+                let dogfighter =
+                    i.iter().any(|n| n == "TypeFighter") && !i.iter().any(|n| n == "TypeStormovik");
+                Some((dogfighter, year))
+            };
+            let fighter_class =
+                |class: &str| c.interfaces(class).iter().any(|n| n == "TypeFighter");
+            let air = &self.qmb.air;
+            let entry = |key: &str| air.iter().find(|a| a.key == key);
+            // Not a fighter (the builder starts on the first aircraft of the list, a bomber):
+            // the first fighter of the player's side with a cockpit instead.
+            let mut player = s.wings[0].plane.clone();
+            let fighter = entry(&player).is_some_and(|a| fighter_class(&a.class));
+            if !fighter {
+                let side = if s.red { 1 } else { 2 };
+                if let Some(a) = air.iter().find(|a| {
+                    a.army == side && info(&a.class).is_some_and(|i| i.0) && c.has_cockpit(&a.class)
+                }) {
+                    player = a.key.clone();
+                }
+            }
+            crate::quick::dogfight_enemy(air, &player, &info).map(|e| (player, e))
+        };
+        let Some((player, enemy)) = picked else {
+            self.status = "no opponent for this aircraft".into();
+            return;
+        };
+        if s.wings[0].plane != player {
+            let class = self.qmb_class(&player);
+            s.wings[0].plane = player.clone();
+            s.wings[0].weapon = self
+                .qmb_weapons(&class)
+                .first()
+                .cloned()
+                .unwrap_or_default();
+        }
+        let class = self.qmb_class(&enemy);
+        s.wings[8].plane = enemy.clone();
+        s.wings[8].weapon = self
+            .qmb_weapons(&class)
+            .first()
+            .cloned()
+            .unwrap_or_default();
+        s.wings[8].skill = 1;
+        s.target = 0;
+        s.situation = 0;
+        s.defence = 0;
+        s.diff = 0;
+        s.altitude = crate::quick::ALTITUDES
+            .iter()
+            .position(|&a| a == 2000)
+            .unwrap_or(s.altitude);
+        s.pos_in_flight = 0;
+        for (i, w) in s.wings.iter_mut().enumerate() {
+            w.planes = u32::from(i == 0 || i == 8);
+        }
+        // A map with templates for this: the chosen one, else the first that has them.
+        let fits = |root: &Path, map: &str, red: bool| {
+            let (t, l) = crate::quick::available(root, map, red);
+            t[0].then(|| l.iter().position(|&a| a)).flatten()
+        };
+        let mut level = fits(&self.root, &s.map, s.red);
+        if level.is_none() {
+            if let Some((map, l)) = self
+                .qmb
+                .maps
+                .iter()
+                .find_map(|m| fits(&self.root, m, s.red).map(|l| (m.clone(), l)))
+            {
+                s.map = map;
+                level = Some(l);
+            }
+        }
+        let Some(level) = level else {
+            self.status = "no map has dogfight templates".into();
+            return;
+        };
+        s.level = level;
+        let name = |k: &str| self.qmb.names.get(k).cloned().unwrap_or(k.to_owned());
+        eprintln!(
+            "dogfight: {} against {} on {}",
+            name(&player),
+            name(&enemy),
+            s.map
+        );
+        self.fly_setup(s);
+    }
+
     /// Writes the mission for the setup and starts it.
     fn qmb_fly(&mut self) {
         let Some(s) = self.qmb.setup.clone() else {
             return;
         };
+        self.fly_setup(s);
+    }
+
+    /// Writes the mission for `s` from one of its templates (picked at random) and starts it.
+    fn fly_setup(&mut self, s: crate::quick::Setup) {
         let list = crate::quick::templates(&self.root, &s.map, &crate::quick::prefix(&s));
         if list.is_empty() {
             self.status = "no template for these choices".into();

@@ -45,7 +45,7 @@ target/release/il2 cat com/maddox/il2/objects/air.ini
 target/release/il2 names --out names.txt    # recover archive path names (~83%, a few minutes)
 target/release/il2 parse-all --names names.txt
 
-# Menus: single missions with briefings, Quick Mission Builder (no options = menus)
+# Menus: single missions with briefings, Quick Mission Builder, Dogfight (1 on 1) (no options = menus)
 target/release/openil2
 
 # Fly (arrows: stick, Z/X: rudder, PageUp/PageDown or 1-9/0/W: throttle, F/V: flaps, G: gear, B: brakes,

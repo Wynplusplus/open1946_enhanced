@@ -81,6 +81,11 @@ impl Setup {
 pub struct Air {
     pub key: String,
     pub class: String,
+    /// The side it flies for: 1 red (Allies), 2 blue (Axis), from the column after the class.
+    pub army: u8,
+    /// Its default regiment's country (`r01`, `g01`, `usa01`, …), the column before the
+    /// season; empty when not given.
+    pub country: String,
 }
 
 /// `air.ini` entries in file order, without those marked `NOQUICK`.
@@ -90,16 +95,66 @@ pub fn air_list(air_ini: &il2_formats::SectFile) -> Vec<Air> {
         for (key, v) in &s.entries {
             let mut t = v.split_whitespace();
             let Some(class) = t.next() else { continue };
-            if t.any(|w| w == "NOQUICK") {
+            let rest: Vec<&str> = t.collect();
+            if rest.contains(&"NOQUICK") {
                 continue;
             }
             out.push(Air {
                 key: key.clone(),
                 class: class.to_owned(),
+                army: rest.first().and_then(|a| a.parse().ok()).unwrap_or(0),
+                country: rest
+                    .len()
+                    .checked_sub(2)
+                    .filter(|&i| i > 0)
+                    .map(|i| rest[i])
+                    .filter(|c| c.parse::<f64>().is_err() && *c != "NOINFO")
+                    .unwrap_or("")
+                    .to_owned(),
             });
         }
     }
     out
+}
+
+/// Countries whose aircraft historically met those of `country` (by default regiment), so that
+/// a dogfight pairs aircraft of the same theatre where it can.
+fn foes(country: &str) -> &'static [&'static str] {
+    match country {
+        "r01" | "pl01" => &["g01", "i01", "ro01", "h01"],
+        "g01" | "ro01" | "h01" => &["r01", "usa01", "gb01", "pl01"],
+        "i01" => &["gb01", "usa01", "r01"],
+        "usa01" | "gb01" | "du01" | "1830sq" | "f01" => &["g01", "i01", "ja01"],
+        "ja01" => &["usa01", "gb01", "du01", "1830sq"],
+        _ => &[],
+    }
+}
+
+/// The opponent for a one-on-one dogfight (OpenIL2): a dogfighter of the other side, from a
+/// country the player's aircraft met historically where there is one, the one whose service year
+/// is nearest (the first in list order on a tie). `info` tells of a class whether it is a
+/// dogfighter (a fighter, not a fighter-bomber or heavy fighter) and its first year of service.
+pub fn dogfight_enemy(
+    air: &[Air],
+    player: &str,
+    info: &dyn Fn(&str) -> Option<(bool, f64)>,
+) -> Option<String> {
+    let me = air.iter().find(|a| a.key == player)?;
+    let year = info(&me.class).map_or(1943.0, |i| i.1);
+    let other = if me.army == 2 { 1 } else { 2 };
+    let theatre = foes(&me.country);
+    let mut best: Option<(&Air, (bool, f64))> = None;
+    for a in air.iter().filter(|a| a.army == other) {
+        let Some((true, y)) = info(&a.class) else {
+            continue;
+        };
+        // Off-theatre opponents only when no historical one is left.
+        let key = (!theatre.contains(&a.country.as_str()), (y - year).abs());
+        if best.is_none_or(|(_, b)| key.0 < b.0 || (key.0 == b.0 && key.1 < b.1)) {
+            best = Some((a, key));
+        }
+    }
+    best.map(|(a, _)| a.key.clone())
 }
 
 fn army(red: bool) -> &'static str {
@@ -506,5 +561,145 @@ mod tests {
             m.lines("Chiefs"),
             ["0_Chief Ships.Destroyer 2 5940 2", "1_Chief Armor.Tanks 2"]
         );
+    }
+
+    #[test]
+    fn dogfight_picks_a_fighter_of_the_other_side_and_year() {
+        let air = |k: &str, army: u8| Air {
+            key: k.into(),
+            class: format!("air.{k}"),
+            army,
+            country: String::new(),
+        };
+        let list = vec![
+            air("Yak9", 1),
+            air("Spit", 1),
+            air("Ju87", 2),
+            air("Bf109E", 2),
+            air("Bf109G", 2),
+        ];
+        let info = |c: &str| -> Option<(bool, f64)> {
+            Some(match c {
+                "air.Yak9" => (true, 1943.0),
+                "air.Spit" => (true, 1941.0),
+                "air.Ju87" => (false, 1943.0),
+                "air.Bf109E" => (true, 1939.0),
+                "air.Bf109G" => (true, 1942.5),
+                _ => return None,
+            })
+        };
+        assert_eq!(
+            dogfight_enemy(&list, "Yak9", &info).as_deref(),
+            Some("Bf109G")
+        );
+        assert_eq!(
+            dogfight_enemy(&list, "Bf109E", &info).as_deref(),
+            Some("Spit")
+        );
+        assert_eq!(dogfight_enemy(&list, "nope", &info), None);
+    }
+
+    /// With the install: real pairs come out as fighters of the other side.
+    #[test]
+    fn dogfight_pairs_from_the_install() {
+        let Ok(root) = std::env::var("IL2_ROOT") else {
+            return;
+        };
+        let vfs = il2_vfs::Vfs::open_install(std::path::Path::new(&root)).unwrap();
+        let fms = il2_data::FlightModels::open(&vfs).unwrap();
+        let c = il2_data::Classes::new(&vfs, &fms.keys);
+        let ini =
+            il2_formats::SectFile::parse(&vfs.read("com/maddox/il2/objects/air.ini").unwrap());
+        let air = air_list(&ini);
+        let info = |class: &str| {
+            let full = format!("com.maddox.il2.objects.{class}");
+            let year = match c.class_properties(&full).get("yearService") {
+                Some(il2_data::anim::Value::Num(y)) => *y,
+                _ => 1943.0,
+            };
+            let i = c.interfaces(class);
+            let dogfighter =
+                i.iter().any(|n| n == "TypeFighter") && !i.iter().any(|n| n == "TypeStormovik");
+            Some((dogfighter, year))
+        };
+        for p in [
+            "Yak-9U",
+            "Bf-109G-6",
+            "SpitfireMkIXc",
+            "A6M5",
+            "I-16type24",
+            "P-51D-20NA",
+        ] {
+            let e = dogfight_enemy(&air, p, &info).unwrap();
+            let pa = air.iter().find(|a| a.key == p).unwrap();
+            let ea = air.iter().find(|a| a.key == e).unwrap();
+            eprintln!(
+                "{p} ({}) vs {e} ({})",
+                info(&pa.class).unwrap().1,
+                info(&ea.class).unwrap().1
+            );
+            assert_ne!(pa.army, ea.army, "{p} vs {e}");
+            assert!(
+                foes(&pa.country).contains(&ea.country.as_str()),
+                "{p} vs {e}: other theatre"
+            );
+            assert!(info(&ea.class).unwrap().0, "{e} is no fighter");
+        }
+    }
+
+    /// With the install: a one-on-one setup on a "None" template comes out as the player's
+    /// flight and one enemy flight of one aircraft each.
+    #[test]
+    fn dogfight_mission_from_a_template() {
+        let Ok(root) = std::env::var("IL2_ROOT") else {
+            return;
+        };
+        let root = std::path::PathBuf::from(root);
+        let mut s = Setup::new("Yak-9U", "Bf-109G-6");
+        let map = maps(&root, true)
+            .into_iter()
+            .find(|m| available(&root, m, true).0[0])
+            .expect("a map with None templates");
+        s.map = map.clone();
+        s.level = available(&root, &map, true)
+            .1
+            .iter()
+            .position(|&a| a)
+            .unwrap();
+        for (i, w) in s.wings.iter_mut().enumerate() {
+            w.planes = u32::from(i == 0 || i == 8);
+        }
+        let list = templates(&root, &map, &prefix(&s));
+        let text: String = std::fs::read(root.join("Missions/Quick").join(&map).join(&list[0]))
+            .unwrap()
+            .iter()
+            .map(|&b| b as char)
+            .collect();
+        let wa = |class: &str| {
+            Some(WingAir {
+                class: class.into(),
+                vmin: 200.0,
+                vmax: 600.0,
+                transport: false,
+            })
+        };
+        let air: Vec<Option<WingAir>> = (0..16)
+            .map(|i| match i {
+                0 => wa("air.YAK_9U"),
+                8 => wa("air.BF_109G6"),
+                _ => None,
+            })
+            .collect();
+        let out = build(&text, &s, &air, &|_| Some(false)).unwrap();
+        let m = Mis::parse(&out);
+        let wings = m.lines("Wing");
+        assert_eq!(wings.len(), 2, "{map}/{}: {wings:?}", list[0]);
+        for w in wings {
+            assert_eq!(m.get(w, "Planes"), Some("1"), "{w}");
+        }
+        assert!(m
+            .lines(wings[1].as_str())
+            .iter()
+            .any(|l| l.contains("BF_109G6")));
     }
 }

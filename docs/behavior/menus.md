@@ -183,6 +183,24 @@ has a `[r0100]` section, the regiments are `r01`/`g01`, else `usa01`/`ja01`. Fli
 Not ported: saved setups (Load/Save), difficulty, statistics, the arming screen (skins, nose art,
 fuel), custom plane lists (`QMBair_n.ini`); their buttons are dimmed.
 
+## Dogfight (1 on 1) (OpenIL2)
+Not in the original. The main menu's "Dogfight (1 on 1)" (in the original look, the free slot of the
+right-hand column between Pilot and Controls) starts a one-on-one fight at once, through the Quick Mission
+Builder: its current player aircraft and side, against one aircraft of the other side, both at 2000 m, no
+target (the "None" templates; the first level that has templates), no AAA, no altitude difference, the
+opponent at average skill with its first loadout. The builder's map is used if it has such templates, else
+the first map that does.
+
+The player's aircraft must be a fighter (`TypeFighter`); otherwise (the builder starts on the first aircraft
+of `air.ini`, a bomber) the first fighter of the player's side with a cockpit is flown. The opponent is a
+dogfighter (`TypeFighter` and not `TypeStormovik`, which leaves out fighter-bombers and heavy fighters) of the
+other army (`air.ini`'s column after the class: 1 red, 2 blue), preferably of a country the player's aircraft
+met historically, by the default regiment's country (the column before the season): Soviet and Polish
+against German, Italian, Romanian and Hungarian; German, Romanian and Hungarian against Soviet, American,
+British and Polish; Italian against British, American and Soviet; American, British, Dutch and French
+against German, Italian and Japanese; Japanese against American, British and Dutch. Among those the one
+whose `yearService` is nearest the player's; off-theatre opponents only when there is no historical one.
+
 ## Briefing
 Single missions and career missions open the runtime's briefing (`GUIBriefing`) before the flight.
 Layout (panel 0,32 1024×736):
