@@ -251,7 +251,9 @@ impl Assist {
         let vb = inv * s.vel;
         let beta = (-vb.y).atan2(vb.x.max(1.0));
         let kr = (0.35 / r_gain).clamp(0.2, 8.0);
-        let auto = (kr * (8.0 * beta - 1.5 * wr)).clamp(-0.6, 0.6);
+        // The yaw rate of a coordinated turn at this bank, g sin φ / v, is not damped.
+        let r_turn = up.y * G / v;
+        let auto = (kr * (3.0 * beta - 4.0 * (wr - r_turn))).clamp(-0.6, 0.6);
         let rudder = (ri + (1.0 - ri.abs()) * auto).clamp(-1.0, 1.0);
 
         let mix = |p: f64, a: f64| p + (a - p) * blend;
@@ -438,6 +440,34 @@ mod tests {
         }
     }
 
+    /// After a rudder kick, hands off, the sideslip dies out instead of swinging on (it used to
+    /// rock by over a degree for several seconds).
+    #[test]
+    fn yaw_settles_after_a_rudder_kick() {
+        for (class, ac) in aircraft() {
+            let (mut sim, mut a) = start(&ac);
+            fly(&mut sim, &mut a, (0.0, 0.0, 0.6), 0.4);
+            let flat = |_: f64, _: f64| 0.0;
+            let mut worst: f64 = 0.0;
+            for n in 0..(4.0 / TICK) as usize {
+                let (ail, el, ru) = a.update(&sim, (0.0, 0.0, 0.0), TICK);
+                let i = Inputs {
+                    aileron: ail,
+                    elevator: el,
+                    rudder: ru,
+                    throttle: 1.0,
+                    ..Default::default()
+                };
+                sim.tick(&i, &flat);
+                if n as f64 * TICK > 2.5 {
+                    let vb = sim.ori.inverse() * sim.vel;
+                    worst = worst.max((-vb.y).atan2(vb.x).to_degrees().abs());
+                }
+            }
+            assert!(worst < 0.5, "{class}: still {worst:.2}° of sideslip");
+        }
+    }
+
     /// Holding a full pull settles: once established the angle of attack does not swing back
     /// (the old elevator clamp made it bounce by several degrees).
     #[test]
@@ -569,5 +599,58 @@ mod tests {
             }
         }
         eprintln!("{class}: peak heat {peak:.3}");
+    }
+
+    #[test]
+    #[ignore]
+    fn trace_yaw() {
+        let Ok(root) = std::env::var("IL2_ROOT") else {
+            return;
+        };
+        let vfs = il2_vfs::Vfs::open_install(std::path::Path::new(&root)).unwrap();
+        let fms = il2_data::FlightModels::open(&vfs).unwrap();
+        let class = std::env::var("AC").unwrap_or("air.F4U1D".into());
+        let speed: f64 = std::env::var("V")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(110.0);
+        let ac = crate::world::load_aircraft_with(&vfs, &fms, &class, false)
+            .unwrap()
+            .fm;
+        let mut sim = Sim::new(
+            ac.clone(),
+            DVec3::new(0.0, 0.0, 2000.0),
+            DQuat::from_rotation_z(1.5708),
+            speed,
+        );
+        sim.ct.gear = 0.0;
+        let mut a = Assist::new(true);
+        a.agility = Some(Agility::measure(&ac));
+        fly(&mut sim, &mut a, (0.0, 0.0, 0.0), 2.0);
+        let flat = |_: f64, _: f64| 0.0;
+        let script = std::env::var("S").unwrap_or("kick".into());
+        for n in 0..(6.0 / TICK) as usize {
+            let t = n as f64 * TICK;
+            let stick = match script.as_str() {
+                "kick" if t < 0.4 => (0.0, 0.0, 0.6),
+                "roll" if t < 0.6 => (0.8, 0.0, 0.0),
+                "pull" => (0.0, 0.5, 0.0),
+                _ => (0.0, 0.0, 0.0),
+            };
+            let (ail, el, ru) = a.update(&sim, stick, TICK);
+            let i = Inputs {
+                aileron: ail,
+                elevator: el,
+                rudder: ru,
+                throttle: 1.0,
+                ..Default::default()
+            };
+            sim.tick(&i, &flat);
+            let vb = sim.ori.inverse() * sim.vel;
+            let beta = (-vb.y).atan2(vb.x).to_degrees();
+            if n % 3 == 0 {
+                eprintln!("t={t:4.2} beta={beta:6.2} r={:6.3} p={:6.3} rud={ru:6.3} ail={ail:6.3} bank={:6.1}", -sim.w.z, sim.w.x, sim.bank_deg());
+            }
+        }
     }
 }

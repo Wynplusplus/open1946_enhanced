@@ -92,9 +92,10 @@ assist works them so that:
   for pushing the angle giving 40 % of it. The status line shows "Assist (limit)" while it holds back.
   (A first version clamped the elevator travel when the angle of attack predicted ahead neared the limit;
   closing and reopening made hard pulls oscillate.)
-- **Yaw:** the rudder keeps the sideslip at zero and damps yawing; pedal input adds to it and takes over the
-  damping in proportion.
-
+- **Yaw:** the rudder works against sideslip and damps yawing beyond the rate of a coordinated turn at
+  the present bank (`g·sin φ / v`, so that turns are not resisted); pedal input adds to it and takes over in
+  proportion. (A first version weighted sideslip 8 to 1.5 for yaw rate and damped all yawing; that left the
+  yaw rocking after a disturbance and a slip in turns. Now 3 to 4.)
 - **Flaps** (aircraft with flaps): the pilot's own setting counts as a minimum. Take-off flaps (the first
   step) with the gear down and the throttle at 60 % or more; on the approach (gear down, less throttle,
   airborne) landing flaps below 78 m/s indicated and the take-off-and-landing step (0.33) below 95 m/s;
