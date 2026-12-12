@@ -10,6 +10,8 @@ mod controls_screen;
 mod difficulty_screen;
 #[path = "editor.rs"]
 mod editor;
+#[path = "menu_setup.rs"]
+mod setup_screen;
 
 use crate::hud::Hud;
 use il2_formats::SectFile;
@@ -225,6 +227,10 @@ enum Screen {
     Arming,
     /// Key bindings (`GUIControls`).
     Controls,
+    /// `GUISetup` and its Video Modes and Sound pages.
+    Setup,
+    SetupVideo,
+    SetupSound,
 }
 
 /// The dynamic campaign's choices and progress.
@@ -357,6 +363,7 @@ fn gui_art(vfs: &Vfs, root: &Path) -> Vec<(String, il2_render::Image)> {
         ("score2", "GUI/game/score2.tga".into()),
         ("score3", "GUI/game/score3.tga".into()),
         ("detail", "GUI/game/detail.tga".into()),
+        ("switches3", "GUI/game/switches3.tga".into()),
     ];
     // The campaign countries' icons (`Missions/Campaign/<cc>/icon.tga`).
     let mut icons: Vec<(String, il2_render::Image)> = sorted_dirs(&root.join("Missions/Campaign"))
@@ -829,6 +836,9 @@ pub struct Menu {
     bind: crate::bindings::Bindings,
     ctrl_sel: Option<usize>,
     controls_labels: HashMap<String, String>,
+    /// The Setup screens' settings (`setup.ini`), and Video Modes' until applied.
+    setup: crate::setup::Setup,
+    setup_edit: crate::setup::Setup,
     /// Windows instead of full screen, for the menus and their flights (`--windowed`).
     windowed: bool,
     /// The flight assist for flights started here (saved in `assist.txt`).
@@ -912,6 +922,8 @@ impl Menu {
             bind: crate::bindings::Bindings::default(),
             ctrl_sel: None,
             controls_labels: HashMap::new(),
+            setup: crate::setup::Setup::load(&data_dir()),
+            setup_edit: crate::setup::Setup::default(),
             windowed: false,
             assist: Assist::load(),
             keys: Vec::new(),
@@ -1133,6 +1145,12 @@ impl Menu {
             self.draw_controls(w, h);
             return;
         }
+        match self.screen {
+            Screen::Setup => return self.draw_setup(w, h),
+            Screen::SetupVideo => return self.draw_setup_video(w, h),
+            Screen::SetupSound => return self.draw_setup_sound(w, h),
+            _ => {}
+        }
         if self.screen == Screen::Difficulty {
             if self.classic() {
                 self.draw_difficulty(w, h);
@@ -1223,6 +1241,9 @@ impl Menu {
             Screen::Difficulty => self.s("diff.info", "Difficulty"),
             Screen::Arming => self.s("neta.info", "Arming"),
             Screen::Controls => self.s("ctrl.info", "Controls"),
+            Screen::Setup | Screen::SetupVideo | Screen::SetupSound => {
+                self.s("setup.info", "Setup")
+            }
         };
         self.hud.text(
             24.0,
@@ -1243,6 +1264,9 @@ impl Menu {
             | Screen::Builder
             | Screen::Arming
             | Screen::Controls
+            | Screen::Setup
+            | Screen::SetupVideo
+            | Screen::SetupSound
             | Screen::Difficulty => {}
             Screen::Tracks => self.draw_tracks(w, h),
             Screen::Dynamic => self.draw_dynamic(w, h),
@@ -1264,6 +1288,7 @@ impl Menu {
             ("main.Builder", "Full Mission Builder"),
             ("", self.assist.label()),
             ("main.Controls", "Controls"),
+            ("main.Setup", "Setup"),
             ("main.Quit", "Quit"),
         ];
         let mut y = h * 0.3;
@@ -1294,6 +1319,7 @@ impl Menu {
                         self.assist.save();
                     }
                     8 => self.open_controls(),
+                    9 => self.screen = Screen::Setup,
                     _ => std::process::exit(0),
                 }
             }
@@ -1353,7 +1379,6 @@ impl Menu {
             ("main.Pilot", 148.0),
             ("main.ViewObjects", 376.0),
             ("main.Credits", 457.0),
-            ("main.Setup", 568.0),
         ];
         let mut buttons: Vec<(f32, f32, f32, Option<usize>)> = left
             .iter()
@@ -1365,6 +1390,7 @@ impl Menu {
         // Controls (`GUIControls`); the flight assist is cycled on its third lamp.
         buttons.push((664.0, 288.0, 48.0, Some(9)));
         buttons.extend(right.iter().map(|&(_, y)| (664.0, y, 48.0, None)));
+        buttons.push((664.0, 568.0, 48.0, Some(10)));
         for (x, y, ty, act) in buttons {
             let (bx, by) = (px + x1024(x) - size / 2.0, py + y1024(y) - size / 2.0);
             let hover = act.is_some() && cx >= bx && cx <= bx + size && cy >= by && cy <= by + size;
@@ -1449,6 +1475,16 @@ impl Menu {
             "Dogfight (1 on 1)",
             gray,
         );
+        let setup = self.s("main.Setup", "Setup");
+        label(
+            &mut self.hud,
+            x1024(416.0),
+            y1024(568.0),
+            x1024(200.0),
+            2,
+            &setup,
+            gray,
+        );
         let controls = self.s("main.Controls", "Controls");
         label(
             &mut self.hud,
@@ -1492,6 +1528,7 @@ impl Menu {
                 self.assist.save();
             }
             Some(9) => self.open_controls(),
+            Some(10) => self.screen = Screen::Setup,
             _ => {}
         }
     }
@@ -4794,7 +4831,13 @@ impl ApplicationHandler for Menu {
                 if event.state == ElementState::Pressed
                     && matches!(
                         self.screen,
-                        Screen::Builder | Screen::Difficulty | Screen::Arming | Screen::Controls
+                        Screen::Builder
+                            | Screen::Difficulty
+                            | Screen::Arming
+                            | Screen::Controls
+                            | Screen::Setup
+                            | Screen::SetupVideo
+                            | Screen::SetupSound
                     )
                 {
                     if let PhysicalKey::Code(k) = event.physical_key {
@@ -4981,7 +5024,7 @@ pub fn run(root: PathBuf, windowed: bool) {
         std::process::exit(1)
     });
     let mut menu = Menu::new(root, vfs);
-    menu.windowed = windowed;
+    menu.windowed = windowed || !menu.setup.full;
     let el = winit::event_loop::EventLoop::new().expect("event loop");
     el.run_app(&mut menu).expect("run");
     let _ = &menu.vfs;
@@ -5082,6 +5125,12 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
         "career-stats" => Screen::CareerStats,
         "tracks" => Screen::Tracks,
         "difficulty" => Screen::Difficulty,
+        "setup" => Screen::Setup,
+        "setup-video" => {
+            menu.setup_edit = menu.setup;
+            Screen::SetupVideo
+        }
+        "setup-sound" => Screen::SetupSound,
         "controls" => {
             menu.open_controls();
             menu.ctrl_sel = Some(1);

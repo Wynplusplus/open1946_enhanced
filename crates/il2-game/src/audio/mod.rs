@@ -246,6 +246,8 @@ pub struct Audio {
     clips: HashMap<String, Option<Clip>>,
     presets: HashMap<String, Option<Arc<Preset>>>,
     rng: u64,
+    /// The Setup's master × objects volume (0–1).
+    pub volume: f32,
 }
 
 impl Audio {
@@ -277,6 +279,7 @@ impl Audio {
             clips: HashMap::new(),
             presets: HashMap::new(),
             rng: 0x50D,
+            volume: 1.0,
         }
     }
 
@@ -313,6 +316,7 @@ impl Audio {
         env: i32,
         level: f32,
     ) {
+        let level = level * self.volume;
         let Some(m) = self.mixer.clone() else { return };
         let mut wanted = Vec::new();
         for (i, s) in preset.samples.iter().enumerate() {
@@ -366,6 +370,7 @@ impl Audio {
 
     /// Plays one random sample of a preset once.
     pub fn play(&mut self, vfs: &Vfs, preset: &Preset, level: f32) {
+        let level = level * self.volume;
         let Some(m) = self.mixer.clone() else { return };
         if preset.samples.is_empty() {
             return;

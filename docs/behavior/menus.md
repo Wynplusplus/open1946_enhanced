@@ -222,6 +222,31 @@ with: rudder by hand (the default) → full (`--assist-rudder`) → off (`--no-a
 The right-hand column's Controls lamp (664,288) opens the key bindings screen (`GUIControls`,
 docs/behavior/controls.md "Key bindings").
 
+## Setup
+The right-hand column's Setup lamp (664,568) opens `GUISetup`: a dialog at 368,207 368×464 with
+lamps at x 64 for Video Modes (y 88), Video Options (136), Sound Setup (184), Input (232),
+Network (280) and Misc (328), labels at x 112, a separator at 32,368 (306 wide) and Back at
+64,408. OpenIL2 has Video Modes and Sound; the others are greyed.
+- Settings live in `setup.ini` of the user data directory (`[window] full width height`,
+  `[sound] master objects`); the menu and every flight read it.
+- **Video Modes** (`GUISetupVideo`, dialog 302,80 448×624): Driver label centred in 64…384 at
+  32 over its list (32,64 384 wide; OpenIL2 shows its one renderer), Resolution at 112 over the
+  list at 32,144 (for a window: 640×480 … 2560×1440; full screen takes the desktop's size),
+  separators at y 208 and 460. The window/full-screen switch is a `GUISwitch16` dial centred at
+  96,264 over the dial face (staticelements 192,96, 64×64), frames 10 (Windowed, label at
+  192,216) and 15 (Full Screen, label at 192,280). The Stencil (120,360) and Wide FoV (120,424)
+  switches are shown off and greyed. Apply (56,504) saves and switches the menu's own window;
+  Back at 56,568.
+- **Sound** (`GUISetupSound`, dialog 96,32 832×736): page lamps at x 56 (General 104, Audio 168,
+  Music 232, Radio 296; the shown page's lamp green), separators at 32,624 (768) and 272,32
+  (560 high). The General page has four 15-step dials (`GUISwitch16`, frames 0…14) over dial
+  faces (staticelements 192,160) centred at x 552: Master volume (y 112, label centred in
+  368…736 at 144), Objects volume (240/272), Music volume (336/368), Voice volume (432/464).
+  The sounds play at master/14 × objects/14; there is no music or radio voice yet, so those
+  two dials are greyed. Apply & Back at 56,680.
+- A `GUISwitch16` dial's state *n* points at 135° + 18°·frame (on screen, clockwise from the
+  right); a click picks the state whose direction (±9°) it falls in, otherwise the next state.
+
 ## Mission menu (Esc in flight)
 The original's `GUIMission`: Esc in flight opens a dialog panel at 350,80 352×656 on the 1024×768 grid
 (scaled to the window like the main menu) over the frozen picture. Lamp buttons (`buttons2`, 48 px) at

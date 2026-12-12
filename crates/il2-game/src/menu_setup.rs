@@ -1,0 +1,400 @@
+//! The Setup screens (docs/behavior/menus.md "Setup"): `GUISetup`'s list of pages, Video Modes
+//! (`GUISetupVideo`: full screen or a window and its size) and Sound (`GUISetupSound`'s
+//! General page: master and objects volume). Video Options, Input, Network and Misc are not
+//! ported yet.
+
+use super::{data_dir, Menu, Screen};
+use crate::setup::{Setup, SIZES};
+use winit::keyboard::KeyCode;
+
+impl Menu {
+    /// A `GUISwitch16` dial centred at `cx`,`cy`: `frames` are the `switches3` pictures of its
+    /// states (64-px squares, four to a row) at 135° + 18° × frame, clockwise from the right
+    /// on screen. A click picks the state whose direction it falls in, else the next state.
+    /// `face` is a dial face of `staticelements` drawn under it.
+    #[allow(clippy::too_many_arguments)]
+    fn dial(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        size: f32,
+        frames: &[usize],
+        state: usize,
+        face: Option<[f32; 2]>,
+        enabled: bool,
+    ) -> usize {
+        let (x0, y0) = (cx - size / 2.0, cy - size / 2.0);
+        let tint = if enabled {
+            [1.0; 4]
+        } else {
+            [0.55, 0.55, 0.55, 1.0]
+        };
+        if let Some([fx, fy]) = face {
+            self.hud.image(
+                "static",
+                [fx, fy, 64.0, 64.0],
+                x0,
+                y0,
+                x0 + size,
+                y0 + size,
+                tint,
+            );
+        }
+        let f = frames[state.min(frames.len() - 1)];
+        let src = [(f % 4) as f32 * 64.0, (f / 4) as f32 * 64.0, 64.0, 64.0];
+        self.hud
+            .image("switches3", src, x0, y0, x0 + size, y0 + size, tint);
+        let (mx, my) = self.cursor;
+        let inside = mx >= x0 && mx <= x0 + size && my >= y0 && my <= y0 + size;
+        if !(enabled && inside && self.clicked) {
+            return state;
+        }
+        self.clicked = false;
+        let mut a = (my - cy).atan2(mx - cx).to_degrees();
+        if a < 0.0 {
+            a += 360.0;
+        }
+        for (i, &fr) in frames.iter().enumerate() {
+            let t = 135.0 + 18.0 * fr as f32;
+            let (mut lo, mut hi) = (t - 9.0, t + 9.0);
+            if hi > 360.0 {
+                lo -= 360.0;
+                hi -= 360.0;
+            }
+            if a >= lo && a <= hi {
+                return i;
+            }
+        }
+        (state + 1) % frames.len()
+    }
+
+    /// `GUISetup`: a column of page lamps.
+    pub(super) fn draw_setup(&mut self, w: f32, h: f32) {
+        let x1024 = |v: f32| v * w / 1024.0;
+        let y1024 = |v: f32| v * h / 768.0;
+        self.background(w, h);
+        let (px, py) = (x1024(368.0), y1024(207.0));
+        self.panel(px, py, x1024(368.0), y1024(464.0));
+        self.fs = (h / 768.0) * 0.62;
+        let gray = [207.0 / 255.0, 208.0 / 255.0, 208.0 / 255.0, 1.0];
+        let dim = [0.6, 0.6, 0.6, 1.0];
+        self.sep1024(px, py, w, h, [32.0, 368.0, 306.0, 2.0]);
+        let size = 48.0 * h / 768.0;
+        let pages = [
+            (
+                "setup.VideoModes",
+                "Video Modes",
+                64.0,
+                Some(Screen::SetupVideo),
+            ),
+            ("setup.VideoOptions", "Video Options", 112.0, None),
+            (
+                "setup.SoundSetup",
+                "Sound Setup",
+                160.0,
+                Some(Screen::SetupSound),
+            ),
+            ("setup.Input", "Input", 208.0, None),
+            ("setup.Network", "Network", 256.0, None),
+            ("setup.Misc", "Misc", 304.0, None),
+        ];
+        let mut go = None;
+        for (k, d, y, target) in pages {
+            let t = self.s(k, d);
+            let c = if target.is_some() { gray } else { dim };
+            self.label(
+                px + x1024(112.0),
+                py + y1024(y),
+                x1024(208.0),
+                y1024(48.0),
+                0,
+                &t,
+                c,
+            );
+            if self.lamp(
+                px + x1024(64.0),
+                py + y1024(y + 24.0),
+                size,
+                48.0,
+                target.is_some(),
+            ) {
+                go = target;
+            }
+        }
+        let t = self.s("setup.Back", "Back");
+        self.label(
+            px + x1024(112.0),
+            py + y1024(384.0),
+            x1024(208.0),
+            y1024(48.0),
+            0,
+            &t,
+            gray,
+        );
+        let back = self.lamp(px + x1024(64.0), py + y1024(408.0), size, 96.0, true);
+        if let Some(s) = go {
+            self.setup_edit = self.setup;
+            self.screen = s;
+        }
+        if back || self.keys.contains(&KeyCode::Escape) {
+            self.screen = Screen::Main;
+        }
+    }
+
+    /// `GUISetupVideo`.
+    pub(super) fn draw_setup_video(&mut self, w: f32, h: f32) {
+        let x1024 = |v: f32| v * w / 1024.0;
+        let y1024 = |v: f32| v * h / 768.0;
+        self.background(w, h);
+        let (px, py) = (x1024(302.0), y1024(80.0));
+        self.panel(px, py, x1024(448.0), y1024(624.0));
+        self.fs = (h / 768.0) * 0.62;
+        let lh = self.hud.line_height() * self.fs;
+        let fh = 1.7 * lh;
+        let gray = [207.0 / 255.0, 208.0 / 255.0, 208.0 / 255.0, 1.0];
+        let dim = [0.6, 0.6, 0.6, 1.0];
+        let black = [0.0, 0.0, 0.0, 1.0];
+        let open = self.combo_open;
+        let click = self.clicked;
+        if open.is_some() {
+            self.clicked = false;
+        }
+        let mut s = self.setup_edit;
+        self.sep1024(px, py, w, h, [32.0, 208.0, 384.0, 2.0]);
+        self.sep1024(px, py, w, h, [32.0, 460.0, 384.0, 2.0]);
+        // Driver (one: the renderer OpenIL2 runs on) and the window size.
+        for (k, d, y) in [
+            ("setupVideo.Driver", "Driver", 32.0),
+            ("setupVideo.Resolution", "Resolution", 112.0),
+        ] {
+            let t = self.s(k, d);
+            self.label(
+                px + x1024(64.0),
+                py + y1024(y),
+                x1024(320.0),
+                y1024(32.0),
+                1,
+                &t,
+                gray,
+            );
+        }
+        let (dx, dy) = (px + x1024(32.0), py + y1024(64.0));
+        self.bevel("combo_down", dx, dy, x1024(384.0), fh);
+        self.hud.text_sized(
+            dx + 6.0,
+            dy + (fh - lh) * 0.5,
+            "Vulkan (wgpu)",
+            self.fs,
+            dim,
+        );
+        let sizes: Vec<String> = SIZES.iter().map(|(a, b)| format!("{a}x{b}")).collect();
+        let cur = SIZES
+            .iter()
+            .position(|&(a, b)| a == s.width && b == s.height)
+            .unwrap_or(3);
+        let (rx, ry) = (px + x1024(32.0), py + y1024(144.0));
+        if s.full {
+            // Full screen takes the desktop's size.
+            self.bevel("combo_down", rx, ry, x1024(384.0), fh);
+            let t = self.s("setupVideo.Desktop", "Desktop");
+            self.hud
+                .text_sized(rx + 6.0, ry + (fh - lh) * 0.5, &t, self.fs, dim);
+        } else {
+            self.combo(0, rx, ry, x1024(384.0), fh, &sizes[cur]);
+        }
+        // Window or full screen: a two-way dial, frames 10 (window) and 15 (full screen).
+        let size = 64.0 * h / 768.0;
+        let state = self.dial(
+            px + x1024(96.0),
+            py + y1024(264.0),
+            size,
+            &[10, 15],
+            s.full as usize,
+            Some([192.0, 96.0]),
+            true,
+        );
+        s.full = state == 1;
+        for (k, d, y, hh) in [
+            ("setupVideo.Windowed", "Windowed", 216.0, 32.0),
+            ("setupVideo.FullScreen", "Full Screen", 280.0, 32.0),
+            ("setupVideo.Stencil", "Stencil Buffer", 336.0, 48.0),
+            ("setupVideo.WideFoV", "Wide FoV", 400.0, 48.0),
+        ] {
+            let t = self.s(k, d);
+            let c = if y > 300.0 { dim } else { gray };
+            self.label(
+                px + x1024(192.0),
+                py + y1024(y),
+                x1024(224.0),
+                y1024(hh),
+                0,
+                &t,
+                c,
+            );
+        }
+        // Stencil buffer and wide field of view: not settings here (off, greyed).
+        let (sw, sh) = (x1024(112.0), y1024(54.0));
+        for y in [360.0, 424.0] {
+            let (bx, by) = (px + x1024(120.0) - sw / 2.0, py + y1024(y) - sh / 2.0);
+            self.hud.image(
+                "basic",
+                [141.0, 82.0, 112.0, 54.0],
+                bx,
+                by,
+                bx + sw,
+                by + sh,
+                [1.0; 4],
+            );
+        }
+        let size48 = 48.0 * h / 768.0;
+        for (k, d, y) in [
+            ("setupVideo.Apply", "Apply", 480.0),
+            ("setupVideo.Back", "Back", 544.0),
+        ] {
+            let t = self.s(k, d);
+            self.label(
+                px + x1024(96.0),
+                py + y1024(y),
+                x1024(224.0),
+                y1024(48.0),
+                0,
+                &t,
+                gray,
+            );
+        }
+        let apply = self.lamp(px + x1024(56.0), py + y1024(504.0), size48, 48.0, true);
+        let back = self.lamp(px + x1024(56.0), py + y1024(568.0), size48, 96.0, true);
+        if let Some(0) = open {
+            match self.combo_list(rx, ry, fh, x1024(384.0), &sizes, &[], cur, click, 10, h) {
+                Some(i) => {
+                    (s.width, s.height) = SIZES[i];
+                    self.combo_open = None;
+                }
+                None if click => self.combo_open = None,
+                None => {}
+            }
+        }
+        let _ = black;
+        self.setup_edit = s;
+        if apply {
+            self.apply_setup(s);
+        }
+        if back || self.keys.contains(&KeyCode::Escape) {
+            self.combo_open = None;
+            self.screen = Screen::Setup;
+        }
+    }
+
+    /// Saves the settings and puts the menu's own window in the chosen mode.
+    fn apply_setup(&mut self, s: Setup) {
+        self.setup = s;
+        s.save(&data_dir());
+        self.windowed = !s.full;
+        if let Some(win) = &self.window {
+            if s.full {
+                let m = win.current_monitor();
+                win.set_fullscreen(Some(winit::window::Fullscreen::Borderless(m)));
+            } else {
+                win.set_fullscreen(None);
+                let _ = win.request_inner_size(winit::dpi::PhysicalSize::new(s.width, s.height));
+            }
+        }
+    }
+
+    /// `GUISetupSound`, its General page.
+    pub(super) fn draw_setup_sound(&mut self, w: f32, h: f32) {
+        let x1024 = |v: f32| v * w / 1024.0;
+        let y1024 = |v: f32| v * h / 768.0;
+        self.background(w, h);
+        let (px, py) = (x1024(96.0), y1024(32.0));
+        self.panel(px, py, x1024(832.0), y1024(736.0));
+        self.fs = (h / 768.0) * 0.62;
+        let gray = [207.0 / 255.0, 208.0 / 255.0, 208.0 / 255.0, 1.0];
+        let dim = [0.6, 0.6, 0.6, 1.0];
+        self.sep1024(px, py, w, h, [32.0, 624.0, 768.0, 2.0]);
+        self.sep1024(px, py, w, h, [272.0, 32.0, 2.0, 560.0]);
+        let size48 = 48.0 * h / 768.0;
+        // The pages; only General is ported (its lamp green).
+        for (i, (k, d, y)) in [
+            ("sound.General", "General", 80.0),
+            ("sound.Audio", "Audio", 144.0),
+            ("sound.Music", "Music", 208.0),
+            ("sound.Radio", "Radio", 272.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let t = self.s(k, d);
+            let c = if i == 0 { gray } else { dim };
+            self.label(
+                px + x1024(96.0),
+                py + y1024(y),
+                x1024(160.0),
+                y1024(48.0),
+                0,
+                &t,
+                c,
+            );
+            let row = if i == 0 { 192.0 } else { 48.0 };
+            self.lamp(px + x1024(56.0), py + y1024(y + 24.0), size48, row, false);
+        }
+        let mut s = self.setup;
+        let size = 64.0 * h / 768.0;
+        let frames: Vec<usize> = (0..15).collect();
+        for (k, d, y, ly, on) in [
+            ("sound.Master_volume", "Master Volume", 112.0, 144.0, true),
+            ("sound.Objects_volume", "Objects Volume", 240.0, 272.0, true),
+            ("sound.Music_volume", "Music Volume", 336.0, 368.0, false),
+            ("sound.Voice_volume", "Voice Volume", 432.0, 464.0, false),
+        ] {
+            let cur = match y as u32 {
+                112 => s.master,
+                240 => s.objects,
+                _ => 0,
+            } as usize;
+            let v = self.dial(
+                px + x1024(552.0),
+                py + y1024(y),
+                size,
+                &frames,
+                cur,
+                Some([192.0, 160.0]),
+                on,
+            );
+            match y as u32 {
+                112 => s.master = v as u8,
+                240 => s.objects = v as u8,
+                _ => {}
+            }
+            let t = self.s(k, d);
+            self.label(
+                px + x1024(368.0),
+                py + y1024(ly),
+                x1024(368.0),
+                y1024(32.0),
+                1,
+                &t,
+                if on { gray } else { dim },
+            );
+        }
+        if s != self.setup {
+            self.setup = s;
+            s.save(&data_dir());
+        }
+        let t = self.s("sound.Apply_Back", "Apply & Back");
+        self.label(
+            px + x1024(96.0),
+            py + y1024(656.0),
+            x1024(288.0),
+            y1024(48.0),
+            0,
+            &t,
+            gray,
+        );
+        if self.lamp(px + x1024(56.0), py + y1024(680.0), size48, 96.0, true)
+            || self.keys.contains(&KeyCode::Escape)
+        {
+            self.screen = Screen::Setup;
+        }
+    }
+}

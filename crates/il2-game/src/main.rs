@@ -43,6 +43,7 @@ mod quick;
 mod roads;
 mod roster;
 mod score;
+mod setup;
 mod sky;
 mod smoke;
 mod track;
@@ -2975,7 +2976,9 @@ impl Game {
 pub fn window_attributes(windowed: bool, el: &ActiveEventLoop) -> winit::window::WindowAttributes {
     let a = winit::window::Window::default_attributes().with_title("OpenIL2");
     if windowed {
-        return a;
+        // The Setup's window size (`setup.ini`), when one was chosen.
+        let s = setup::Setup::load(&menu::data_dir());
+        return a.with_inner_size(winit::dpi::PhysicalSize::new(s.width, s.height));
     }
     // Also sized to the monitor, for desktops without a window manager to honour the request.
     let monitor = el
@@ -4782,7 +4785,11 @@ fn main() {
         env,
         combat: Combat::new(guns.clone(), stores.clone()),
         collisions: Default::default(),
-        audio: audio::Audio::start(),
+        audio: {
+            let mut a = audio::Audio::start();
+            a.volume = setup::Setup::load(&menu::data_dir()).volume();
+            a
+        },
         hud: hud::Hud::new(&args.root.join("lib/fonts/LucidaSansRegular.ttf")),
         vfs: Arc::new(vfs),
         keys: HashSet::new(),
