@@ -214,6 +214,8 @@ impl Roads {
             }
             out.textures.push(tex.clone());
             out.batches.push(Batch {
+                color: [1.0; 4],
+                double_side: false,
                 clamp: false,
                 first,
                 count: out.indices.len() as u32 - first,

@@ -174,6 +174,11 @@ pub struct Batch {
     /// Texture coordinate transform `(offset u, offset v, scale u, scale v)`
     /// (`TextureCoordScale`; `UV_IDENTITY` for none).
     pub uv: [f32; 4],
+    /// Seen from both sides (`tfDoubleSide`): never culled.
+    pub double_side: bool,
+    /// The layer's colour scale (`ColorScale`), multiplying the texture before the alpha test:
+    /// cockpit glass at 10 % opacity, unused marking slots at 0.
+    pub color: [f32; 4],
 }
 
 /// The identity texture coordinate transform of `Batch::uv`.
@@ -229,6 +234,9 @@ pub fn select_lod(limits: &[f32], distance: f32) -> Option<u8> {
     limits.iter().position(|&l| distance < l).map(|i| i as u8)
 }
 
+/// Which winding faces the camera: the meshes' triangles as the formats give them.
+const FRONT_FACE: wgpu::FrontFace = wgpu::FrontFace::Ccw;
+
 pub struct GpuMesh {
     vbuf: wgpu::Buffer,
     ibuf: wgpu::Buffer,
@@ -241,6 +249,16 @@ pub struct GpuMesh {
     nodes: wgpu::Buffer,
     node_count: usize,
     instance_bg: wgpu::BindGroup,
+    /// Draw only the faces turned towards the camera (except double-sided materials).
+    cull: std::cell::Cell<bool>,
+}
+
+impl GpuMesh {
+    /// Culls back faces from now on, or stops. The own aircraft seen from its cockpit: the
+    /// inside of its skin around the pilot does not show, as in the original.
+    pub fn set_cull(&self, on: bool) {
+        self.cull.set(on);
+    }
 }
 
 pub struct Renderer {
@@ -520,7 +538,8 @@ impl Renderer {
         };
         let plain_buffers = [Some(vertex_layout.clone())];
         let instanced_buffers = [Some(vertex_layout), Some(instance_vertex_layout)];
-        for instanced in [false, true] {
+        // Plain, instanced, then plain with back faces culled (`GpuMesh::set_cull`).
+        for (instanced, cull) in [(false, false), (true, false), (false, true)] {
             for mode in BlendMode::ALL {
                 for offset in [false, true] {
                     let blend = match mode {
@@ -572,7 +591,8 @@ impl Renderer {
                                 compilation_options: Default::default(),
                             }),
                             primitive: wgpu::PrimitiveState {
-                                cull_mode: None,
+                                cull_mode: cull.then_some(wgpu::Face::Back),
+                                front_face: FRONT_FACE,
                                 ..Default::default()
                             },
                             depth_stencil: Some(wgpu::DepthStencilState {
@@ -913,6 +933,7 @@ impl Renderer {
         unlit: bool,
         clamp: bool,
         uv: [f32; 4],
+        color: [f32; 4],
     ) -> wgpu::BindGroup {
         let params = self
             .device
@@ -927,6 +948,10 @@ impl Renderer {
                     uv[1],
                     uv[2],
                     uv[3],
+                    color[0],
+                    color[1],
+                    color[2],
+                    color[3],
                 ]),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
@@ -994,6 +1019,7 @@ impl Renderer {
             nodes,
             node_count: m.node_count,
             instance_bg,
+            cull: std::cell::Cell::new(false),
         }
     }
 
@@ -1074,7 +1100,7 @@ impl Renderer {
                 }
             })
             .collect();
-        let mut keys: Vec<(usize, u32, bool, bool, bool, [u32; 4])> = Vec::new();
+        let mut keys: Vec<(usize, u32, bool, bool, bool, [u32; 4], [u32; 4])> = Vec::new();
         let mut materials = Vec::new();
         let batches = mesh
             .batches
@@ -1088,6 +1114,7 @@ impl Renderer {
                     b.unlit,
                     b.clamp,
                     b.uv.map(f32::to_bits),
+                    b.color.map(f32::to_bits),
                 );
                 let idx = keys.iter().position(|k| *k == key).unwrap_or_else(|| {
                     keys.push(key);
@@ -1098,6 +1125,7 @@ impl Renderer {
                         b.unlit,
                         b.clamp,
                         b.uv,
+                        b.color,
                     ));
                     keys.len() - 1
                 });
@@ -1114,6 +1142,7 @@ impl Renderer {
             nodes,
             node_count,
             instance_bg,
+            cull: std::cell::Cell::new(false),
         }
     }
 
@@ -1261,6 +1290,8 @@ impl Renderer {
                 vertices: vec![v(-h, -h), v(h, -h), v(h, h), v(-h, h)],
                 indices: vec![0, 1, 2, 0, 2, 3],
                 batches: vec![Batch {
+                    color: [1.0; 4],
+                    double_side: false,
                     clamp: false,
                     first: 0,
                     count: 6,
@@ -1590,7 +1621,12 @@ impl Renderer {
                         continue;
                     }
                 }
-                pass.set_pipeline(&self.pipelines[b.blend.index() * 2 + b.depth_offset as usize]);
+                let set = if m.cull.get() && !b.double_side { 2 } else { 0 };
+                pass.set_pipeline(
+                    &self.pipelines[BlendMode::ALL.len() * 2 * set
+                        + b.blend.index() * 2
+                        + b.depth_offset as usize],
+                );
                 pass.set_bind_group(2, &m.materials[*mat], &[]);
                 pass.draw_indexed(b.first..b.first + b.count, 0, 0..1);
             }

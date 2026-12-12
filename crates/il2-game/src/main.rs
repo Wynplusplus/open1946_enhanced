@@ -2550,6 +2550,8 @@ impl Game {
             // hides the `Pilot…` materials), which would fill the view and the mirror.
             hide_crew(&mut nodes, &self.assets.rig.names);
         }
+        // Seen from inside, the skin around the pilot is culled as in the original.
+        plane.set_cull(fg_vp.is_some());
         r.set_nodes(plane, &nodes);
         // Sound: engines, guns, explosions (heard from the camera).
         let level = (1.0 / (1.0 + (s.pos - eye).length() / 40.0)) as f32;
@@ -4202,6 +4204,7 @@ fn main() {
             }
             eprintln!("ct: {:?}", sim.ct);
         }
+        plane.set_cull(fg_vp.is_some() || std::env::var_os("IL2_CULL").is_some());
         r.set_nodes(&plane, &posed);
         eprintln!(
             "{} bullets in flight, {} effect particles",

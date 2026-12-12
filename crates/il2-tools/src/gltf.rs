@@ -499,6 +499,8 @@ mod tests {
             indices: vec![0, 1, 2, 3, 4, 5],
             batches: vec![
                 Batch {
+                    color: [1.0; 4],
+                    double_side: false,
                     clamp: false,
                     first: 0,
                     count: 3,
@@ -511,6 +513,8 @@ mod tests {
                     lod: None,
                 },
                 Batch {
+                    color: [1.0; 4],
+                    double_side: false,
                     clamp: false,
                     first: 3,
                     count: 3,

@@ -56,7 +56,8 @@ Many cockpits carry their own copies of parts of the aircraft (inner wings with 
 `WingLIn_D0` … `D3`), and their code shows the copy matching the aircraft
 (`aircraft().hierMesh().isChunkVisible(name)`); those questions are answered from the aircraft's parts.
 Unused marking slots in cockpits are materials whose alpha-tested layer has `ColorScale 0 0 0 0`: they draw
-nothing.
+nothing (the colour scale multiplies the texture before the alpha test, `docs/formats/mat.md`). Seen from the
+cockpit the aircraft's back faces are culled, as with single-sided materials in the original.
 
 ## Mirror
 A cockpit with a rear-view mirror has a material named `MIRROR` (on the `Mirror` part, mounted on

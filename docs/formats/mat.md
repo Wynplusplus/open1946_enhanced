@@ -59,4 +59,10 @@ So a black-on-white grayscale decal combined with `tfTestA` cuts out its black p
 - `tfTestA 1`: discard fragments with alpha below `AlphaTestVal` (default 0.5).
 - `tfDepthOffset 1`, in `[General]` or in a layer: polygon offset so decals win over the coplanar skin.
 - `tfNoTexture 1`: the layer ignores `TextureName` and draws its `ColorScale` colour, alpha included (cockpit `Mask`: zero alpha with `tfBlend 1`, so it's invisible).
+- `ColorScale` on a textured layer multiplies the texture's colour and alpha, before the alpha test. Cockpit
+  glass gives an opaque glass picture `ColorScale 1 1 1 0.1` with `tfBlend 1`: drawn at a tenth of its
+  opacity (the BI-1's canopy). Unused marking slots (`ColorScale 0 0 0 0`, alpha-tested) draw nothing.
+- `tfDoubleSide 0` (the default): faces show from the front only. OpenIL2 culls back faces only for the own
+  aircraft seen from its cockpit (so the inside of its skin around the pilot does not show); elsewhere it
+  draws both sides.
   `il2setup.ini` defaults are `PolygonOffsetFactor=-0.0625`, `PolygonOffsetUnits=-1`.

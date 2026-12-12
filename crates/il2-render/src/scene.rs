@@ -37,9 +37,13 @@ struct MatInfo {
     /// Further textured layers drawn over the first on the same faces (`[Layer1]`,
     /// `[Layer2]`: e.g. the bullet holes of damaged aircraft skins, the cockpits' grain):
     /// texture, alpha cutoff, blending, texture coordinate transform.
-    overlay: [Option<(usize, f32, BlendMode, [f32; 4])>; 2],
+    overlay: [Option<(usize, f32, BlendMode, [f32; 4], [f32; 4])>; 2],
     /// The first layer's texture coordinate transform (`TextureCoordScale`).
     uv: [f32; 4],
+    /// `tfDoubleSide`: faces show from behind too.
+    double_side: bool,
+    /// The first layer's colour scale (white for untextured layers, drawn in that colour).
+    color: [f32; 4],
 }
 
 /// The runtime's blend for a layer's `tfBlend` / `tfBlendAdd` (`docs/formats/mat.md`).
@@ -275,11 +279,22 @@ impl<'a> Loader<'a> {
                     BlendMode::Opaque => BlendMode::Alpha,
                     b => b,
                 };
-                *slot = Some((tex, l.alpha_test.unwrap_or(0.0), blend, l.tex_coord_scale));
+                *slot = Some((
+                    tex,
+                    l.alpha_test.unwrap_or(0.0),
+                    blend,
+                    l.tex_coord_scale,
+                    l.color_scale,
+                ));
             }
             // Textures are relative to the material that names them.
             mat.layers.first().map(|l| {
                 // Untextured layers (`tfNoTexture`) draw their `ColorScale` colour.
+                let color = if l.texture.is_some() {
+                    l.color_scale
+                } else {
+                    [1.0; 4]
+                };
                 let texture = match &l.texture {
                     Some(t) => self.texture(&format!("{}{t}", dir_of(&files[l.texture_from].0))),
                     None => {
@@ -289,22 +304,17 @@ impl<'a> Loader<'a> {
                         self.solid(l.color_scale)
                     }
                 };
-                // An alpha-tested layer whose colour scale has no alpha passes nowhere: the
-                // runtime draws nothing (cockpits' unused marking slots, `ColorScale 0 0 0 0`).
-                let never = l.alpha_test.is_some() && l.color_scale[3] <= 0.0;
                 MatInfo {
                     texture,
                     clamp: l.clamp,
-                    alpha_cutoff: if never {
-                        2.0
-                    } else {
-                        l.alpha_test.unwrap_or(0.0)
-                    },
+                    alpha_cutoff: l.alpha_test.unwrap_or(0.0),
                     blend: blend_of(l),
                     depth_offset: l.depth_offset,
                     unlit: mat.ambient == 0.0 && mat.diffuse == 0.0,
                     overlay,
                     uv: l.tex_coord_scale,
+                    double_side: mat.double_side,
+                    color,
                 }
             })
         };
@@ -377,6 +387,8 @@ impl<'a> Loader<'a> {
             unlit: false,
             overlay: [None; 2],
             uv: crate::render::UV_IDENTITY,
+            double_side: false,
+            color: [1.0; 4],
         }
     }
 
@@ -444,6 +456,8 @@ impl<'a> Loader<'a> {
                         unlit: false,
                         overlay: [None; 2],
                         uv: crate::render::UV_IDENTITY,
+                        double_side: true,
+                        color: [1.0; 4],
                     });
                 // The cockpit mirror's surface (`Cockpit`: material `MIRROR`) shows the mirror image.
                 if mat_name.eq_ignore_ascii_case("mirror") {
@@ -454,6 +468,8 @@ impl<'a> Loader<'a> {
                     out.indices.extend(f.iter().map(|&i| base + i));
                 }
                 out.batches.push(Batch {
+                    color: info.color,
+                    double_side: info.double_side,
                     clamp: info.clamp,
                     first,
                     count: out.indices.len() as u32 - first,
@@ -465,8 +481,11 @@ impl<'a> Loader<'a> {
                     uv: info.uv,
                     lod: Some((group, level as u8)),
                 });
-                for (texture, alpha_cutoff, blend, uv) in info.overlay.into_iter().flatten() {
+                for (texture, alpha_cutoff, blend, uv, color) in info.overlay.into_iter().flatten()
+                {
                     out.batches.push(Batch {
+                        color,
+                        double_side: info.double_side,
                         clamp: info.clamp,
                         first,
                         count: out.indices.len() as u32 - first,
@@ -663,6 +682,8 @@ impl<'a> Loader<'a> {
         out.indices
             .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
         out.batches.push(Batch {
+            color: [1.0; 4],
+            double_side: false,
             clamp: false,
             first,
             count: 6,
@@ -739,6 +760,8 @@ impl Loader<'_> {
             vertices,
             indices,
             batches: vec![Batch {
+                color: [1.0; 4],
+                double_side: false,
                 clamp: false,
                 first: 0,
                 count,
