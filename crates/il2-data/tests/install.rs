@@ -139,29 +139,15 @@ fn cockpit_mirrors() {
     let vfs = il2_vfs::Vfs::open_install(std::env::var("IL2_ROOT").unwrap()).unwrap();
     let fms = FlightModels::open(&vfs).unwrap();
     let classes = il2_data::Classes::new(&vfs, &fms.keys);
-    for class in [
-        "air.SPITFIRE9C",
-        "air.P_51D20NA",
-        "air.BF_109G6",
-        "air.FW_190A4",
-        "air.YAK_3",
-        "air.LA_5FN",
-        "air.P_47D27",
-        "air.A_20C",
-        "air.F4F3",
-    ] {
-        let Some((cls, him)) = classes.cockpit(class) else {
-            println!("{class}: no cockpit");
-            continue;
-        };
-        let data = vfs.read(&him).unwrap();
-        let hier = il2_formats::him::Hier::parse(&data).unwrap();
-        let mirror: Vec<_> = hier
-            .nodes
+    let has_mirror = |class: &str| {
+        let (_, him) = classes.cockpit(class).unwrap();
+        let hier = il2_formats::him::Hier::parse(&vfs.read(&him).unwrap()).unwrap();
+        hier.nodes
             .iter()
-            .filter(|n| n.name.to_ascii_lowercase().contains("mirror"))
-            .map(|n| format!("{} {:?}", n.name, n.mesh))
-            .collect();
-        println!("{class}: {cls} {him} {mirror:?}");
+            .any(|n| n.name.eq_ignore_ascii_case("mirror"))
+    };
+    for class in ["air.SPITFIRE9C", "air.P_47D27", "air.F4F3"] {
+        assert!(has_mirror(class), "{class}");
     }
+    assert!(!has_mirror("air.BF_109G6"));
 }

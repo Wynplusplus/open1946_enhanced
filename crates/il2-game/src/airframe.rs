@@ -176,6 +176,14 @@ impl Airframe {
         (self.rng >> 11) as f64 / (1u64 << 53) as f64
     }
 
+    /// Each node's name and whether it shows.
+    pub fn chunk_states(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.names
+            .iter()
+            .map(String::as_str)
+            .zip(self.visible.iter().copied())
+    }
+
     /// The node's name (diagnostics, damage).
     pub fn name(&self, node: usize) -> &str {
         self.names.get(node).map_or("", String::as_str)

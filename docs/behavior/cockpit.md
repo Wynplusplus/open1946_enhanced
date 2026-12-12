@@ -40,6 +40,20 @@ Materials named `…_night` are the lit versions of gauge faces, drawn as extra 
 `setNightMats(on)` enables them when the pilot switches on the panel lights. They are off at
 start, so OpenIL2 leaves them out.
 
+## The aircraft seen from its cockpit
+The aircraft's own model stays in the world while its cockpit is shown (`drawing(true)` unless the cockpit
+is hidden), so wings, nose and tail show around the cockpit, which is drawn over it. Seen from the cockpit
+the crew figures are hidden: the runtime sets the near visibility distance of every material named
+`Pilot…` to 15 m when the cockpit has a mirror or asks for it (`hidePilot`). OpenIL2 hides the nodes named
+`Pilot…` and `Head…` in every cockpit view. Some bomber cockpits hide a few more of the aircraft's parts
+(`Blister1_D0`, `fakeNose_D*`, turrets) from their own code.
+
+Many cockpits carry their own copies of parts of the aircraft (inner wings with all damage levels
+`WingLIn_D0` … `D3`), and their code shows the copy matching the aircraft
+(`aircraft().hierMesh().isChunkVisible(name)`); those questions are answered from the aircraft's parts.
+Unused marking slots in cockpits are materials whose alpha-tested layer has `ColorScale 0 0 0 0`: they draw
+nothing.
+
 ## Mirror
 A cockpit with a rear-view mirror has a material named `MIRROR` (on the `Mirror` part, mounted on
 `BaseMirror`). The runtime draws the world a second time, from a camera at the mirror, into an image that the

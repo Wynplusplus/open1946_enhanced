@@ -486,7 +486,7 @@ pub fn load_aircraft_painted(
     .unwrap_or((num("H", 2.0), num("Pitch", 10.0)));
     let hook_frames = loader.hier_hook_frames(&him, &rest).unwrap_or_default();
     let cockpit = with_cockpit
-        .then(|| crate::cockpit::Cockpit::load(vfs, &classes, class, &him))
+        .then(|| crate::cockpit::Cockpit::load(vfs, &classes, class, &him, paint))
         .flatten();
     let owners = loader.hier_hook_owners(&him).unwrap_or_default();
     // Where the tanks and engines sit: the chunks carrying their effect hooks.

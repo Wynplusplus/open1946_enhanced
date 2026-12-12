@@ -289,10 +289,17 @@ impl<'a> Loader<'a> {
                         self.solid(l.color_scale)
                     }
                 };
+                // An alpha-tested layer whose colour scale has no alpha passes nowhere: the
+                // runtime draws nothing (cockpits' unused marking slots, `ColorScale 0 0 0 0`).
+                let never = l.alpha_test.is_some() && l.color_scale[3] <= 0.0;
                 MatInfo {
                     texture,
                     clamp: l.clamp,
-                    alpha_cutoff: l.alpha_test.unwrap_or(0.0),
+                    alpha_cutoff: if never {
+                        2.0
+                    } else {
+                        l.alpha_test.unwrap_or(0.0)
+                    },
                     blend: blend_of(l),
                     depth_offset: l.depth_offset,
                     unlit: mat.ambient == 0.0 && mat.diffuse == 0.0,

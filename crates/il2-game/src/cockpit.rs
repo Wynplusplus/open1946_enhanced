@@ -31,6 +31,9 @@ pub struct Cockpit {
     accel: DVec3,
     /// The rear-view mirror's surface, if the cockpit has one.
     pub mirror: Option<Mirror>,
+    /// Which of the aircraft's parts show (`hierMesh().isChunkVisible`): the cockpit code shows
+    /// its own copies of wings and other parts at the aircraft's damage level.
+    pub chunks: Vec<(String, bool)>,
 }
 
 /// A cockpit mirror's surface triangles (material `MIRROR`): positions in their node's frame,
@@ -141,9 +144,12 @@ impl Cockpit {
         classes: &il2_data::Classes,
         class: &str,
         aircraft_him: &str,
+        paint: &crate::world::Paint,
     ) -> Option<Cockpit> {
         let (cockpit_class, path) = classes.cockpit(class)?;
         let mut loader = Loader::new(vfs);
+        // Markings on the parts of the aircraft the cockpit carries (wings), as outside.
+        loader.paint = paint.clone();
         // The aircraft's skin, as it's loaded for the outside view.
         loader.season = Some("summer".into());
         loader.skip_suffix = Some("_night".into());
@@ -187,6 +193,7 @@ impl Cockpit {
         }
         let mirror = Mirror::of(&mesh);
         Some(Cockpit {
+            chunks: Vec::new(),
             mirror,
             mesh: Some(mesh),
             eye,
@@ -200,6 +207,22 @@ impl Cockpit {
     }
 
     /// Runs the instruments for `dt` seconds of flight and returns the cockpit's node transforms.
+    /// Takes which of the aircraft's parts show, for the cockpit code that asks.
+    pub fn reflect_airframe<'a>(&mut self, parts: impl Iterator<Item = (&'a str, bool)>) {
+        let mut n = 0;
+        for (i, (name, on)) in parts.enumerate() {
+            match self.chunks.get_mut(i) {
+                Some(c) if c.0 == name => c.1 = on,
+                _ => {
+                    self.chunks.truncate(i);
+                    self.chunks.push((name.to_owned(), on));
+                }
+            }
+            n = i + 1;
+        }
+        self.chunks.truncate(n);
+    }
+
     pub fn pose(&mut self, sim: &Sim, guns: &[GunReading], time_of_day: f64, dt: f64) -> Vec<Mat4> {
         if let Some(prev) = self.prev_vel {
             if dt > 0.0 {
@@ -213,7 +236,13 @@ impl Cockpit {
             self.acc += dt;
             let ticks = (self.acc / il2_fm::sim::TICK) as usize;
             self.acc -= ticks as f64 * il2_fm::sim::TICK;
-            let table = world_table(sim, guns, time_of_day, self.accel);
+            let mut table = world_table(sim, guns, time_of_day, self.accel);
+            for (name, on) in &self.chunks {
+                table.insert(
+                    format!("fm.actor.hierMesh().isChunkVisible(\"{name}\")"),
+                    *on as u8 as f64,
+                );
+            }
             for (name, st) in ins.update(table, ticks.min(10)) {
                 let Some(i) = self.rig.find(name) else {
                     continue;

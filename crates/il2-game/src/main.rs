@@ -317,6 +317,16 @@ fn cockpit_camera(
     (world, near, eye)
 }
 
+/// Hides the crew figures (nodes `Pilot…`, `Head…`) of an aircraft seen from its cockpit.
+fn hide_crew(nodes: &mut [Mat4], names: &[String]) {
+    for (m, name) in nodes.iter_mut().zip(names) {
+        let n = name.to_ascii_lowercase();
+        if n.starts_with("pilot") || n.starts_with("head") {
+            *m = Mat4::ZERO;
+        }
+    }
+}
+
 fn gun_readings(guns: &[weapons::Gun]) -> Vec<cockpit::GunReading<'_>> {
     guns.iter()
         .map(|g| cockpit::GunReading {
@@ -2339,6 +2349,7 @@ impl Game {
         if let (Some(c), Some(cs), Some(_)) = (&self.cockpit, self.cockpit_state.as_mut(), fg_vp) {
             let xf = DMat4::from_rotation_translation(s.ori, s.pos - eye).as_mat4();
             r.set_transform(c, xf);
+            cs.reflect_airframe(self.airframe.chunk_states());
             let nodes = cs.pose(s, &gun_readings(&self.combat.guns), self.time_of_day, dt);
             mirror = cs
                 .mirror
@@ -2349,6 +2360,11 @@ impl Game {
         r.set_mirror(mirror);
         let mut nodes = world::pose(&self.assets, &s);
         self.airframe.apply(&mut nodes, s);
+        if fg_vp.is_some() {
+            // From the cockpit the aircraft is drawn without its crew figures (`Cockpit`
+            // hides the `Pilot…` materials), which would fill the view and the mirror.
+            hide_crew(&mut nodes, &self.assets.rig.names);
+        }
         r.set_nodes(plane, &nodes);
         // Sound: engines, guns, explosions (heard from the camera).
         let level = (1.0 / (1.0 + (s.pos - eye).length() / 40.0)) as f32;
@@ -2468,13 +2484,10 @@ impl Game {
         if let Some(n) = self.net.as_mut() {
             outside.extend(n.prepare(r, eye));
         }
-        let fg = match fg_vp {
-            Some(m) => Some((m, cockpit.as_slice())),
-            None => {
-                outside.push(plane);
-                None
-            }
-        };
+        // The aircraft itself is part of the world in every view: from the cockpit its wings,
+        // nose and tail show around the cockpit, which is drawn over it.
+        outside.push(plane);
+        let fg = fg_vp.map(|m| (m, cockpit.as_slice()));
         let capture = self.captures.first().is_some_and(|&t| self.clock >= t);
         let px = self.view.draw(
             r,
@@ -3925,6 +3938,7 @@ fn main() {
                     &c,
                     DMat4::from_rotation_translation(sim.ori, sim.pos - eye).as_mat4(),
                 );
+                cp.reflect_airframe(af.chunk_states());
                 // Let the needles settle.
                 for _ in 0..60 {
                     cp.pose(&sim, &gun_readings(&combat.guns), time_of_day, TICK);
@@ -3949,6 +3963,9 @@ fn main() {
         place(&r, &terrain, &plane, &sim, eye);
         let mut posed = world::pose(&assets, &sim);
         af.apply(&mut posed, &sim);
+        if fg_vp.is_some() {
+            hide_crew(&mut posed, &assets.rig.names);
+        }
         if std::env::var_os("IL2_TRACE").is_some() {
             let rest = assets.rig.pose(&[]);
             for (i, (a, b)) in posed.iter().zip(&rest).enumerate() {
@@ -3983,13 +4000,8 @@ fn main() {
         if let Some(g) = columns.as_mut() {
             outside.extend(g.prepare(&r, eye));
         }
-        let fg = match fg_vp {
-            Some(m) => Some((m, cockpit.as_slice())),
-            None => {
-                outside.push(&plane);
-                None
-            }
-        };
+        outside.push(&plane);
+        let fg = fg_vp.map(|m| (m, cockpit.as_slice()));
         let px = view
             .draw(
                 &mut r,
