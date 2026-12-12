@@ -50,7 +50,7 @@ target/release/openil2
 
 # Fly (arrows: stick, Z/X: rudder, PageUp/PageDown or 1-9/0/W: throttle, F/V: flaps, G: gear, B: brakes,
 #      I: start/stop engines, R: radiator (auto / 33 / 67 / 100 %), W: emergency boost, ,/.: elevator trim, [/]: aileron trim, ;/': rudder trim, N: dive brake, L: tail wheel lock, O: prop pitch auto/manual, Q/E: prop lever, H/J: mixture, M: magnetos, Y: arrestor hook, T: wing fold, P: canopy, D: bomb bay doors,
-#      Space: guns, Enter: cannons, U: rockets, K: bombs,
+#      Space: guns, Enter: cannons, U: rockets, K: bombs, Tab: next weapon for the gamepad's fire button,
 #      F1: cockpit (mouse drag looks around), F2: free orbit view with mouse drag and wheel, F3: chase view,
 #      F4: mouse aim on/off (War Thunder style: the mouse moves the target, the aircraft follows; C: free look,
 #      wheel: camera distance; keys/stick override while held; docs/behavior/mouse-aim.md)),
@@ -83,8 +83,8 @@ target/release/openil2 --devicelink 10000          # or [DeviceLink] port=10000 
 #   Remap with e.g. --joy-map aileron=0,elevator=1,rudder=5,throttle=-2 (also turns the gamepad scheme off).
 # Gamepad (recognised by its buttons; works with Xbox-style and generic pads):
 #   left stick: pitch and roll        right stick: look around (R3: re-centre the view)
-#   LB / RB: rudder left / right      RT: guns    LT: wheel brakes
-#   A: gear     B: bombs    X: rockets    Y: cockpit / outside view
+#   ZL / ZR (triggers): rudder left / right      L: next weapon    R: fire the selected weapon
+#   A: gear     B: wheel brakes    X: dive brake    Y: cockpit / outside view
 #   d-pad up/down: throttle           d-pad left/right: flaps up / down
 #   Start: emergency boost            L3: start/stop engine    Back+Start: stability assist on/off
 #   Back held: d-pad up/down elevator trim (up = nose down), A canopy, B dive brake,

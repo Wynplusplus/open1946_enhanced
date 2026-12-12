@@ -818,6 +818,83 @@ fn place(r: &Renderer, terrain: &il2_render::GpuTerrain, plane: &GpuMesh, s: &Si
     );
 }
 
+/// What the weapon selector fires (Tab, gamepad L to choose, gamepad R to fire), by the
+/// original's trigger groups: 0 machine guns, 1 cannons, 2 rockets, 3 bombs and torpedoes
+/// (`docs/behavior/controls.md`, "Weapon selection").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WeaponGroup {
+    AllGuns,
+    MachineGuns,
+    Cannons,
+    Rockets,
+    Bombs,
+}
+
+impl WeaponGroup {
+    const ORDER: [WeaponGroup; 5] = [
+        WeaponGroup::AllGuns,
+        WeaponGroup::MachineGuns,
+        WeaponGroup::Cannons,
+        WeaponGroup::Rockets,
+        WeaponGroup::Bombs,
+    ];
+
+    fn triggers(self) -> [bool; 4] {
+        match self {
+            WeaponGroup::AllGuns => [true, true, false, false],
+            WeaponGroup::MachineGuns => [true, false, false, false],
+            WeaponGroup::Cannons => [false, true, false, false],
+            WeaponGroup::Rockets => [false, false, true, false],
+            WeaponGroup::Bombs => [false, false, false, true],
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            WeaponGroup::AllGuns => "all guns",
+            WeaponGroup::MachineGuns => "machine guns",
+            WeaponGroup::Cannons => "cannons",
+            WeaponGroup::Rockets => "rockets",
+            WeaponGroup::Bombs => "bombs",
+        }
+    }
+
+    /// Rounds or stores left for this group.
+    fn ammo(self, c: &Combat) -> i32 {
+        let t = self.triggers();
+        let on = |trigger: i32| usize::try_from(trigger).is_ok_and(|n| t.get(n) == Some(&true));
+        c.guns
+            .iter()
+            .filter(|g| on(g.trigger))
+            .map(|g| g.ammo.max(0))
+            .sum::<i32>()
+            + c.stores
+                .iter()
+                .filter(|s| on(s.trigger))
+                .map(|s| s.count.max(0))
+                .sum::<i32>()
+    }
+
+    /// The groups this aircraft has something left for. Machine guns and cannons are offered on
+    /// their own only when it carries both.
+    fn available(c: &Combat) -> Vec<WeaponGroup> {
+        let has = |trigger: i32| {
+            c.guns.iter().any(|g| g.trigger == trigger && g.ammo > 0)
+                || c.stores.iter().any(|s| s.trigger == trigger && s.count > 0)
+        };
+        let both = has(0) && has(1);
+        WeaponGroup::ORDER
+            .into_iter()
+            .filter(|g| match g {
+                WeaponGroup::AllGuns => has(0) || has(1),
+                WeaponGroup::MachineGuns | WeaponGroup::Cannons => both,
+                WeaponGroup::Rockets => has(2),
+                WeaponGroup::Bombs => has(3),
+            })
+            .collect()
+    }
+}
+
 /// The player's guns and the bullets in flight.
 struct Combat {
     guns: Vec<weapons::Gun>,
@@ -1052,6 +1129,10 @@ struct Game {
     pad_mode: bool,
     /// Keys the gamepad's buttons hold down.
     pad_held: Vec<KeyCode>,
+    /// The gamepad's fire button (R) is held: fires `weapon`.
+    pad_fire: bool,
+    /// The weapon the selector has chosen (Tab, gamepad L).
+    weapon: WeaponGroup,
     inputs: Inputs,
     last: Instant,
     acc: f64,
@@ -1246,6 +1327,19 @@ impl Game {
             KeyCode::F4 => {
                 let on = !self.mouse_aim;
                 self.set_mouse_aim(on);
+            }
+            KeyCode::Tab => {
+                let list = WeaponGroup::available(&self.combat);
+                if let Some(first) = list.first().copied() {
+                    let at = list.iter().position(|&g| g == self.weapon);
+                    self.weapon = at.map_or(first, |n| list[(n + 1) % list.len()]);
+                    let msg = format!(
+                        "Weapon: {} ({})",
+                        self.weapon.name(),
+                        self.weapon.ammo(&self.combat)
+                    );
+                    self.hud.message(&msg);
+                }
             }
             KeyCode::F7 => {
                 self.assist.on = !self.assist.on;
@@ -1488,6 +1582,7 @@ impl Game {
                 }
             }
         }
+        self.pad_fire = pad_look.as_ref().is_some_and(|l| l.fire);
         if let Some(look) = pad_look {
             self.pad_look(look, dt);
         }
@@ -2086,11 +2181,23 @@ impl Game {
         let field = &self.field;
         let k = |c| self.keys.contains(&c);
         let dlf = self.dl_fire;
+        // A weapon that has run dry hands over to the first that has something left.
+        if self.weapon.ammo(&self.combat) == 0 {
+            if let Some(g) = WeaponGroup::available(&self.combat).first().copied() {
+                self.weapon = g;
+                self.hud.message(&format!("Weapon: {}", g.name()));
+            }
+        }
+        let sel = if self.pad_fire {
+            self.weapon.triggers()
+        } else {
+            [false; 4]
+        };
         let triggers = [
-            k(KeyCode::Space) || dlf[0],
-            k(KeyCode::Space) || k(KeyCode::Enter) || dlf[1],
-            k(KeyCode::KeyU) || dlf[2],
-            k(KeyCode::KeyK) || dlf[3],
+            k(KeyCode::Space) || dlf[0] || sel[0],
+            k(KeyCode::Space) || k(KeyCode::Enter) || dlf[1] || sel[1],
+            k(KeyCode::KeyU) || dlf[2] || sel[2],
+            k(KeyCode::KeyK) || dlf[3] || sel[3],
         ];
         if self.mouse_aim {
             while self.aim_script.first().is_some_and(|a| self.clock >= a.0) {
@@ -2499,6 +2606,12 @@ impl Game {
             Vec::new()
         } else {
             let mut l = hud_lines(s, field);
+            if let Some(last) = l.last_mut() {
+                let n = self.weapon.ammo(&self.combat);
+                if n > 0 {
+                    last.push_str(&format!("   Weapon: {} ({n})", self.weapon.name()));
+                }
+            }
             if let Some(last) = l.last_mut().filter(|_| self.assist.on) {
                 last.push_str("   Assist");
                 if self.assist.limiting && !self.mouse_aim {
@@ -2729,6 +2842,8 @@ struct PadLook {
     x: f64,
     y: f64,
     recenter: bool,
+    /// R held: fire the selected weapon (`WeaponGroup`).
+    fire: bool,
 }
 
 /// The default gamepad scheme (docs/behavior/controls.md, "Gamepad scheme"): sets the flight
@@ -2762,16 +2877,11 @@ fn gamepad_input(
         }
         manual[n] |= aim;
     }
-    // Shoulder buttons: rudder, as the rudder keys (eased in, centred on release by the keys).
-    let (lb, rb) = (j.held(BTN_TL), j.held(BTN_TR));
-    if lb || rb {
-        i.rudder = key_axis(i.rudder, lb, rb, dt);
-        manual[2] |= aim;
-    }
     let look = PadLook {
         x: j.raw(pad.right.0).map(stick).unwrap_or(0.0),
         y: j.raw(pad.right.1).map(stick).unwrap_or(0.0),
         recenter: j.held(BTN_THUMBR),
+        fire: j.held(BTN_TR),
     };
     // Analog triggers rest at −1; pads without them report buttons.
     let trigger = |axis: Option<u8>, button: u16| {
@@ -2784,7 +2894,16 @@ fn gamepad_input(
         trigger(pad.triggers.0, BTN_TL2),
         trigger(pad.triggers.1, BTN_TR2),
     );
-    i.brakes = i.brakes.max(lt);
+    // Triggers (ZL/ZR): rudder left and right, in proportion.
+    let rudder = rt - lt;
+    if rudder.abs() > 0.02 {
+        i.rudder = rudder.clamp(-1.0, 1.0);
+        manual[2] |= aim;
+    }
+    // B: wheel brakes.
+    if j.held(BTN_B) {
+        i.brakes = 1.0;
+    }
     let hat = |a: Option<u8>| j.raw(a).unwrap_or(0.0);
     let (hx, hy) = (hat(pad.hat.0), hat(pad.hat.1));
     // Back held: the second layer of the buttons.
@@ -2800,11 +2919,12 @@ fn gamepad_input(
             keys.push(k)
         }
     };
-    hold(rt > 0.5, KeyCode::Space);
+    // L: next weapon.
+    hold(j.held(BTN_TL), KeyCode::Tab);
     let layer = |plain: KeyCode, shifted: KeyCode| if shift { shifted } else { plain };
     hold(j.held(BTN_A), layer(KeyCode::KeyG, KeyCode::KeyP));
-    hold(j.held(BTN_B), layer(KeyCode::KeyK, KeyCode::KeyN));
-    hold(j.held(BTN_X), layer(KeyCode::KeyU, KeyCode::KeyL));
+    hold(shift && j.held(BTN_B), KeyCode::KeyN);
+    hold(j.held(BTN_X), layer(KeyCode::KeyN, KeyCode::KeyL));
     hold(j.held(BTN_Y), layer(KeyCode::F1, KeyCode::F8));
     hold(j.held(BTN_START), layer(KeyCode::KeyW, KeyCode::F7));
     hold(j.held(BTN_THUMBL), KeyCode::KeyI);
@@ -4230,6 +4350,8 @@ fn main() {
         },
         pad_mode: false,
         pad_held: Vec::new(),
+        pad_fire: false,
+        weapon: WeaponGroup::AllGuns,
         last: Instant::now(),
         acc: 0.0,
         orbit: args

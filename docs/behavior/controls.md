@@ -65,11 +65,11 @@ Gamepad scheme (unless `--joy-map` is given):
 - Right stick: the view, at up to 2.5 rad/s: the head in the cockpit (as dragging the mouse), the orbit
   camera outside (the chase view turns into an orbit from behind), free look under mouse aim (back to the
   target when let go). R3 re-centres (head forward, chase view, end free look).
-- LB / RB: rudder left / right, eased in and centred as with the rudder keys.
-- Right trigger past half way: guns; left trigger: wheel brakes, in proportion.
+- Triggers (ZL / ZR, LT / RT): rudder left / right, in proportion (right minus left).
+- L (LB): next weapon (as Tab); R (RB): fire the selected weapon while held ("Weapon selection").
 - D-pad up/down: throttle at 0.6 per second (to 100 %, 110 % with boost on); left/right: flaps up/down.
-- Buttons act as the keyboard's keys (README), pressed and released with the button: A gear, B bombs,
-  X rockets, Y cockpit or outside view, Start boost, L3 engine start/stop.
+- Buttons act as the keyboard's keys (README), pressed and released with the button: A gear, B wheel
+  brakes (held), X dive brake, Y cockpit or outside view, Start boost, L3 engine start/stop.
 - With Back held: d-pad up/down elevator trim (up = nose down), A canopy, B dive brake, X tail wheel lock,
   Y next view target, Start stability assist on/off.
 
@@ -116,3 +116,12 @@ The flap and engine management also runs under mouse aim. The gains are scaled p
 assist fades in between 25 and 45 m/s indicated and is off on the ground, under mouse aim (which flies the
 aircraft itself), while replaying a track and while DeviceLink sets the stick. The cockpit's stick shows
 the surfaces' positions, so it moves on its own.
+
+## Weapon selection (OpenIL2)
+The gamepad has one fire button, so a selector chooses what it fires, by the original's trigger groups
+(each gun and store carries one: 0 machine guns, 1 cannons, 2 rockets, 3 bombs and torpedoes). The choices,
+in order: all guns (groups 0 and 1), machine guns and cannons on their own (offered only when the aircraft
+carries both), rockets, bombs. Only groups with rounds or stores left are offered. Tab (gamepad L) moves to
+the next; when the selected group runs dry the selector moves to the first that has something left. The
+status line shows the selection and what is left of it. The keyboard's own fire keys (Space, Enter, U, K)
+fire their groups as before, whatever is selected.
