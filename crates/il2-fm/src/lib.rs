@@ -6,6 +6,7 @@ pub mod atmosphere;
 pub mod damage;
 pub mod engine;
 pub mod gear;
+pub mod gload;
 pub mod polar;
 pub mod sim;
 pub mod systems;

@@ -2868,6 +2868,16 @@ impl Game {
             let marks = enemy_marks(self.traffic.as_ref(), vp, eye, s.pos, w, h);
             self.hud.enemy_markers(w, h, &marks);
         }
+        if self.sim.realism.blackouts && self.playback.is_none() {
+            let crew = self.sim.systems.crew.first().copied().unwrap_or(0) as f32;
+            let hurt = if self.sim.structure.destroyed {
+                0.0
+            } else {
+                (crew / 100.0).min(1.0)
+            };
+            self.hud
+                .overload(w, h, self.sim.gload.save_deep as f32, hurt);
+        }
         if self.paused {
             let c = self
                 .cursor
@@ -4261,6 +4271,13 @@ fn main() {
     // complex engine management, leaves it to the engine).
     sim.complex_engine = !args.easy_engine && diff.has(difficulty::Flag::ComplexEManagement);
     sim.engine_overheat = diff.has(difficulty::Flag::EngineOverheat);
+    sim.realism = il2_fm::sim::Realism {
+        stalls: diff.has(difficulty::Flag::StallsSpins),
+        torque: diff.has(difficulty::Flag::TorqueGyro),
+        flutter: diff.has(difficulty::Flag::Flutter),
+        g_limits: diff.has(difficulty::Flag::GLimits),
+        blackouts: diff.has(difficulty::Flag::Blackouts),
+    };
     if let Some(class) = &args.enemy {
         let fwd = sim.ori * DVec3::X;
         let pos = sim.pos + fwd * 150.0;

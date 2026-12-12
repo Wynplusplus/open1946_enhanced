@@ -233,6 +233,10 @@ pub struct StructureInputs {
     pub on_ground: bool,
     pub flaps_lever: f64,
     pub flaps: f64,
+    /// Difficulty: overspeed flutter.
+    pub flutter: bool,
+    /// Difficulty: load limits and fatigue.
+    pub g_limits: bool,
 }
 
 impl crate::Sim {
@@ -440,18 +444,31 @@ impl crate::Sim {
     /// Load limits, fatigue and overspeed (the runtime's checks with G limits and flutter on).
     pub(crate) fn check_structure(&mut self, c: &StructureInputs) {
         let st = &mut self.structure;
-        // The limit load follows the mass.
-        st.limit_load = st.reference_force / c.mass.max(1.0);
-        st.negative_limit = -0.5 * st.limit_load;
-        st.ultimate_load = st.limit_load * st.safety_factor;
+        // The limit load follows the mass (`setLimitLoad`, with G limits on).
+        if c.g_limits {
+            st.limit_load = st.reference_force / c.mass.max(1.0);
+            st.negative_limit = -0.5 * st.limit_load;
+            st.ultimate_load = st.limit_load * st.safety_factor;
+        }
         if c.excessive_force {
-            st.collide("CF");
+            if c.flutter {
+                st.collide("CF");
+            }
             return;
         }
         let g = c.overload;
+        if !c.g_limits {
+            // Without G limits only 13.5 g can break a wing, and only with flutter on.
+            if g > 13.5 && !c.on_ground && st.int(0, 100) > 98 && c.flutter {
+                st.break_wing();
+            }
+            self.check_overspeed(c);
+            return;
+        }
         let over = st.ultimate_load + st.range(2.0, 4.0);
         let under = st.negative_limit - st.range(1.0, 2.5);
         if (g > over || g < under) && !c.on_ground && st.int(0, 100) > 98 {
+            // `cutWing` acts with flutter or G limits on; G limits are on here.
             st.break_wing();
         }
         if g <= st.limit_load && g >= st.negative_limit {
@@ -497,6 +514,11 @@ impl crate::Sim {
                 st.max_g_cycle = 1.0;
             }
         }
+        self.check_overspeed(c);
+    }
+
+    /// Flaps lowered too fast, flutter beyond the allowed speed.
+    fn check_overspeed(&mut self, c: &StructureInputs) {
         let st = &mut self.structure;
         // Flaps fail when lowered too fast.
         if c.ias > 81.0
@@ -506,13 +528,14 @@ impl crate::Sim {
         {
             st.flaps_failed = true;
         }
-        if c.ias > st.vmax_allowed
+        if c.flutter
+            && c.ias > st.vmax_allowed
             && st.range(0.0, 16.0) < c.ias - st.vmax_allowed
             && st.int(0, 99) < 2
         {
             st.flutter_damage();
         }
-        if c.ias > 310.0 {
+        if c.flutter && c.ias > 310.0 {
             st.collide("CF");
         }
     }

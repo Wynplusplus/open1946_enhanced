@@ -64,6 +64,35 @@ pub const TICK: f64 = 0.030;
 /// Static compression of the gear legs used to place wheels when the gear animation is unknown.
 pub const GEAR_STATIC_SINK: f64 = 0.02;
 
+/// The difficulty's flight model switches (docs/behavior/difficulty.md, "Flight model
+/// flags"); all on by default.
+#[derive(Clone, Copy, Debug)]
+pub struct Realism {
+    /// Stalls & Spins: off, a stalled wing does not drop and the aircraft is steadied.
+    pub stalls: bool,
+    /// Torque & Gyro Effects: off, the slipstream's swirl does not act on wing and tail.
+    pub torque: bool,
+    /// Flutter: overspeed damages and tears off parts.
+    pub flutter: bool,
+    /// G Limits: the load limits follow the mass and fatigue the airframe; off, only beyond
+    /// 13.5 g can a wing fail (and only with flutter on).
+    pub g_limits: bool,
+    /// Blackouts & Redouts.
+    pub blackouts: bool,
+}
+
+impl Default for Realism {
+    fn default() -> Self {
+        Realism {
+            stalls: true,
+            torque: true,
+            flutter: true,
+            g_limits: true,
+            blackouts: true,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Sim {
     pub ac: Aircraft,
@@ -84,6 +113,10 @@ pub struct Sim {
     pub bay_lever: bool,
     /// Difficulty: engines suffer from overheating.
     pub engine_overheat: bool,
+    /// Difficulty: the flight model's realism switches (`RealFlightModel.Realism`).
+    pub realism: Realism,
+    /// The pilot's g tolerance (with `realism.blackouts`, player aircraft only).
+    pub gload: crate::gload::GLoad,
     pub gear: GearState,
     dry_friction: f64,
     ticks: u64,
@@ -266,6 +299,8 @@ impl Sim {
             airbrake: 0.0,
             bay_lever: false,
             engine_overheat: true,
+            realism: Realism::default(),
+            gload: crate::gload::GLoad::default(),
             gear: GearState::default(),
             dry_friction: 1.0,
             ticks: 0,
@@ -333,10 +368,12 @@ impl Sim {
                 1.0
             }
         };
+        // A blacked-out or hurt pilot keeps only part of his authority (`CT.Sensitivity`).
+        let sens = self.gload.sensitivity;
         let (ail_lim, rud_lim, elev_lim) = (
-            lim(c.thresholds[0], 3, 0.2),
-            lim(c.thresholds[1], 2, 0.2),
-            lim(c.thresholds[2], 2, 0.4),
+            lim(c.thresholds[0], 3, 0.2) * sens,
+            lim(c.thresholds[1], 2, 0.2) * sens,
+            lim(c.thresholds[2], 2, 0.4) * sens,
         );
         for i in 0..3 {
             self.trim[i] = filter(dt, self.trim_target[i], self.trim[i], 999.9, 0.25);
@@ -564,7 +601,12 @@ impl Sim {
                 });
                 break 'aero (out.af, out.am, out.excessive_force, out.wtrue);
             }
-            // Wing halves.
+            // Wing halves; the swirl only with torque effects (`Torque_N_Gyro_Effects`).
+            let vside = if self.realism.torque {
+                self.add_vside
+            } else {
+                0.0
+            };
             let delta = ac.wing_v * aos.to_radians().sin()
                 + ac.sens_roll * self.sq.sens[0] * (1.0 - 0.1 * flap) * 14.0 * self.ct.aileron;
             let half = |side: f64| {
@@ -573,8 +615,7 @@ impl Sim {
                 let a_geo = side * delta - deg(vn.z.atan2(vn.x));
                 vn.x += 0.07 * self.add_vflow;
                 let qn = q(vn);
-                let a = side * delta
-                    - deg((vn.z + side * 0.07 * self.add_vside * prop_sign).atan2(vn.x));
+                let a = side * delta - deg((vn.z + side * 0.07 * vside * prop_sign).atan2(vn.x));
                 let mut ail_drag = 0.015 * side * delta;
                 if ail_drag < 0.0 {
                     ail_drag *= 0.18;
@@ -602,7 +643,9 @@ impl Sim {
             // Stall and spin.
             let crit = self.wing.aoa_crit_h;
             let mut rudder_infl = 1.0;
-            if al > crit || ar > crit {
+            if !self.realism.stalls {
+                // No stalls: the spin model is skipped.
+            } else if al > crit || ar > crit {
                 self.spin_coeff += 0.2 * dt;
                 if self.sq.rudders > 0.0 && self.ct.rudder.abs() > 0.5 && self.ct.rudder * w.z > 0.0
                 {
@@ -652,7 +695,7 @@ impl Sim {
                 } else {
                     (0.0011 * vn.x * vn.x).min(1.0)
                 };
-                side = s * k * self.add_vside;
+                side = s * k * vside;
             }
             let qt = q(vn);
             let defl_e = self.ct.elevator * if self.ct.elevator > 0.0 { 28.0 } else { 20.0 };
@@ -684,8 +727,10 @@ impl Sim {
             let fin_a = -deg((vn.y - 0.5 * side * prop_sign).atan2(vn.x))
                 + ac.sens_yaw * self.sq.sens[2] * rudder_infl * defl_r;
             let (cx, cy) = self.tail.coeffs(fin_a);
-            let fv =
-                DVec3::new(-qt * cx, qt * cy, 0.0) * (0.2 + 1.5 * self.sq.keel + self.sq.rudders);
+            // Without stalls the fin's side force counts twice (a steadier aircraft).
+            let fin_k = if self.realism.stalls { 1.0 } else { 2.0 };
+            let fv = DVec3::new(-qt * cx, fin_k * qt * cy, 0.0)
+                * (0.2 + 1.5 * self.sq.keel + self.sq.rudders);
 
             // Wing forces and drag.
             let mut fwl = cwl * self.sq.wing_l.iter().sum::<f64>();
@@ -756,8 +801,16 @@ impl Sim {
             self.w.z *= 1.0 - 0.5 * (0.2 + self.sq.keel) * k;
         } else {
             self.w *= (1.0 - 1e-5 * ias).max(0.8);
+            if !self.realism.stalls {
+                // The lift pitches the nose towards the flight path.
+                am.y += af.z * 0.5 * aoa.abs().to_radians().sin();
+            }
             if self.w.length_squared() > 25.0 {
                 self.w *= 5.0 / self.w.length();
+            }
+            if !self.realism.stalls && vflow.x > 20.0 {
+                // ... and the sideslip yaws it straight.
+                self.w.z += aos * dt;
             }
         }
 
@@ -833,6 +886,19 @@ impl Sim {
         self.ias = ias;
         self.thrust = thrust;
         self.overload = (af.z + gear_f.0.z) / gravity;
+        if self.realism.blackouts && !self.ai {
+            // `calcOverLoad`: the load along the spine beyond level flight's; none on the ground.
+            let excess = if self.on_ground {
+                0.0
+            } else {
+                self.overload - 0.5 * (self.ori.inverse() * DVec3::Z).z - 0.5
+            };
+            let health = 1.0 - (self.systems.crew.first().copied().unwrap_or(0) as f64 / 100.0);
+            self.gload.update(dt, excess, health.clamp(0.0, 1.0));
+        } else {
+            self.gload.sensitivity = 1.0;
+            self.gload.save_deep = 0.0;
+        }
         let checks = crate::damage::StructureInputs {
             dt,
             mass,
@@ -842,6 +908,8 @@ impl Sim {
             on_ground: self.on_ground,
             flaps_lever: input.flaps,
             flaps: self.ct.flaps,
+            flutter: self.realism.flutter,
+            g_limits: self.realism.g_limits,
         };
         self.check_structure(&checks);
     }

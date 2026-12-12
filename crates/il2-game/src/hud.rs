@@ -139,6 +139,56 @@ impl Hud {
         ]);
     }
 
+    /// The blackout and redout views (`OverLoad`, docs/behavior/difficulty.md): `deep` above 0
+    /// darkens from the edges inward (a fan from the centre to a ring 1.48 half-screens out,
+    /// 16 segments, the darkening per vertex), below 0 reds the view out; `hurt` (1 − the
+    /// pilot's health) reds it as well.
+    pub fn overload(&mut self, w: f32, h: f32, deep: f32, hurt: f32) {
+        let minus = |hud: &mut Hud, x: f32| {
+            let x = x.clamp(0.0, 1.0);
+            if x > 0.0 {
+                hud.rect(0.0, 0.0, w, h, [1.0 - x, 0.0, 0.0, x]);
+            }
+        };
+        if deep >= 0.02 {
+            // The multiply blend of the original with its pattern taken at half: what is left
+            // of the picture at the centre and at the ring.
+            let v = deep.min(0.97) * 3.0;
+            let (kc, ke) = if v <= 1.0 {
+                (1.0, 1.0 - 0.5 * v)
+            } else if v <= 2.0 {
+                (1.0, 0.5 * (2.0 - v))
+            } else {
+                ((3.0 - v).max(0.0), 0.0)
+            };
+            let (cx, cy) = (w * 0.5, h * 0.5);
+            let a = ATLAS as f32;
+            let [sx, sy] = self.solid_scale;
+            let uv = [1.0 / a * sx, 1.0 / a * sy];
+            let vert = |x: f32, y: f32, k: f32| OverlayVertex {
+                pos: [x, y],
+                uv,
+                color: [0.0, 0.0, 0.0, 1.0 - k],
+            };
+            for i in 0..16 {
+                let t0 = i as f32 * std::f32::consts::TAU / 16.0;
+                let t1 = (i + 1) as f32 * std::f32::consts::TAU / 16.0;
+                let p = |t: f32| (cx + t.cos() * 1.48 * cx, cy + t.sin() * 1.48 * cy);
+                let (x0, y0) = p(t0);
+                let (x1, y1) = p(t1);
+                self.verts
+                    .extend([vert(cx, cy, kc), vert(x0, y0, ke), vert(x1, y1, ke)]);
+            }
+            if hurt >= 0.02 {
+                minus(self, hurt);
+            }
+        } else if deep <= -0.01 {
+            minus(self, -deep * 1.2 + hurt);
+        } else {
+            minus(self, hurt);
+        }
+    }
+
     /// A solid rectangle.
     pub fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, color: [f32; 4]) {
         let [sx, sy] = self.solid_scale;

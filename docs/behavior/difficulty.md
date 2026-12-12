@@ -68,8 +68,42 @@ What the runtime does with each flag, and what OpenIL2 does so far:
 - No Speed Bar: the speed bar text is not drawn. Done.
 - No Icons off: aircraft get icons. OpenIL2 marks the enemy aircraft (the dogfight's markers),
   always with `--mark-enemies`. Done.
-- The flight model's flags (Stalls & Spins, Torque & Gyro, Wind & Turbulence, Flutter, G
-  Limits, Blackouts, Realistic Landings, Head Shake, Reliability): see "Flight model flags".
+- The flight model's flags: see "Flight model flags".
 - Not yet: Separate Engine Start, Realistic Gunnery, Bomb Fuzes, Fragile Torpedoes, Rocket
   Spread, Realistic Bombsights, padlock, map icons, Realistic Pilot Vulnerability, No Instant
   Success, Realistic Navigation Instruments, Shared Kills, Clouds, the per-kind view flags.
+
+## Flight model flags (`RealFlightModel`)
+They act on the player's aircraft only (the AI flies its own flight model).
+- Stalls & Spins off: the stall and spin model is skipped (the spin coefficient is only kept in
+  its bounds, the wing halves keep their lift); the fin's side force counts twice; after the
+  rate damping the pitching moment gains half the lift times sin |angle of attack|, and above
+  20 m/s forward airflow the yaw rate gains the sideslip angle (degrees) times the step.
+- Torque & Gyro Effects off: the propeller swirl's side component (`addVside`) is left out of
+  the wing halves' and the tail's flow, and the engines' gyroscopic moment is not added.
+  (OpenIL2 has no gyroscopic moment yet.)
+- Flutter: on, beyond the allowed speed parts flutter off and above 310 m/s indicated, or with
+  an excessive aerodynamic force, the airframe fails ("CF"); off, none of it.
+- G Limits: on, the limit load follows the mass (`ReferenceForce` over the full mass, less the
+  pylons' share unless a bomber), loads beyond the ultimate load (+2–4 g at random) or below the
+  negative limit (−1–2.5 g) break a wing with a 2 % chance per step, and loads beyond the limit
+  for more than 0.85 s fatigue the airframe (safety factor, allowed speed, sensitivities). Off,
+  the limits stay as loaded and only beyond 13.5 g can a wing break (2 % per step), and only
+  when flutter is on (`cutWing` acts with either flag).
+- Wind & Turbulence: on, the world's wind enters the airflow. OpenIL2 has no wind yet, so the
+  flag has no effect.
+- Blackouts & Redouts (`calcOverLoad`, `OverLoad`): the load beyond level flight along the
+  pilot's spine, *e* = body-z load in g − ½·(body z of the world's up) − ½ (0 on the ground).
+  Beyond 2.2 the excess *d* = *e* − 2.2 drains a 4-second tolerance at 0.8·*d* per second (it
+  refills at 1 per second); once spent the depth is min(0.28·*d*, 0.8). Below −1.5 the excess
+  (at least 0.84) drains the other tolerance at 1.2·*d* (refilling at 0.3 per second) and the
+  depth is −0.37·*d*. Above 2.3 the excess also builds a knock-out time (0.75·*d* per second
+  up to 18.4, or *d* per second up to 16.1 for negative load, both falling at 1 per second):
+  beyond 14.03 the depth is 3.5 (black-out), beyond 10.81 −0.88 (red-out). The view's depth
+  follows at 0.3 per second in and 0.2 out. The controls keep 1 − (depth − 0.8) of their
+  authority beyond 0.8 and 1 + (depth + 0.4) below −0.4, times the pilot's health. Drawing:
+  for a positive depth the view darkens from a ring 1.48 half-screens out towards the centre
+  (with the depth tripled: up to 1 the ring's brightness falls to half, up to 2 to none, then
+  the centre follows); for a negative one a red tint of 1.2·|depth| (plus the pilot's wounds)
+  covers it, the colour (1 − x, 0, 0) at opacity x; wounds alone tint it the same way.
+- Not yet: Realistic Landings (`Gear`), Head Shake, Reliability (engine wear).
