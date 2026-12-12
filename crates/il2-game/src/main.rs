@@ -28,6 +28,7 @@ mod mission_objects;
 mod mouse_aim;
 mod net;
 mod net_actors;
+mod net_server;
 mod ntrk_play;
 mod objectives;
 mod objects;
@@ -179,6 +180,10 @@ struct Args {
     /// Fly without the stability assist (F7 toggles in flight).
     #[arg(long)]
     no_assist: bool,
+    /// Host a server for the original game's clients on this UDP port, with `--mission`
+    /// (a path under `Missions/`).
+    #[arg(long)]
+    serve: Option<u16>,
     /// Mark the enemy aircraft on screen (box and distance, an arrow when off screen).
     #[arg(long)]
     mark_enemies: bool,
@@ -3482,6 +3487,15 @@ fn main() {
     }
     let vfs = il2_vfs::Vfs::open_install(&args.root).unwrap_or_else(|e| fail(e));
     let fms = il2_data::FlightModels::open(&vfs).unwrap_or_else(|e| fail(e));
+    if let Some(port) = args.serve {
+        // A server for original clients: `--mission` names the file under `Missions/`.
+        let m = args
+            .mission
+            .clone()
+            .unwrap_or_else(|| fail("--serve needs --mission"));
+        let m = m.trim_start_matches("Missions/").to_owned();
+        net_server::run(&vfs, &fms, port, &m);
+    }
     if args.survey {
         survey(&vfs, &fms);
         return;

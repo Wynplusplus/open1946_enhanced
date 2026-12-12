@@ -42,7 +42,8 @@ impl Entry {
 pub fn airfields(ends: &[(f64, f64, f64)]) -> Vec<(f64, f64)> {
     let mut fields: Vec<Vec<(f64, f64, f64)>> = Vec::new();
     for &(x, y, yaw) in ends {
-        let (s, c) = yaw.to_radians().sin_cos();
+        // The runtime's orientations turn the other way from the stored yaw.
+        let (s, c) = (-yaw).to_radians().sin_cos();
         let joins = fields.iter().position(|f| {
             f.iter().any(|&(ox, oy, oyaw)| {
                 // The other end in this end's frame.

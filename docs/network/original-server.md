@@ -32,3 +32,14 @@ different main class. What was found trying to run it from a GOG/Heroic install:
 
 So the original server cannot be used as a test partner from this install; a server has to be
 hosted from the client GUI instead.
+
+## OpenIL2's server
+`openil2 --serve <port> --mission <path under Missions/>` hosts a dogfight server for original
+clients (`crates/il2-game/src/net_server.rs`). Verified: the original client joins, downloads
+`Net/dogfight/4/01_DF_mount.mis` (172 stationary objects on a map with 11 bridges and 12
+airfields), loads it with the actor list of `mission.md` and shows the dogfight briefing.
+
+Driving the original client's menus in tests is not possible without the desktop's permission
+for synthetic input: a nested headless compositor (`kwin_wayland --virtual --xwayland`) runs the
+client fine, but it has no input devices, so neither XTEST nor input sent from inside Wine reaches
+the game there.
