@@ -71,4 +71,27 @@ Gamepad scheme (unless `--joy-map` is given):
 - Buttons act as the keyboard's keys (README), pressed and released with the button: A gear, B bombs,
   X rockets, Y cockpit or outside view, Start boost, L3 engine start/stop.
 - With Back held: d-pad up/down elevator trim (up = nose down), A canopy, B dive brake, X tail wheel lock,
-  Y next view target.
+  Y next view target, Start stability assist on/off.
+
+## Stability assist (OpenIL2)
+An optional aid for flying by hand, on unless started with `--no-assist`, toggled with F7 (gamepad: Back
+with Start). It is not in the original. The stick and pedals no longer set the control surfaces directly; the
+assist works them so that:
+
+- **Roll:** full stick gives the aircraft's full roll rate. With the stick centred the roll is stopped and the
+  bank held where it was let go (not while the nose is within about 30° of the vertical).
+- **Pitch:** stick deflection asks for a pitch rate, up to the rate that gives 90 % of the airframe's limit
+  load pulling (`structure.limit_load`) or 40 % of it pushing. Centred, the nose holds its attitude: an
+  integrator finds the elevator that holds it (automatic trim). It only learns while the elevator follows,
+  so it does not wind up against the limits.
+- **Protection:** the elevator travel closes in when the angle of attack predicted 0.25 s ahead comes within
+  1° of a limit: 2° short of the stall angle at the current flaps (`aoa_crit`), or the angle at which the
+  load factor would reach 95 % of the limit load. The status line shows "Assist (limit)" while it holds
+  back.
+- **Yaw:** the rudder keeps the sideslip at zero and damps yawing; pedal input adds to it and takes over the
+  damping in proportion.
+
+The gains are scaled per aircraft and speed by its measured response (`Agility`, as for mouse aim). The
+assist fades in between 25 and 45 m/s indicated and is off on the ground, under mouse aim (which flies the
+aircraft itself), while replaying a track and while DeviceLink sets the stick. The cockpit's stick shows
+the surfaces' positions, so it moves on its own.

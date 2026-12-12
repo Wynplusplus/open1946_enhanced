@@ -53,7 +53,9 @@ target/release/openil2
 #      Space: guns, Enter: cannons, U: rockets, K: bombs,
 #      F1: cockpit (mouse drag looks around), F2: free orbit view with mouse drag and wheel, F3: chase view,
 #      F4: mouse aim on/off (War Thunder style: the mouse moves the target, the aircraft follows; C: free look,
-#      wheel: camera distance; keys/stick override while held; docs/behavior/mouse-aim.md))
+#      wheel: camera distance; keys/stick override while held; docs/behavior/mouse-aim.md)),
+#      F7: stability assist on/off (on by default, --no-assist starts without it: the stick asks for roll and
+#      pitch rates, hands off holds the attitude, the ball stays centred, pulling stops short of the stall)
 target/release/openil2 --aircraft air.BF_109G6 --map maps/Slovakia/load.ini --at 214500,86500 --agl 300
 target/release/openil2 --mission Missions/Single/SK/Bf-109F-4/Bf-109F-4_1.mis
 target/release/openil2 --test                                   # headless flight-model checks
@@ -83,7 +85,7 @@ target/release/openil2 --devicelink 10000          # or [DeviceLink] port=10000 
 #   LB / RB: rudder left / right      RT: guns    LT: wheel brakes
 #   A: gear     B: bombs    X: rockets    Y: cockpit / outside view
 #   d-pad up/down: throttle           d-pad left/right: flaps up / down
-#   Start: emergency boost            L3: start/stop engine
+#   Start: emergency boost            L3: start/stop engine    Back+Start: stability assist on/off
 #   Back held: d-pad up/down elevator trim (up = nose down), A canopy, B dive brake,
 #              X tail wheel lock, Y cycle view target
 

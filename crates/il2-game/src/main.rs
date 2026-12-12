@@ -1,6 +1,7 @@
 mod ai;
 mod aim_test;
 mod airframe;
+mod assist;
 mod audio;
 mod blast;
 mod briefing;
@@ -174,6 +175,9 @@ struct Args {
     /// camera looks along, and the aircraft is flown onto it.
     #[arg(long)]
     mouse_aim: bool,
+    /// Fly without the stability assist (F7 toggles in flight).
+    #[arg(long)]
+    no_assist: bool,
     /// Scripted mouse-aim moves for tests: "t,right,up,..." triples (seconds, degrees): at time t
     /// the target turns by that much.
     #[arg(long, value_delimiter = ',', allow_hyphen_values = true)]
@@ -1061,6 +1065,8 @@ struct Game {
     mouse_aim: bool,
     aim: mouse_aim::Aim,
     aim_pilot: mouse_aim::AimPilot,
+    /// Stability assist for flying by hand (`assist`).
+    assist: assist::Assist,
     aim_dist: f64,
     free_look: Option<mouse_aim::Aim>,
     /// The free look was started by the gamepad's right stick (ends when it is let go).
@@ -1240,6 +1246,15 @@ impl Game {
             KeyCode::F4 => {
                 let on = !self.mouse_aim;
                 self.set_mouse_aim(on);
+            }
+            KeyCode::F7 => {
+                self.assist.on = !self.assist.on;
+                self.assist.reset();
+                self.hud.message(if self.assist.on {
+                    "Stability assist on (F7 off)"
+                } else {
+                    "Stability assist off (F7 on)"
+                });
             }
             KeyCode::KeyC if self.mouse_aim && self.free_look.is_none() => {
                 self.free_look = Some(self.aim);
@@ -2107,8 +2122,20 @@ impl Game {
                     i.tail_lock = self.aim_pilot.wants_tail_lock();
                 }
             }
+            // Flying by hand: the stability assist works the surfaces from the stick.
+            let mut fed = self.inputs;
+            let by_hand = !aim_flies
+                && self.playback.is_none()
+                && !self.sim.structure.destroyed
+                && self.dl_axes.iter().all(Option::is_none);
+            if self.assist.on && by_hand {
+                let i = &self.inputs;
+                (fed.aileron, fed.elevator, fed.rudder) =
+                    self.assist
+                        .update(&self.sim, (i.aileron, i.elevator, i.rudder), TICK);
+            }
             self.sim
-                .tick(&self.inputs, &ground::Surface(field, self.ground.as_ref()));
+                .tick(&fed, &ground::Surface(field, self.ground.as_ref()));
             let targets = build_targets(
                 &self.sim,
                 &self.assets,
@@ -2470,7 +2497,15 @@ impl Game {
         let lines = if aim_hud && fg_vp.is_none() {
             Vec::new()
         } else {
-            hud_lines(s, field)
+            let mut l = hud_lines(s, field);
+            if let Some(last) = l.last_mut().filter(|_| self.assist.on && !self.mouse_aim) {
+                last.push_str(if self.assist.limiting {
+                    "   Assist (limit)"
+                } else {
+                    "   Assist"
+                });
+            }
+            l
         };
         self.hud.build(
             w,
@@ -2768,7 +2803,7 @@ fn gamepad_input(
     hold(j.held(BTN_B), layer(KeyCode::KeyK, KeyCode::KeyN));
     hold(j.held(BTN_X), layer(KeyCode::KeyU, KeyCode::KeyL));
     hold(j.held(BTN_Y), layer(KeyCode::F1, KeyCode::F8));
-    hold(j.held(BTN_START), KeyCode::KeyW);
+    hold(j.held(BTN_START), layer(KeyCode::KeyW, KeyCode::F7));
     hold(j.held(BTN_THUMBL), KeyCode::KeyI);
     // Back with the d-pad up/down: elevator trim (up = nose down, like the stick).
     hold(shift && hy < -0.5, KeyCode::Comma);
@@ -4203,6 +4238,7 @@ fn main() {
         cursor: None,
         mouse_aim: false,
         aim: mouse_aim::Aim::new(DQuat::IDENTITY),
+        assist: assist::Assist::new(!args.no_assist),
         aim_pilot: mouse_aim::AimPilot::new(
             mouse_aim::Params::default()
                 .with_overrides(&std::env::var("IL2_AIM").unwrap_or_default()),
@@ -4226,6 +4262,7 @@ fn main() {
     if game.pad_mode {
         eprintln!("gamepad: default scheme (README, \"Gamepad\")");
     }
+    game.assist.agility = Some(mouse_aim::Agility::measure(&game.sim.ac));
     if args.mouse_aim {
         game.mouse_aim = true;
         game.aim = mouse_aim::Aim::new(game.sim.ori);
