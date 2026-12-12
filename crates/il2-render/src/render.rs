@@ -216,6 +216,9 @@ pub struct MeshData {
     pub node_count: usize,
     /// Initial node transforms; identity when empty.
     pub node_init: Vec<Mat4>,
+    /// The texture that is the cockpit mirror's surface (material `MIRROR`): it shows the
+    /// renderer's mirror image instead.
+    pub mirror_texture: Option<usize>,
 }
 
 /// Level used at `distance`: the first whose limit is beyond it; `None` past the last (culled).
@@ -266,6 +269,13 @@ pub struct Renderer {
     /// Globals of the foreground (cockpit) pass, drawn after clearing depth.
     fg_globals: wgpu::Buffer,
     fg_globals_bg: wgpu::BindGroup,
+    /// The cockpit mirror: the world drawn from the reflected eye into this texture, which the
+    /// mirror's material shows (`Renderer::set_mirror`).
+    mirror_tex: wgpu::TextureView,
+    mirror_depth: wgpu::TextureView,
+    mirror_globals: wgpu::Buffer,
+    mirror_globals_bg: wgpu::BindGroup,
+    mirror_vp: Option<Mat4>,
     instance_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -273,6 +283,9 @@ pub struct Renderer {
 }
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// Size of the cockpit mirror's image, pixels.
+const MIRROR_SIZE: u32 = 512;
 
 fn create_depth(device: &wgpu::Device, w: u32, h: u32) -> wgpu::TextureView {
     device
@@ -452,6 +465,38 @@ impl Renderer {
                 resource: fg_globals.as_entire_binding(),
             }],
         });
+        let mirror_globals = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mirror globals"),
+            size: std::mem::size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mirror_globals_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mirror globals"),
+            layout: &globals_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: mirror_globals.as_entire_binding(),
+            }],
+        });
+        let mirror_tex = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("mirror"),
+                size: wgpu::Extent3d {
+                    width: MIRROR_SIZE,
+                    height: MIRROR_SIZE,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: config.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let mirror_depth = create_depth(&device, MIRROR_SIZE, MIRROR_SIZE);
         let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("main"),
@@ -797,11 +842,22 @@ impl Renderer {
             globals_bg,
             fg_globals,
             fg_globals_bg,
+            mirror_tex,
+            mirror_depth,
+            mirror_globals,
+            mirror_globals_bg,
+            mirror_vp: None,
             instance_layout,
             texture_layout,
             sampler,
             clamp_sampler,
         }
+    }
+
+    /// Draws the cockpit mirror's view with this view-projection (eye-relative world to the
+    /// mirror image's clip space) before each frame; `None` stops drawing it.
+    pub fn set_mirror(&mut self, view_proj: Option<Mat4>) {
+        self.mirror_vp = view_proj;
     }
 
     pub fn resize(&mut self, w: u32, h: u32) {
@@ -1009,7 +1065,14 @@ impl Renderer {
         let views: Vec<wgpu::TextureView> = mesh
             .textures
             .iter()
-            .map(|t| self.upload_texture(t))
+            .enumerate()
+            .map(|(i, t)| {
+                if mesh.mirror_texture == Some(i) {
+                    self.mirror_tex.clone()
+                } else {
+                    self.upload_texture(t)
+                }
+            })
             .collect();
         let mut keys: Vec<(usize, u32, bool, bool, bool, [u32; 4])> = Vec::new();
         let mut materials = Vec::new();
@@ -1213,6 +1276,7 @@ impl Renderer {
                 lod_distances: Vec::new(),
                 node_count: 2,
                 node_init: Vec::new(),
+                mirror_texture: None,
             };
             t.sea = Some((self.upload(&data), cx, cy));
         }
@@ -1314,84 +1378,37 @@ impl Renderer {
             self.queue
                 .write_buffer(&self.fg_globals, 0, bytemuck::bytes_of(&fg));
         }
-        let mut enc = self.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("main"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: e.horizon[0] as f64,
-                            g: e.horizon[1] as f64,
-                            b: e.horizon[2] as f64,
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
-            pass.set_bind_group(0, &self.globals_bg, &[]);
-            if terrain.is_some() {
-                pass.set_pipeline(&self.sky_pipeline);
-                pass.draw(0..3, 0..1);
-            }
-            if let Some(t) = terrain {
-                pass.set_pipeline(&self.terrain_pipeline);
-                pass.set_bind_group(1, &t.mesh.instance_bg, &[]);
-                pass.set_bind_group(2, &t.bind, &[]);
-                pass.set_vertex_buffer(0, t.mesh.vbuf.slice(..));
-                pass.set_index_buffer(t.mesh.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                for (b, _) in &t.mesh.batches {
-                    pass.draw_indexed(b.first..b.first + b.count, 0, 0..1);
-                }
-                if let Some((sea, _, _)) = &t.sea {
-                    pass.set_bind_group(1, &sea.instance_bg, &[]);
-                    pass.set_vertex_buffer(0, sea.vbuf.slice(..));
-                    pass.set_index_buffer(sea.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..6, 0, 0..1);
-                }
-            }
-            // Opaque geometry first, then blended surfaces on top without depth writes.
-            for opaque_pass in [true, false] {
-                self.draw_meshes(&mut pass, meshes, distance, opaque_pass);
-                pass.set_vertex_buffer(1, self.instances.slice(..));
-                for d in instanced {
-                    if d.instances.is_empty() {
-                        continue;
-                    }
-                    let m = d.mesh;
-                    pass.set_bind_group(1, &m.instance_bg, &[]);
-                    pass.set_vertex_buffer(0, m.vbuf.slice(..));
-                    pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                    for (b, mat) in &m.batches[d.batches.clone()] {
-                        if (b.blend == BlendMode::Opaque) != opaque_pass
-                            || b.lod.is_some_and(|(_, l)| l != d.level)
-                        {
-                            continue;
-                        }
-                        pass.set_pipeline(
-                            &self.pipelines[BlendMode::ALL.len() * 2
-                                + b.blend.index() * 2
-                                + b.depth_offset as usize],
-                        );
-                        pass.set_bind_group(2, &m.materials[*mat], &[]);
-                        pass.draw_indexed(b.first..b.first + b.count, 0, d.instances.clone());
-                    }
-                }
-            }
+        if let Some(vp) = self.mirror_vp {
+            let mg = Globals {
+                view_proj: vp.to_cols_array_2d(),
+                ..g
+            };
+            self.queue
+                .write_buffer(&self.mirror_globals, 0, bytemuck::bytes_of(&mg));
         }
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        if self.mirror_vp.is_some() {
+            self.world_pass(
+                &mut enc,
+                &self.mirror_tex,
+                &self.mirror_depth,
+                &self.mirror_globals_bg,
+                distance,
+                terrain,
+                meshes,
+                instanced,
+            );
+        }
+        self.world_pass(
+            &mut enc,
+            target,
+            &self.depth,
+            &self.globals_bg,
+            distance,
+            terrain,
+            meshes,
+            instanced,
+        );
         if let Some((_, fg)) = foreground {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("foreground"),
@@ -1460,6 +1477,97 @@ impl Renderer {
             }
         }
         enc
+    }
+
+    /// Sky, terrain and the world's meshes into `target`, seen through `globals_bg`'s camera.
+    #[allow(clippy::too_many_arguments)]
+    fn world_pass(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        globals_bg: &wgpu::BindGroup,
+        distance: f32,
+        terrain: Option<&GpuTerrain>,
+        meshes: &[&GpuMesh],
+        instanced: &[InstancedDraw],
+    ) {
+        let e = &self.env;
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("main"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: e.horizon[0] as f64,
+                        g: e.horizon[1] as f64,
+                        b: e.horizon[2] as f64,
+                        a: 1.0,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_bind_group(0, globals_bg, &[]);
+        if terrain.is_some() {
+            pass.set_pipeline(&self.sky_pipeline);
+            pass.draw(0..3, 0..1);
+        }
+        if let Some(t) = terrain {
+            pass.set_pipeline(&self.terrain_pipeline);
+            pass.set_bind_group(1, &t.mesh.instance_bg, &[]);
+            pass.set_bind_group(2, &t.bind, &[]);
+            pass.set_vertex_buffer(0, t.mesh.vbuf.slice(..));
+            pass.set_index_buffer(t.mesh.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+            for (b, _) in &t.mesh.batches {
+                pass.draw_indexed(b.first..b.first + b.count, 0, 0..1);
+            }
+            if let Some((sea, _, _)) = &t.sea {
+                pass.set_bind_group(1, &sea.instance_bg, &[]);
+                pass.set_vertex_buffer(0, sea.vbuf.slice(..));
+                pass.set_index_buffer(sea.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..6, 0, 0..1);
+            }
+        }
+        // Opaque geometry first, then blended surfaces on top without depth writes.
+        for opaque_pass in [true, false] {
+            self.draw_meshes(&mut pass, meshes, distance, opaque_pass);
+            pass.set_vertex_buffer(1, self.instances.slice(..));
+            for d in instanced {
+                if d.instances.is_empty() {
+                    continue;
+                }
+                let m = d.mesh;
+                pass.set_bind_group(1, &m.instance_bg, &[]);
+                pass.set_vertex_buffer(0, m.vbuf.slice(..));
+                pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                for (b, mat) in &m.batches[d.batches.clone()] {
+                    if (b.blend == BlendMode::Opaque) != opaque_pass
+                        || b.lod.is_some_and(|(_, l)| l != d.level)
+                    {
+                        continue;
+                    }
+                    pass.set_pipeline(
+                        &self.pipelines[BlendMode::ALL.len() * 2
+                            + b.blend.index() * 2
+                            + b.depth_offset as usize],
+                    );
+                    pass.set_bind_group(2, &m.materials[*mat], &[]);
+                    pass.draw_indexed(b.first..b.first + b.count, 0, d.instances.clone());
+                }
+            }
+        }
     }
 
     fn draw_meshes(

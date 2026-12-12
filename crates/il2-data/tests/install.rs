@@ -132,3 +132,36 @@ fn more_moving_parts() {
     println!("{found:?}");
     assert_eq!(found.len(), 6, "every new channel imports somewhere");
 }
+
+#[test]
+#[ignore]
+fn cockpit_mirrors() {
+    let vfs = il2_vfs::Vfs::open_install(std::env::var("IL2_ROOT").unwrap()).unwrap();
+    let fms = FlightModels::open(&vfs).unwrap();
+    let classes = il2_data::Classes::new(&vfs, &fms.keys);
+    for class in [
+        "air.SPITFIRE9C",
+        "air.P_51D20NA",
+        "air.BF_109G6",
+        "air.FW_190A4",
+        "air.YAK_3",
+        "air.LA_5FN",
+        "air.P_47D27",
+        "air.A_20C",
+        "air.F4F3",
+    ] {
+        let Some((cls, him)) = classes.cockpit(class) else {
+            println!("{class}: no cockpit");
+            continue;
+        };
+        let data = vfs.read(&him).unwrap();
+        let hier = il2_formats::him::Hier::parse(&data).unwrap();
+        let mirror: Vec<_> = hier
+            .nodes
+            .iter()
+            .filter(|n| n.name.to_ascii_lowercase().contains("mirror"))
+            .map(|n| format!("{} {:?}", n.name, n.mesh))
+            .collect();
+        println!("{class}: {cls} {him} {mirror:?}");
+    }
+}

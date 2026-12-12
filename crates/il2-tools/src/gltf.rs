@@ -530,6 +530,7 @@ mod tests {
                 Mat4::IDENTITY,
                 Mat4::from_translation(Vec3::new(0.0, 2.0, 0.0)),
             ],
+            mirror_texture: None,
         }
     }
 

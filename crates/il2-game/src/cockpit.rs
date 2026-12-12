@@ -1,7 +1,7 @@
 //! The pilot's cockpit: mesh, eye point and instruments driven by the cockpit's own code
 //! (`docs/behavior/cockpit.md`).
 
-use glam::{DVec3, Mat4, Vec3};
+use glam::{DVec3, Mat4, Vec3, Vec4};
 use il2_data::anim::Instruments;
 use il2_fm::Sim;
 use il2_render::scene::{Loader, NodeMotion, Rig};
@@ -29,6 +29,109 @@ pub struct Cockpit {
     acc: f64,
     prev_vel: Option<DVec3>,
     accel: DVec3,
+    /// The rear-view mirror's surface, if the cockpit has one.
+    pub mirror: Option<Mirror>,
+}
+
+/// A cockpit mirror's surface triangles (material `MIRROR`): positions in their node's frame,
+/// texture coordinates and node index (`docs/behavior/cockpit.md`, "Mirror").
+#[derive(Clone, Debug, Default)]
+pub struct Mirror {
+    pub vertices: Vec<(Vec3, glam::Vec2, u32)>,
+    pub triangles: Vec<[usize; 3]>,
+}
+
+/// How far the mirror camera sits from the glass, relative to the eye's distance (`Cockpit`'s
+/// mirror camera: 0.45, a wider view than a flat mirror).
+const MIRROR_EYE_SCALE: f32 = 0.45;
+
+impl Mirror {
+    /// The mirror geometry of a cockpit mesh, from the batches using its mirror texture.
+    pub fn of(mesh: &MeshData) -> Option<Self> {
+        let tex = mesh.mirror_texture?;
+        let mut m = Mirror::default();
+        let mut index = std::collections::HashMap::new();
+        for b in mesh.batches.iter().filter(|b| b.texture == tex) {
+            let ids = &mesh.indices[b.first as usize..(b.first + b.count) as usize];
+            for t in ids.chunks_exact(3) {
+                let tri = [0, 1, 2].map(|k| {
+                    *index.entry(t[k]).or_insert_with(|| {
+                        let v = mesh.vertices[t[k] as usize];
+                        m.vertices
+                            .push((Vec3::from(v.pos), glam::Vec2::from(v.uv), v.node));
+                        m.vertices.len() - 1
+                    })
+                });
+                m.triangles.push(tri);
+            }
+        }
+        (!m.triangles.is_empty()).then_some(m)
+    }
+
+    /// The view-projection of the mirror's image: eye-relative world coordinates to the clip
+    /// space of a picture laid out like the mirror's texture, so each point of the glass shows
+    /// what the pilot (at the origin) would see in it. `xf` places the cockpit, `nodes` are its
+    /// posed node transforms; `None` when the mirror is hidden or faces away.
+    pub fn view_proj(&self, xf: Mat4, nodes: &[Mat4], far: f32) -> Option<Mat4> {
+        let pts: Vec<Vec3> = self
+            .vertices
+            .iter()
+            .map(|(p, _, n)| {
+                let m = xf * nodes.get(*n as usize).copied().unwrap_or(Mat4::IDENTITY);
+                (m != Mat4::ZERO && xf != Mat4::ZERO).then(|| m.transform_point3(*p))
+            })
+            .collect::<Option<_>>()?;
+        let mut normal = Vec3::ZERO;
+        for t in &self.triangles {
+            normal += (pts[t[1]] - pts[t[0]]).cross(pts[t[2]] - pts[t[0]]);
+        }
+        let centre = pts.iter().copied().sum::<Vec3>() / pts.len() as f32;
+        let mut n = normal.try_normalize()?;
+        // The glass faces the pilot.
+        if n.dot(-centre) < 0.0 {
+            n = -n;
+        }
+        let ex = n.any_orthonormal_vector();
+        let ey = n.cross(ex);
+        let local = |p: Vec3| {
+            let d = p - centre;
+            Vec3::new(d.dot(ex), d.dot(ey), d.dot(n))
+        };
+        // Texture coordinates as an affine function of the position on the glass.
+        let (mut ata, mut atu, mut atv) = (glam::Mat3::ZERO, Vec3::ZERO, Vec3::ZERO);
+        for ((_, uv, _), p) in self.vertices.iter().zip(&pts) {
+            let l = local(*p);
+            let r = Vec3::new(l.x, l.y, 1.0);
+            ata += glam::Mat3::from_cols(r * r.x, r * r.y, r * r.z);
+            atu += r * uv.x;
+            atv += r * uv.y;
+        }
+        if ata.determinant().abs() < 1e-12 {
+            return None;
+        }
+        let inv = ata.inverse();
+        let (fu, fv) = (inv * atu, inv * atv);
+        let e = local(Vec3::ZERO);
+        if e.z <= 1e-3 {
+            return None;
+        }
+        // The camera: the eye mirrored behind the glass, drawn in towards it.
+        let c = Vec3::new(e.x, e.y, -e.z) * MIRROR_EYE_SCALE;
+        // Through the camera, a point p meets the glass at q with q·w = p.z·c − c.z·p,
+        // w = p.z − c.z (rows act on the glass-frame point (x, y, z, 1)).
+        let w = Vec4::new(0.0, 0.0, 1.0, -c.z);
+        let qx = Vec4::new(-c.z, 0.0, c.x, 0.0);
+        let qy = Vec4::new(0.0, -c.z, c.y, 0.0);
+        let u = qx * fu.x + qy * fu.y + w * fu.z;
+        let v = qx * fv.x + qy * fv.y + w * fv.z;
+        let depth = (far - c.z) / far;
+        let proj = Mat4::from_cols(u * 2.0 - w, w - v * 2.0, Vec4::new(0.0, 0.0, depth, 0.0), w)
+            .transpose();
+        let to_glass = Mat4::from_cols(ex.extend(0.0), ey.extend(0.0), n.extend(0.0), Vec4::W)
+            .transpose()
+            * Mat4::from_translation(-centre);
+        Some(proj * to_glass)
+    }
 }
 
 impl Cockpit {
@@ -82,7 +185,9 @@ impl Cockpit {
         if let Some(e) = instruments.as_ref().and_then(|i| i.error.as_ref()) {
             eprintln!("cockpit {cockpit_class}: {e}");
         }
+        let mirror = Mirror::of(&mesh);
         Some(Cockpit {
+            mirror,
             mesh: Some(mesh),
             eye,
             rig,
@@ -302,4 +407,65 @@ fn world_table(
     t.insert("World.rnd().nextFloat()".into(), 0.5);
     t.insert("Geom.DEG2RAD()".into(), std::f64::consts::PI / 180.0);
     t
+}
+
+#[cfg(test)]
+mod mirror_tests {
+    use super::*;
+    use glam::Vec2;
+
+    /// A 0.4 × 0.2 m mirror 1 m ahead of the eye, facing it; u runs along +y, v down along z.
+    fn mirror() -> Mirror {
+        let corner = |y: f32, z: f32| {
+            (
+                Vec3::new(1.0, y, z),
+                Vec2::new(0.5 + y / 0.4, 0.5 - z / 0.2),
+                0,
+            )
+        };
+        Mirror {
+            vertices: vec![
+                corner(-0.2, -0.1),
+                corner(0.2, -0.1),
+                corner(0.2, 0.1),
+                corner(-0.2, 0.1),
+            ],
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+        }
+    }
+
+    fn uv_of(vp: Mat4, p: Vec3) -> (Vec2, f32) {
+        let c = vp * p.extend(1.0);
+        let ndc = c.truncate() / c.w;
+        (Vec2::new((ndc.x + 1.0) * 0.5, (1.0 - ndc.y) * 0.5), ndc.z)
+    }
+
+    #[test]
+    fn shows_what_is_behind_the_pilot() {
+        let vp = mirror()
+            .view_proj(Mat4::IDENTITY, &[Mat4::IDENTITY], 10_000.0)
+            .unwrap();
+        // Straight behind: the middle of the glass.
+        let (uv, z) = uv_of(vp, Vec3::new(-10.0, 0.0, 0.0));
+        assert!(uv.abs_diff_eq(Vec2::splat(0.5), 1e-4), "{uv}");
+        assert!(z > 0.0 && z < 1.0);
+        // Behind and to the left (+y): seen on the glass's +y side, where the line from the
+        // camera (1.45 m, behind the glass) to the point crosses it.
+        let (uv, _) = uv_of(vp, Vec3::new(-10.0, 2.0, 0.0));
+        let y = 2.0 * 0.45 / 11.45;
+        assert!((uv.x - (0.5 + y / 0.4)).abs() < 1e-4, "{uv}");
+        // Above: higher on the glass (smaller v).
+        let (uv, _) = uv_of(vp, Vec3::new(-10.0, 0.0, 1.0));
+        assert!(uv.y < 0.5 && (uv.x - 0.5).abs() < 1e-4);
+        // Behind the glass (in front of the pilot, beyond the mirror): clipped by depth.
+        let (_, z) = uv_of(vp, Vec3::new(5.0, 0.0, 0.0));
+        assert!(!(0.0..=1.0).contains(&z));
+    }
+
+    #[test]
+    fn hidden_mirror_draws_nothing() {
+        assert!(mirror()
+            .view_proj(Mat4::IDENTITY, &[Mat4::ZERO], 10_000.0)
+            .is_none());
+    }
 }

@@ -74,8 +74,16 @@ target/release/openil2 --host 27015 --aircraft air.BF_109G6 --map maps/Slovakia/
 target/release/openil2 --join 192.168.1.10:27015 --aircraft air.LAGG_3SERIES4
 target/release/openil2 --devicelink 10000          # or [DeviceLink] port=10000 in conf.ini
 
-# Joystick (Linux /dev/input/js*): picked up automatically; default axes X/Y = stick, 2 = throttle,
-# 3 = twist rudder, button 2 = wheel brakes. Remap with e.g. --joy-map aileron=0,elevator=1,rudder=5,throttle=-2
+# Joystick or gamepad (Linux /dev/input/js*): picked up automatically, a gamepad or stick before other
+# devices (gaming mice also register as joysticks and are skipped).
+# Flight stick: axes X/Y = stick, 2 = throttle, 3 = twist rudder, button 2 = wheel brakes.
+#   Remap with e.g. --joy-map aileron=0,elevator=1,rudder=5,throttle=-2 (also turns the gamepad scheme off).
+# Gamepad (recognised by its buttons; works with Xbox-style and generic pads):
+#   left stick: pitch and roll        right stick: rudder (left/right), throttle (up/down)
+#   RT: guns    LT: wheel brakes      RB: bombs    LB: rockets
+#   A: gear     B: dive brake         X: start/stop engine    Y: cockpit / outside view
+#   d-pad up/down: elevator trim (up = nose down)    d-pad left/right: flaps up / down
+#   Start: emergency boost    Back: cycle view target    L3: tail wheel lock    R3: canopy
 
 # Viewer (drag to orbit, wheel to zoom)
 target/release/il2-viewer "3DO/Plane/Bf-109G-6Early/hier.him"

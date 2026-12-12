@@ -44,3 +44,26 @@ Added to each wing half's drag coefficient:
 - `0.5·GearCX·gear` per main gear leg, `GearCX` = 0.035 (0 for fixed gear);
 - `radiatorCX·(radiator + cockpit door + bomb bay)`, `radiatorCX` = 0.003 (radiators: TODO);
 - `AirbrakeCxS·airbrake`.
+
+## Joysticks and gamepads (OpenIL2)
+The input device is chosen from the Linux joystick devices (`/dev/input/js*`) by what the driver reports
+(`JSIOCGNAME`, `JSIOCGAXES`, `JSIOCGBUTTONS`, and the input-event code of every axis and button,
+`JSIOCGAXMAP`, `JSIOCGBTNMAP`): devices with fewer than two axes are skipped (gaming mice register as
+joysticks), a device with the gamepad buttons (`BTN_SOUTH` …) is a gamepad and preferred, anything else
+with axes is a stick.
+
+A gamepad's analog controls are found by their codes: left stick `ABS_X`/`ABS_Y`, d-pad
+`ABS_HAT0X`/`ABS_HAT0Y`. Pads with `ABS_RX`/`ABS_RY` (Xbox style) have the right stick there and the
+analog triggers on `ABS_Z` (left) and `ABS_RZ` (right); others have the right stick on `ABS_Z`/`ABS_RZ` and
+the triggers on `ABS_BRAKE` (left) and `ABS_GAS` (right). Triggers rest at −1; pads without analog triggers
+use the `BTN_TL2`/`BTN_TR2` buttons. Face buttons are taken by their letter codes (`BTN_A` 0x130, `BTN_B`
+0x131, `BTN_X` 0x133, `BTN_Y` 0x134), the order generic HID pads number them in.
+
+Gamepad scheme (unless `--joy-map` is given):
+- Sticks: dead zone 0.12 of the travel, then `m · (0.35 + 0.65 m²)` of the rest, gentle around the centre.
+  Left stick: aileron and elevator; right stick sideways: rudder; right stick up and down: throttle at up to
+  0.6 per second (to 100 %, 110 % with boost on).
+- Right trigger past half way: guns; left trigger: wheel brakes, in proportion.
+- Buttons act as the keyboard's keys (README), pressed and released with the button: RB bombs, LB rockets,
+  A gear, B dive brake, X engine start/stop, Y cockpit or outside view, Start boost, Back next view target,
+  L3 tail wheel lock, R3 canopy; d-pad up/down elevator trim (up = nose down), left/right flaps up/down.

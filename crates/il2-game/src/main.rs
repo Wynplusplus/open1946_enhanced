@@ -1034,6 +1034,10 @@ struct Game {
     #[cfg(feature = "gamepad")]
     gilrs: Option<Gilrs>,
     joystick: Option<(joystick::Joystick, joystick::AxisMap)>,
+    /// The joystick is a gamepad and no axis mapping was given: the gamepad scheme applies.
+    pad_mode: bool,
+    /// Keys the gamepad's buttons hold down.
+    pad_held: Vec<KeyCode>,
     inputs: Inputs,
     last: Instant,
     acc: f64,
@@ -1205,6 +1209,136 @@ impl Game {
         w.set_cursor_visible(!grab);
     }
 
+    /// A key's action in flight (keyboard, or a gamepad button standing in for it). True: leave.
+    fn press_key(&mut self, code: KeyCode) -> bool {
+        match code {
+            KeyCode::Escape => return true,
+            KeyCode::F1 => {
+                self.orbit = None;
+                self.in_cockpit = true;
+                self.head = (0.0, 0.0);
+            }
+            KeyCode::F2 => {
+                self.orbit = Some(self.orbit.unwrap_or((std::f64::consts::PI, 0.25, 25.0)))
+            }
+            KeyCode::F3 => {
+                self.orbit = None;
+                self.in_cockpit = false;
+            }
+            KeyCode::F4 => {
+                let on = !self.mouse_aim;
+                self.set_mouse_aim(on);
+            }
+            KeyCode::KeyC if self.mouse_aim && self.free_look.is_none() => {
+                self.free_look = Some(self.aim);
+            }
+            KeyCode::F8 => {
+                let n = self.traffic.as_ref().map_or(0, |t| t.planes.len());
+                self.view_target = (self.view_target + 1) % (n + 1);
+                if self.view_target != 0 {
+                    self.in_cockpit = false;
+                }
+                let who = self
+                    .view_target
+                    .checked_sub(1)
+                    .and_then(|i| self.traffic.as_ref()?.planes.get(i))
+                    .map_or("own aircraft".to_owned(), |p| p.name.clone());
+                self.hud.message(format!("View: {who}"));
+            }
+            KeyCode::KeyF => self.inputs.flaps = self.sim.flap_step(self.inputs.flaps, true),
+            KeyCode::KeyV => self.inputs.flaps = self.sim.flap_step(self.inputs.flaps, false),
+            KeyCode::Comma => self.sim.trim(1, -1.0),
+            KeyCode::Period => self.sim.trim(1, 1.0),
+            KeyCode::BracketLeft => self.sim.trim(0, -1.0),
+            KeyCode::BracketRight => self.sim.trim(0, 1.0),
+            KeyCode::Semicolon => self.sim.trim(2, -1.0),
+            KeyCode::Quote => self.sim.trim(2, 1.0),
+            KeyCode::KeyI => {
+                let s = &self.sim;
+                let at_airfield = s.on_ground && s.vel.length() < 1.0;
+                self.sim.toggle_engines(at_airfield);
+            }
+            KeyCode::KeyR => {
+                // Radiator: automatic, then 1/3, 2/3, fully open, then automatic again.
+                let next = match self.sim.engines.first().and_then(|e| e.radiator_manual) {
+                    None => Some(1.0 / 3.0),
+                    Some(r) if r < 0.9 => Some((r + 1.0 / 3.0).min(1.0)),
+                    Some(_) => None,
+                };
+                self.sim.set_radiator(next);
+            }
+            KeyCode::KeyO => {
+                let auto = self
+                    .sim
+                    .engines
+                    .first()
+                    .is_none_or(|e| e.prop_manual.is_none());
+                self.sim.set_prop(if auto { Some(1.0) } else { None });
+            }
+            KeyCode::KeyQ | KeyCode::KeyE => {
+                let cur = self
+                    .sim
+                    .engines
+                    .first()
+                    .and_then(|e| e.prop_manual)
+                    .unwrap_or(1.0);
+                let d = if code == KeyCode::KeyQ { -0.05 } else { 0.05 };
+                self.sim.set_prop(Some((cur + d).clamp(0.0, 1.0)));
+            }
+            KeyCode::KeyL => self.inputs.tail_lock = !self.inputs.tail_lock,
+            KeyCode::KeyY => self.inputs.arrestor = 1.0 - self.inputs.arrestor.round(),
+            KeyCode::KeyT => self.inputs.wing_fold = 1.0 - self.inputs.wing_fold.round(),
+            KeyCode::KeyP if self.sim.ac.controls.canopy => {
+                self.inputs.canopy = 1.0 - self.inputs.canopy.round()
+            }
+            // Only when the doors have finished moving (`AircraftLH`).
+            KeyCode::KeyD if self.sim.ac.controls.bomb_bay => {
+                let d = self.sim.ct.bay_door;
+                if self.sim.bay_lever && d > 0.99 {
+                    self.sim.bay_lever = false;
+                } else if !self.sim.bay_lever && d < 0.01 {
+                    self.sim.bay_lever = true;
+                }
+            }
+            KeyCode::KeyJ => self.sim.change_mix(-0.05),
+            KeyCode::KeyH => self.sim.change_mix(0.05),
+            KeyCode::KeyM => self.sim.cycle_magneto(),
+            KeyCode::KeyN => {
+                self.inputs.airbrake = if self.inputs.airbrake > 0.5 { 0.0 } else { 1.0 }
+            }
+            KeyCode::KeyG => self.inputs.gear = if self.inputs.gear > 0.5 { 0.0 } else { 1.0 },
+            KeyCode::Digit0 => self.inputs.throttle = 1.0,
+            // Boost: throttle to 110 % where allowed, and the WEP switch.
+            KeyCode::KeyW => {
+                self.inputs.wep = !self.inputs.wep;
+                if self.inputs.wep {
+                    self.inputs.throttle = 1.1;
+                }
+            }
+            KeyCode::Digit1 => self.inputs.throttle = 0.0,
+            c @ (KeyCode::Digit2
+            | KeyCode::Digit3
+            | KeyCode::Digit4
+            | KeyCode::Digit5
+            | KeyCode::Digit6
+            | KeyCode::Digit7
+            | KeyCode::Digit8
+            | KeyCode::Digit9) => {
+                let n = c as u32 - KeyCode::Digit0 as u32;
+                self.inputs.throttle = (n as f64 - 1.0) / 9.0;
+            }
+            _ => {}
+        }
+        false
+    }
+
+    fn release_key(&mut self, code: KeyCode) {
+        self.keys.remove(&code);
+        if code == KeyCode::KeyC {
+            self.free_look = None;
+        }
+    }
+
     fn update_inputs(&mut self, dt: f64) {
         let k = |c: KeyCode| self.keys.contains(&c);
         let i = &mut self.inputs;
@@ -1230,7 +1364,11 @@ impl Game {
             i.throttle = (i.throttle - 0.5 * dt).max(0.0);
         }
         i.brakes = if k(KeyCode::KeyB) { 1.0 } else { 0.0 };
-        if let Some((j, map)) = self.joystick.as_mut() {
+        let mut pad_keys: Option<Vec<KeyCode>> = None;
+        if let Some((j, _)) = self.joystick.as_mut().filter(|_| self.pad_mode) {
+            j.poll();
+            pad_keys = Some(gamepad_input(j, i, &mut self.manual, aim, dt));
+        } else if let Some((j, map)) = self.joystick.as_mut() {
             j.poll();
             let dz = |v: f64| if v.abs() < 0.03 { 0.0 } else { v };
             // Under mouse aim a stick only counts once it is clearly moved.
@@ -1277,6 +1415,26 @@ impl Game {
                     i.rudder = r;
                 }
             }
+        }
+        // Gamepad buttons act as the keys they stand for: pressed and released on the edges.
+        if let Some(now) = pad_keys {
+            let before = std::mem::take(&mut self.pad_held);
+            for &c in now.iter().filter(|c| !before.contains(c)) {
+                // One button changes between cockpit and outside view.
+                let c = match c {
+                    KeyCode::F1 if self.in_cockpit && self.orbit.is_none() => KeyCode::F3,
+                    c => c,
+                };
+                self.keys.insert(c);
+                self.press_key(c);
+            }
+            for &c in before.iter().filter(|c| !now.contains(c)) {
+                self.release_key(c);
+                if c == KeyCode::F1 {
+                    self.release_key(KeyCode::F3);
+                }
+            }
+            self.pad_held = now;
         }
     }
 
@@ -2177,16 +2335,18 @@ impl Game {
         let terrain = &*terrain;
         place(r, terrain, plane, s, eye);
         self.time_of_day = (self.time_of_day + dt / 3600.0).rem_euclid(24.0);
+        let mut mirror = None;
         if let (Some(c), Some(cs), Some(_)) = (&self.cockpit, self.cockpit_state.as_mut(), fg_vp) {
-            r.set_transform(
-                c,
-                DMat4::from_rotation_translation(s.ori, s.pos - eye).as_mat4(),
-            );
-            r.set_nodes(
-                c,
-                &cs.pose(s, &gun_readings(&self.combat.guns), self.time_of_day, dt),
-            );
+            let xf = DMat4::from_rotation_translation(s.ori, s.pos - eye).as_mat4();
+            r.set_transform(c, xf);
+            let nodes = cs.pose(s, &gun_readings(&self.combat.guns), self.time_of_day, dt);
+            mirror = cs
+                .mirror
+                .as_ref()
+                .and_then(|m| m.view_proj(xf, &nodes, 150_000.0));
+            r.set_nodes(c, &nodes);
         }
+        r.set_mirror(mirror);
         let mut nodes = world::pose(&self.assets, &s);
         self.airframe.apply(&mut nodes, s);
         r.set_nodes(plane, &nodes);
@@ -2404,146 +2564,11 @@ impl ApplicationHandler for Game {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     if event.state == ElementState::Pressed {
                         self.keys.insert(code);
-                        match code {
-                            KeyCode::Escape => el.exit(),
-                            KeyCode::F1 => {
-                                self.orbit = None;
-                                self.in_cockpit = true;
-                                self.head = (0.0, 0.0);
-                            }
-                            KeyCode::F2 => {
-                                self.orbit =
-                                    Some(self.orbit.unwrap_or((std::f64::consts::PI, 0.25, 25.0)))
-                            }
-                            KeyCode::F3 => {
-                                self.orbit = None;
-                                self.in_cockpit = false;
-                            }
-                            KeyCode::F4 => {
-                                let on = !self.mouse_aim;
-                                self.set_mouse_aim(on);
-                            }
-                            KeyCode::KeyC if self.mouse_aim && self.free_look.is_none() => {
-                                self.free_look = Some(self.aim);
-                            }
-                            KeyCode::F8 => {
-                                let n = self.traffic.as_ref().map_or(0, |t| t.planes.len());
-                                self.view_target = (self.view_target + 1) % (n + 1);
-                                if self.view_target != 0 {
-                                    self.in_cockpit = false;
-                                }
-                                let who = self
-                                    .view_target
-                                    .checked_sub(1)
-                                    .and_then(|i| self.traffic.as_ref()?.planes.get(i))
-                                    .map_or("own aircraft".to_owned(), |p| p.name.clone());
-                                self.hud.message(format!("View: {who}"));
-                            }
-                            KeyCode::KeyF => {
-                                self.inputs.flaps = self.sim.flap_step(self.inputs.flaps, true)
-                            }
-                            KeyCode::KeyV => {
-                                self.inputs.flaps = self.sim.flap_step(self.inputs.flaps, false)
-                            }
-                            KeyCode::Comma => self.sim.trim(1, -1.0),
-                            KeyCode::Period => self.sim.trim(1, 1.0),
-                            KeyCode::BracketLeft => self.sim.trim(0, -1.0),
-                            KeyCode::BracketRight => self.sim.trim(0, 1.0),
-                            KeyCode::Semicolon => self.sim.trim(2, -1.0),
-                            KeyCode::Quote => self.sim.trim(2, 1.0),
-                            KeyCode::KeyI => {
-                                let s = &self.sim;
-                                let at_airfield = s.on_ground && s.vel.length() < 1.0;
-                                self.sim.toggle_engines(at_airfield);
-                            }
-                            KeyCode::KeyR => {
-                                // Radiator: automatic, then 1/3, 2/3, fully open, then automatic again.
-                                let next = match self
-                                    .sim
-                                    .engines
-                                    .first()
-                                    .and_then(|e| e.radiator_manual)
-                                {
-                                    None => Some(1.0 / 3.0),
-                                    Some(r) if r < 0.9 => Some((r + 1.0 / 3.0).min(1.0)),
-                                    Some(_) => None,
-                                };
-                                self.sim.set_radiator(next);
-                            }
-                            KeyCode::KeyO => {
-                                let auto = self
-                                    .sim
-                                    .engines
-                                    .first()
-                                    .is_none_or(|e| e.prop_manual.is_none());
-                                self.sim.set_prop(if auto { Some(1.0) } else { None });
-                            }
-                            KeyCode::KeyQ | KeyCode::KeyE => {
-                                let cur = self
-                                    .sim
-                                    .engines
-                                    .first()
-                                    .and_then(|e| e.prop_manual)
-                                    .unwrap_or(1.0);
-                                let d = if code == KeyCode::KeyQ { -0.05 } else { 0.05 };
-                                self.sim.set_prop(Some((cur + d).clamp(0.0, 1.0)));
-                            }
-                            KeyCode::KeyL => self.inputs.tail_lock = !self.inputs.tail_lock,
-                            KeyCode::KeyY => {
-                                self.inputs.arrestor = 1.0 - self.inputs.arrestor.round()
-                            }
-                            KeyCode::KeyT => {
-                                self.inputs.wing_fold = 1.0 - self.inputs.wing_fold.round()
-                            }
-                            KeyCode::KeyP if self.sim.ac.controls.canopy => {
-                                self.inputs.canopy = 1.0 - self.inputs.canopy.round()
-                            }
-                            // Only when the doors have finished moving (`AircraftLH`).
-                            KeyCode::KeyD if self.sim.ac.controls.bomb_bay => {
-                                let d = self.sim.ct.bay_door;
-                                if self.sim.bay_lever && d > 0.99 {
-                                    self.sim.bay_lever = false;
-                                } else if !self.sim.bay_lever && d < 0.01 {
-                                    self.sim.bay_lever = true;
-                                }
-                            }
-                            KeyCode::KeyJ => self.sim.change_mix(-0.05),
-                            KeyCode::KeyH => self.sim.change_mix(0.05),
-                            KeyCode::KeyM => self.sim.cycle_magneto(),
-                            KeyCode::KeyN => {
-                                self.inputs.airbrake =
-                                    if self.inputs.airbrake > 0.5 { 0.0 } else { 1.0 }
-                            }
-                            KeyCode::KeyG => {
-                                self.inputs.gear = if self.inputs.gear > 0.5 { 0.0 } else { 1.0 }
-                            }
-                            KeyCode::Digit0 => self.inputs.throttle = 1.0,
-                            // Boost: throttle to 110 % where allowed, and the WEP switch.
-                            KeyCode::KeyW => {
-                                self.inputs.wep = !self.inputs.wep;
-                                if self.inputs.wep {
-                                    self.inputs.throttle = 1.1;
-                                }
-                            }
-                            KeyCode::Digit1 => self.inputs.throttle = 0.0,
-                            c @ (KeyCode::Digit2
-                            | KeyCode::Digit3
-                            | KeyCode::Digit4
-                            | KeyCode::Digit5
-                            | KeyCode::Digit6
-                            | KeyCode::Digit7
-                            | KeyCode::Digit8
-                            | KeyCode::Digit9) => {
-                                let n = c as u32 - KeyCode::Digit0 as u32;
-                                self.inputs.throttle = (n as f64 - 1.0) / 9.0;
-                            }
-                            _ => {}
+                        if self.press_key(code) {
+                            el.exit();
                         }
                     } else {
-                        self.keys.remove(&code);
-                        if code == KeyCode::KeyC {
-                            self.free_look = None;
-                        }
+                        self.release_key(code);
                     }
                 }
             }
@@ -2594,6 +2619,83 @@ impl ApplicationHandler for Game {
             _ => {}
         }
     }
+}
+
+/// The gamepad scheme (README, "Gamepad"): sticks and triggers move the controls directly; the
+/// keys the buttons stand for are returned (held while the button is).
+fn gamepad_input(
+    j: &joystick::Joystick,
+    i: &mut il2_fm::Inputs,
+    manual: &mut [bool; 3],
+    aim: bool,
+    dt: f64,
+) -> Vec<KeyCode> {
+    use joystick::*;
+    let Some(pad) = j.info.pad() else {
+        return Vec::new();
+    };
+    // Dead zone, then a curve that is gentle around the centre for fine aiming.
+    let stick = |v: f64| {
+        let m = ((v.abs() - 0.12) / 0.88).max(0.0);
+        v.signum() * m * (0.35 + 0.65 * m * m)
+    };
+    let (lx, ly) = (j.raw(pad.left.0), j.raw(pad.left.1));
+    let (rx, ry) = (j.raw(pad.right.0), j.raw(pad.right.1));
+    for (n, v) in [lx, ly, rx].into_iter().enumerate() {
+        let Some(v) = v.map(stick) else { continue };
+        // Under mouse aim a stick only counts once it is clearly moved.
+        if aim && v.abs() < 0.05 {
+            continue;
+        }
+        match n {
+            0 => i.aileron = v,
+            1 => i.elevator = v,
+            _ => i.rudder = v,
+        }
+        manual[n] |= aim;
+    }
+    // Right stick up and down moves the throttle (as holding the throttle keys).
+    if let Some(v) = ry.map(stick) {
+        let top: f64 = if i.wep { 1.1 } else { 1.0 };
+        i.throttle = (i.throttle - 0.6 * v * dt).clamp(0.0, top);
+    }
+    // Analog triggers rest at −1; pads without them report buttons.
+    let trigger = |axis: Option<u8>, button: u16| {
+        j.raw(axis)
+            .map(|v| (v + 1.0) * 0.5)
+            .unwrap_or(0.0)
+            .max(if j.held(button) { 1.0 } else { 0.0 })
+    };
+    let (lt, rt) = (
+        trigger(pad.triggers.0, BTN_TL2),
+        trigger(pad.triggers.1, BTN_TR2),
+    );
+    i.brakes = i.brakes.max(lt);
+    let hat = |a: Option<u8>| j.raw(a).unwrap_or(0.0);
+    let (hx, hy) = (hat(pad.hat.0), hat(pad.hat.1));
+    let mut keys = Vec::new();
+    let mut hold = |on: bool, k: KeyCode| {
+        if on {
+            keys.push(k)
+        }
+    };
+    hold(rt > 0.5, KeyCode::Space);
+    hold(j.held(BTN_TR), KeyCode::KeyK);
+    hold(j.held(BTN_TL), KeyCode::KeyU);
+    hold(j.held(BTN_A), KeyCode::KeyG);
+    hold(j.held(BTN_B), KeyCode::KeyN);
+    hold(j.held(BTN_X), KeyCode::KeyI);
+    hold(j.held(BTN_Y), KeyCode::F1);
+    hold(j.held(BTN_START), KeyCode::KeyW);
+    hold(j.held(BTN_SELECT), KeyCode::F8);
+    hold(j.held(BTN_THUMBL), KeyCode::KeyL);
+    hold(j.held(BTN_THUMBR), KeyCode::KeyP);
+    // D-pad: up/down elevator trim (up = nose down, like the stick), left/right flaps.
+    hold(hy < -0.5, KeyCode::Comma);
+    hold(hy > 0.5, KeyCode::Period);
+    hold(hx < -0.5, KeyCode::KeyV);
+    hold(hx > 0.5, KeyCode::KeyF);
+    keys
 }
 
 /// Headless check: hold level flight at full throttle with a simple autopilot and report the
@@ -3827,10 +3929,14 @@ fn main() {
                 for _ in 0..60 {
                     cp.pose(&sim, &gun_readings(&combat.guns), time_of_day, TICK);
                 }
-                r.set_nodes(
-                    &c,
-                    &cp.pose(&sim, &gun_readings(&combat.guns), time_of_day, TICK),
+                let nodes = cp.pose(&sim, &gun_readings(&combat.guns), time_of_day, TICK);
+                let xf = DMat4::from_rotation_translation(sim.ori, sim.pos - eye).as_mat4();
+                r.set_mirror(
+                    cp.mirror
+                        .as_ref()
+                        .and_then(|m| m.view_proj(xf, &nodes, 150_000.0)),
                 );
+                r.set_nodes(&c, &nodes);
                 if std::env::var_os("IL2_TRACE").is_some() {
                     eprintln!("cockpit reads without values: {:?}", cp.missing());
                 }
@@ -4003,6 +4109,8 @@ fn main() {
                 (j, map)
             })
         },
+        pad_mode: false,
+        pad_held: Vec::new(),
         last: Instant::now(),
         acc: 0.0,
         orbit: args
@@ -4028,6 +4136,14 @@ fn main() {
             .collect(),
         focused: true,
     };
+    game.pad_mode = args.joy_map.is_none()
+        && game
+            .joystick
+            .as_ref()
+            .is_some_and(|(j, _)| j.info.kind == joystick::Kind::Gamepad);
+    if game.pad_mode {
+        eprintln!("gamepad: default scheme (README, \"Gamepad\")");
+    }
     if args.mouse_aim {
         game.mouse_aim = true;
         game.aim = mouse_aim::Aim::new(game.sim.ori);

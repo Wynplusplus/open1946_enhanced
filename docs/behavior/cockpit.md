@@ -40,6 +40,26 @@ Materials named `…_night` are the lit versions of gauge faces, drawn as extra 
 `setNightMats(on)` enables them when the pilot switches on the panel lights. They are off at
 start, so OpenIL2 leaves them out.
 
+## Mirror
+A cockpit with a rear-view mirror has a material named `MIRROR` (on the `Mirror` part, mounted on
+`BaseMirror`). The runtime draws the world a second time, from a camera at the mirror, into an image that the
+mirror's surface shows.
+
+- **Camera.** In the frame of the mirror's surface (its normal pointing towards the pilot), the eye at
+  `(x, y, z)` gives the camera `0.45 · (x, y, −z)`: the eye's reflection behind the glass, pulled in towards
+  it, which widens the view beyond a flat mirror's. The camera looks through the glass.
+- **Image.** Only what lies on the pilot's side of the glass is drawn (the near plane is the glass). Each
+  point of the surface shows the world point whose line to the camera crosses the glass there.
+
+OpenIL2:
+- The mirror's surface is the set of its triangles with that material, taken from the posed cockpit each
+  frame: its plane from the triangles' normals, oriented towards the eye; its texture coordinates as the
+  least-squares affine function of the position on the glass. The view-projection maps a world point to the
+  clip position of the texture coordinate where its line to the camera meets the glass, so the picture lands
+  on the surface the way the mirror's texture is laid out, whatever the model's axes.
+- The image is 512 × 512 pixels and has sky, terrain and the world's objects, not the cockpit. It is drawn
+  only in the cockpit view of an aircraft whose cockpit has a mirror, and not while the mirror is hidden.
+
 ## OpenIL2 controls
 
 F1 cockpit, F2 free orbit camera, F3 chase camera. In the cockpit, dragging with the left mouse

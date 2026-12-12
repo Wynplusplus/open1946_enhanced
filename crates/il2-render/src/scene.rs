@@ -438,6 +438,10 @@ impl<'a> Loader<'a> {
                         overlay: [None; 2],
                         uv: crate::render::UV_IDENTITY,
                     });
+                // The cockpit mirror's surface (`Cockpit`: material `MIRROR`) shows the mirror image.
+                if mat_name.eq_ignore_ascii_case("mirror") {
+                    out.mirror_texture = Some(info.texture);
+                }
                 let first = out.indices.len() as u32;
                 for f in &lod.faces[g.start_face as usize..(g.start_face + g.face_count) as usize] {
                     out.indices.extend(f.iter().map(|&i| base + i));

@@ -57,6 +57,148 @@ impl AxisMap {
     }
 }
 
+/// What kind of controller a device is, from its buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Has the gamepad buttons (`BTN_SOUTH` …): two sticks, triggers, face buttons, d-pad.
+    Gamepad,
+    /// Anything else with axes: flight stick, throttle, wheel.
+    Stick,
+}
+
+/// A device's name and the input-event codes behind its axis and button numbers.
+#[derive(Clone, Debug)]
+pub struct DeviceInfo {
+    pub name: String,
+    pub kind: Kind,
+    /// `ABS_*` code per axis number.
+    pub axes: Vec<u8>,
+    /// `BTN_*` code per button number.
+    pub buttons: Vec<u16>,
+}
+
+// Linux input-event codes (`linux/input-event-codes.h`).
+pub const ABS_X: u8 = 0x00;
+pub const ABS_Y: u8 = 0x01;
+pub const ABS_Z: u8 = 0x02;
+pub const ABS_RX: u8 = 0x03;
+pub const ABS_RY: u8 = 0x04;
+pub const ABS_RZ: u8 = 0x05;
+pub const ABS_GAS: u8 = 0x09;
+pub const ABS_BRAKE: u8 = 0x0a;
+pub const ABS_HAT0X: u8 = 0x10;
+pub const ABS_HAT0Y: u8 = 0x11;
+// Face buttons by their letter (`BTN_A`…): generic HID pads number them in this order, which is
+// not always the position the kernel's `BTN_NORTH`/`BTN_WEST` aliases suggest.
+pub const BTN_SOUTH: u16 = 0x130;
+pub const BTN_A: u16 = 0x130;
+pub const BTN_B: u16 = 0x131;
+pub const BTN_X: u16 = 0x133;
+pub const BTN_Y: u16 = 0x134;
+pub const BTN_TL: u16 = 0x136;
+pub const BTN_TR: u16 = 0x137;
+pub const BTN_TL2: u16 = 0x138;
+pub const BTN_TR2: u16 = 0x139;
+pub const BTN_SELECT: u16 = 0x13a;
+pub const BTN_START: u16 = 0x13b;
+pub const BTN_MODE: u16 = 0x13c;
+pub const BTN_THUMBL: u16 = 0x13d;
+pub const BTN_THUMBR: u16 = 0x13e;
+
+extern "C" {
+    fn ioctl(fd: i32, request: u64, ...) -> i32;
+}
+
+impl DeviceInfo {
+    /// Asks the joystick driver (`JSIOCGNAME`, `JSIOCGAXES`, `JSIOCGBUTTONS`, `JSIOCGAXMAP`,
+    /// `JSIOCGBTNMAP`).
+    fn query(file: &File) -> Self {
+        use std::os::fd::AsRawFd;
+        let fd = file.as_raw_fd();
+        let (mut n_axes, mut n_buttons) = (0u8, 0u8);
+        let mut name = [0u8; 128];
+        let mut axmap = [0u8; 64];
+        let mut btnmap = [0u16; 512];
+        // SAFETY: each request writes at most the size encoded in it into the buffer passed.
+        unsafe {
+            ioctl(fd, 0x8001_6a11, &mut n_axes as *mut u8);
+            ioctl(fd, 0x8001_6a12, &mut n_buttons as *mut u8);
+            ioctl(
+                fd,
+                0x8000_6a13 | (name.len() as u64) << 16,
+                name.as_mut_ptr(),
+            );
+            ioctl(fd, 0x8040_6a32, axmap.as_mut_ptr());
+            ioctl(fd, 0x8400_6a34, btnmap.as_mut_ptr());
+        }
+        let name = String::from_utf8_lossy(&name)
+            .trim_end_matches('\0')
+            .to_string();
+        Self::from_maps(
+            name,
+            &axmap[..(n_axes as usize).min(64)],
+            &btnmap[..(n_buttons as usize).min(512)],
+        )
+    }
+
+    pub fn from_maps(name: String, axes: &[u8], buttons: &[u16]) -> Self {
+        let kind = if buttons.contains(&BTN_SOUTH) {
+            Kind::Gamepad
+        } else {
+            Kind::Stick
+        };
+        DeviceInfo {
+            name,
+            kind,
+            axes: axes.to_vec(),
+            buttons: buttons.to_vec(),
+        }
+    }
+
+    pub fn axis_of(&self, code: u8) -> Option<u8> {
+        self.axes.iter().position(|&c| c == code).map(|i| i as u8)
+    }
+
+    pub fn button_of(&self, code: u16) -> Option<u8> {
+        self.buttons
+            .iter()
+            .position(|&c| c == code)
+            .map(|i| i as u8)
+    }
+
+    /// The gamepad's controls, if it is one. Pads with `ABS_RX`/`ABS_RY` (Xbox style) have the
+    /// right stick there and the triggers on `ABS_Z`/`ABS_RZ`; others the right stick on
+    /// `ABS_Z`/`ABS_RZ` and the triggers on `ABS_GAS`/`ABS_BRAKE`, or as buttons.
+    pub fn pad(&self) -> Option<PadLayout> {
+        if self.kind != Kind::Gamepad {
+            return None;
+        }
+        let a = |c| self.axis_of(c);
+        let xbox = a(ABS_RX).is_some() && a(ABS_RY).is_some();
+        let (right, triggers) = if xbox {
+            ((a(ABS_RX), a(ABS_RY)), (a(ABS_Z), a(ABS_RZ)))
+        } else {
+            ((a(ABS_Z), a(ABS_RZ)), (a(ABS_BRAKE), a(ABS_GAS)))
+        };
+        Some(PadLayout {
+            left: (a(ABS_X), a(ABS_Y)),
+            right,
+            triggers,
+            hat: (a(ABS_HAT0X), a(ABS_HAT0Y)),
+        })
+    }
+}
+
+/// Axis numbers of a gamepad's analog controls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PadLayout {
+    pub left: (Option<u8>, Option<u8>),
+    pub right: (Option<u8>, Option<u8>),
+    /// Left and right analog trigger.
+    pub triggers: (Option<u8>, Option<u8>),
+    pub hat: (Option<u8>, Option<u8>),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
     Axis(u8, f64),
@@ -84,32 +226,48 @@ pub struct Joystick {
     pub buttons: [bool; 32],
     /// Axes that have reported at least once.
     seen: [bool; 16],
+    pub info: DeviceInfo,
 }
 
 impl Joystick {
-    /// Opens the first `/dev/input/js<N>` that can be read, non-blocking.
+    /// Opens the most suitable `/dev/input/js<N>`, non-blocking: a gamepad or stick before
+    /// anything else, never a device without axes (gaming mice register as joysticks too).
     pub fn open() -> Option<(Self, String)> {
         use std::os::unix::fs::OpenOptionsExt;
-        for n in 0..8 {
+        let mut best: Option<(u8, Joystick, String)> = None;
+        for n in 0..16 {
             let path = format!("/dev/input/js{n}");
-            if let Ok(file) = std::fs::OpenOptions::new()
+            let Ok(file) = std::fs::OpenOptions::new()
                 .read(true)
                 .custom_flags(0o4000 /* O_NONBLOCK */)
                 .open(&path)
-            {
-                return Some((
-                    Joystick {
-                        file,
-                        buf: Vec::new(),
-                        axes: [0.0; 16],
-                        buttons: [false; 32],
-                        seen: [false; 16],
-                    },
-                    path,
-                ));
+            else {
+                continue;
+            };
+            let info = DeviceInfo::query(&file);
+            let rank = match (&info.kind, info.axes.len()) {
+                (_, 0..=1) => continue,
+                (Kind::Gamepad, _) => 3,
+                (Kind::Stick, _) => 2,
+            };
+            if best.as_ref().is_some_and(|b| b.0 >= rank) {
+                continue;
             }
+            let label = format!("{path} ({}, {:?})", info.name, info.kind);
+            best = Some((
+                rank,
+                Joystick {
+                    file,
+                    buf: Vec::new(),
+                    axes: [0.0; 16],
+                    buttons: [false; 32],
+                    seen: [false; 16],
+                    info,
+                },
+                label,
+            ));
         }
-        None
+        best.map(|(_, j, l)| (j, l))
     }
 
     /// Reads all pending events.
@@ -135,6 +293,19 @@ impl Joystick {
         self.buf.drain(..whole);
     }
 
+    /// Raw value of axis number `i`, if it has reported.
+    pub fn raw(&self, i: Option<u8>) -> Option<f64> {
+        let i = i? as usize;
+        (i < 16 && self.seen[i]).then(|| self.axes[i])
+    }
+
+    /// Whether the button with event code `code` is held.
+    pub fn held(&self, code: u16) -> bool {
+        self.info
+            .button_of(code)
+            .is_some_and(|i| self.buttons.get(i as usize).copied().unwrap_or(false))
+    }
+
     /// The mapped axis value, if that axis exists.
     pub fn axis(&self, a: Option<(u8, bool)>) -> Option<f64> {
         let (i, inv) = a?;
@@ -146,6 +317,36 @@ impl Joystick {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recognises_gamepad_layouts() {
+        // A generic pad (Easy SMX S10 style): right stick on Z/RZ, triggers on GAS/BRAKE.
+        let axes = [
+            ABS_X, ABS_Y, ABS_Z, ABS_RZ, ABS_GAS, ABS_BRAKE, ABS_HAT0X, ABS_HAT0Y,
+        ];
+        let buttons: Vec<u16> = (BTN_SOUTH..=BTN_THUMBR).collect();
+        let d = DeviceInfo::from_maps("pad".into(), &axes, &buttons);
+        assert_eq!(d.kind, Kind::Gamepad);
+        let p = d.pad().unwrap();
+        assert_eq!(p.right, (Some(2), Some(3)));
+        assert_eq!(p.triggers, (Some(5), Some(4)));
+        assert_eq!(p.hat, (Some(6), Some(7)));
+        assert_eq!(d.button_of(BTN_START), Some(11));
+        // Xbox style: right stick on RX/RY, triggers on Z/RZ.
+        let axes = [
+            ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ, ABS_HAT0X, ABS_HAT0Y,
+        ];
+        let p = DeviceInfo::from_maps("xbox".into(), &axes, &buttons)
+            .pad()
+            .unwrap();
+        assert_eq!(
+            (p.right, p.triggers),
+            ((Some(3), Some(4)), (Some(2), Some(5)))
+        );
+        // A stick has no gamepad buttons.
+        let s = DeviceInfo::from_maps("stick".into(), &[ABS_X, ABS_Y], &[0x120, 0x121]);
+        assert_eq!((s.kind, s.pad()), (Kind::Stick, None));
+    }
 
     #[test]
     fn decodes_events() {
