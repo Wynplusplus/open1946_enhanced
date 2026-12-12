@@ -3,7 +3,7 @@
 //! convergence, rocket lifetime, bomb delay and tactical number. Loadout and fuel go into a copy
 //! of the mission that the flight is started with; the rest into `arming.ini`.
 
-use super::{data_dir, Menu, Screen};
+use super::{Menu, Screen};
 use crate::arming::{fuel_index, set_key, Arming};
 use il2_formats::mission::Mission;
 use il2_formats::SectFile;
@@ -469,14 +469,14 @@ impl Menu {
 
         if a != self.arming {
             self.arming = a;
-            a.save(&data_dir());
+            a.save(&crate::pilots::pilot_dir());
         }
         let esc = self.keys.contains(&KeyCode::Escape);
         if back || (esc && st.focus.is_none()) {
             commit(&mut st, &mut self.arming);
-            self.arming.save(&data_dir());
+            self.arming.save(&crate::pilots::pilot_dir());
             if st.changed {
-                let path: PathBuf = data_dir().join("armed.mis");
+                let path: PathBuf = crate::pilots::pilot_dir().join("armed.mis");
                 let bytes: Vec<u8> = st.text.chars().map(|c| c as u32 as u8).collect();
                 if std::fs::write(&path, bytes).is_ok() {
                     if let Some(b) = self.brief.as_mut() {

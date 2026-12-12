@@ -39,6 +39,7 @@ mod objectives;
 mod objects;
 mod particles;
 mod pause;
+mod pilots;
 mod quick;
 mod roads;
 mod roster;
@@ -3845,7 +3846,13 @@ fn main() {
     let pilot = args
         .name
         .clone()
-        .unwrap_or_else(|| std::env::var("USER").unwrap_or_else(|_| "pilot".into()));
+        // The pilot's callsign, as the original's net code names players.
+        .unwrap_or_else(|| {
+            pilots::Roster::load(&menu::data_dir())
+                .pilot()
+                .callsign
+                .clone()
+        });
     if let (Some(addr), true) = (args.join.clone(), args.original) {
         let loadout = args.loadout.clone().unwrap_or_else(|| "default".into());
         let (n, path) = net::Net::join_original(
@@ -4104,7 +4111,7 @@ fn main() {
         .arming
         .as_deref()
         .and_then(arming::Arming::parse)
-        .unwrap_or_else(|| arming::Arming::load(&menu::data_dir()));
+        .unwrap_or_else(|| arming::Arming::load(&pilots::pilot_dir()));
     // The player's aircraft wears its flight's markings and, with numbers on, its own number.
     let paint = mission
         .as_ref()
@@ -4850,7 +4857,7 @@ fn main() {
             .unwrap_or_default(),
         subtitle_next: 0,
         subtitle: None,
-        bind: bindings::Bindings::load(&menu::data_dir()),
+        bind: bindings::Bindings::load(&pilots::pilot_dir()),
         #[cfg(feature = "gamepad")]
         gilrs: Gilrs::new().ok(),
         joystick: {

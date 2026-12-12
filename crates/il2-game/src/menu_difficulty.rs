@@ -115,7 +115,7 @@ impl Menu {
         }
         if d != self.difficulty {
             self.difficulty = d;
-            d.save(&super::data_dir());
+            d.save(&crate::pilots::pilot_dir());
         }
         if back || self.keys.contains(&winit::keyboard::KeyCode::Escape) {
             self.screen = self.diff_back;

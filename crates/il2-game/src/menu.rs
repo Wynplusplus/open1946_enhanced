@@ -12,6 +12,8 @@ mod credits_screen;
 mod difficulty_screen;
 #[path = "editor.rs"]
 mod editor;
+#[path = "menu_pilots.rs"]
+mod pilots_screen;
 #[path = "menu_setup.rs"]
 mod setup_screen;
 #[path = "menu_training.rs"]
@@ -239,6 +241,8 @@ enum Screen {
     Training,
     /// `GUICredits`.
     Credits,
+    /// `GUIPlayerSelect`.
+    Pilots,
 }
 
 /// The dynamic campaign's choices and progress.
@@ -271,7 +275,7 @@ struct Dynamic {
 
 /// Where a dynamic campaign's roster is kept: `<data>/dgen/<theater>_<red|blue>/`.
 fn roster_dir(theater: &str, red: bool) -> PathBuf {
-    data_dir()
+    crate::pilots::pilot_dir()
         .join("dgen")
         .join(format!("{theater}_{}", if red { "red" } else { "blue" }))
 }
@@ -436,7 +440,7 @@ fn save_roster(dir: &Path, pilots: &[crate::roster::Pilot], gone: &[crate::roste
 }
 
 fn dgen_path() -> PathBuf {
-    data_dir().join("dynamic.ini")
+    crate::pilots::pilot_dir().join("dynamic.ini")
 }
 
 /// The stability assist the menu's flights start with (F7 cycles them in flight).
@@ -451,7 +455,7 @@ enum Assist {
 
 impl Assist {
     fn load() -> Self {
-        match std::fs::read_to_string(data_dir().join("assist.txt"))
+        match std::fs::read_to_string(crate::pilots::pilot_dir().join("assist.txt"))
             .unwrap_or_default()
             .trim()
         {
@@ -462,9 +466,9 @@ impl Assist {
     }
 
     fn save(self) {
-        let _ = std::fs::create_dir_all(data_dir());
+        let _ = std::fs::create_dir_all(crate::pilots::pilot_dir());
         let _ = std::fs::write(
-            data_dir().join("assist.txt"),
+            crate::pilots::pilot_dir().join("assist.txt"),
             match self {
                 Assist::RudderByHand => "rudder-by-hand",
                 Assist::Full => "full",
@@ -674,7 +678,7 @@ impl Career {
 }
 
 fn career_path() -> PathBuf {
-    data_dir().join("career.ini")
+    crate::pilots::pilot_dir().join("career.ini")
 }
 
 fn load_career() -> Career {
@@ -707,7 +711,7 @@ fn parse_career(text: &str) -> Career {
 
 /// Saved careers, one per campaign: `<data>/careers/<key>.ini`.
 fn careers_dir() -> PathBuf {
-    data_dir().join("careers")
+    crate::pilots::pilot_dir().join("careers")
 }
 
 /// The runtime's career key: country and campaign directory, lower case (`ruKursk` → `rukursk`).
@@ -852,6 +856,10 @@ pub struct Menu {
     training_sel: usize,
     /// `i18n/credits`.
     credits: HashMap<String, String>,
+    /// The pilot roster as edited, the chosen cell (row, column) and the cell being typed in.
+    roster: crate::pilots::Roster,
+    pilot_sel: (usize, usize),
+    pilot_cell: Option<(usize, usize, String)>,
     /// Windows instead of full screen, for the menus and their flights (`--windowed`).
     windowed: bool,
     /// The flight assist for flights started here (saved in `assist.txt`).
@@ -927,11 +935,11 @@ impl Menu {
             awards_cache: None,
             editor: None,
             dry_run: false,
-            difficulty: crate::difficulty::Difficulty::load(&data_dir()),
+            difficulty: crate::difficulty::Difficulty::load(&crate::pilots::pilot_dir()),
             diff_page: 0,
             diff_back: Screen::Main,
             arm: None,
-            arming: crate::arming::Arming::load(&data_dir()),
+            arming: crate::arming::Arming::load(&crate::pilots::pilot_dir()),
             bind: crate::bindings::Bindings::default(),
             ctrl_sel: None,
             controls_labels: HashMap::new(),
@@ -940,6 +948,9 @@ impl Menu {
             training: Vec::new(),
             training_sel: 0,
             credits: HashMap::new(),
+            roster: crate::pilots::Roster::load(&data_dir()),
+            pilot_sel: (0, 0),
+            pilot_cell: None,
             windowed: false,
             assist: Assist::load(),
             keys: Vec::new(),
@@ -1167,6 +1178,7 @@ impl Menu {
             Screen::SetupSound => return self.draw_setup_sound(w, h),
             Screen::Training => return self.draw_training(w, h),
             Screen::Credits => return self.draw_credits(w, h),
+            Screen::Pilots => return self.draw_pilots(w, h),
             _ => {}
         }
         if self.screen == Screen::Difficulty {
@@ -1264,6 +1276,7 @@ impl Menu {
             }
             Screen::Training => self.s("training.infoSelect", "Training"),
             Screen::Credits => self.s("credits.info", "Credits"),
+            Screen::Pilots => self.s("player.info", "Pilots"),
         };
         self.hud.text(
             24.0,
@@ -1289,6 +1302,7 @@ impl Menu {
             | Screen::SetupSound
             | Screen::Training
             | Screen::Credits
+            | Screen::Pilots
             | Screen::Difficulty => {}
             Screen::Tracks => self.draw_tracks(w, h),
             Screen::Dynamic => self.draw_dynamic(w, h),
@@ -1313,6 +1327,7 @@ impl Menu {
             ("main.Setup", "Setup"),
             ("main.Training", "Training"),
             ("main.Credits", "Credits"),
+            ("main.Pilot", "Pilot"),
             ("main.Quit", "Quit"),
         ];
         let mut y = h * 0.3;
@@ -1346,6 +1361,7 @@ impl Menu {
                     9 => self.screen = Screen::Setup,
                     10 => self.open_training(),
                     11 => self.open_credits(),
+                    12 => self.open_pilots(),
                     _ => std::process::exit(0),
                 }
             }
@@ -1401,19 +1417,20 @@ impl Menu {
             ("main.Training", 376.0, 192.0, Some(11)),
             ("main.PlayTrack", 457.0, 48.0, Some(4)),
         ];
-        let right = [("main.Pilot", 148.0), ("main.ViewObjects", 376.0)];
+        let right = [("main.ViewObjects", 376.0)];
         let mut buttons: Vec<(f32, f32, f32, Option<usize>)> = left
             .iter()
             .map(|&(_, y, ty, act)| (56.0, y, ty, act))
             .collect();
         buttons.push((120.0, 568.0, 96.0, Some(5)));
-        // OpenIL2: a one-on-one dogfight, in the free slot of the right-hand column.
-        buttons.push((664.0, 232.0, 48.0, Some(6)));
+        // OpenIL2: a one-on-one dogfight, in the free space above Quit.
+        buttons.push((56.0, 524.0, 48.0, Some(6)));
         // Controls (`GUIControls`); the flight assist is cycled on its third lamp.
         buttons.push((664.0, 288.0, 48.0, Some(9)));
         buttons.extend(right.iter().map(|&(_, y)| (664.0, y, 48.0, None)));
         buttons.push((664.0, 568.0, 48.0, Some(10)));
         buttons.push((664.0, 457.0, 48.0, Some(12)));
+        buttons.push((664.0, 148.0, 48.0, Some(13)));
         for (x, y, ty, act) in buttons {
             let (bx, by) = (px + x1024(x) - size / 2.0, py + y1024(y) - size / 2.0);
             let hover = act.is_some() && cx >= bx && cx <= bx + size && cy >= by && cy <= by + size;
@@ -1491,10 +1508,10 @@ impl Menu {
         );
         label(
             &mut self.hud,
-            x1024(416.0),
-            y1024(232.0),
-            x1024(200.0),
-            2,
+            x1024(104.0),
+            y1024(524.0),
+            x1024(256.0),
+            0,
             "Dogfight (1 on 1)",
             gray,
         );
@@ -1527,6 +1544,42 @@ impl Menu {
             2,
             &controls,
             gray,
+        );
+        let t = self.s("main.Pilot", "Pilot");
+        label(
+            &mut self.hud,
+            x1024(416.0),
+            y1024(148.0),
+            x1024(200.0),
+            2,
+            &t,
+            gray,
+        );
+        // The current pilot (`GUIPocket` at 424,204 264×32: `staticelements` 0,0 256×32, ends of
+        // 9 and 7 px, the middle stretched), `Name 'Callsign' Surname`.
+        let (kx, ky, kw, kh) = (
+            px + x1024(424.0),
+            py + y1024(204.0),
+            x1024(264.0),
+            y1024(32.0),
+        );
+        let sc = kh / 32.0;
+        for (sx, sw, x0, x1) in [
+            (0.0, 9.0, kx, kx + 9.0 * sc),
+            (9.0, 240.0, kx + 9.0 * sc, kx + kw - 7.0 * sc),
+            (249.0, 7.0, kx + kw - 7.0 * sc, kx + kw),
+        ] {
+            self.hud
+                .image("static", [sx, 0.0, sw, 32.0], x0, ky, x1, ky + kh, [1.0; 4]);
+        }
+        let name = self.roster.pilot().title();
+        let fs = (h / 768.0) * 0.62;
+        self.hud.text_sized(
+            kx + 9.0 * sc + 4.0,
+            ky + (kh - self.hud.line_height() * fs) * 0.5,
+            &name,
+            fs,
+            [0.0, 0.0, 0.0, 1.0],
         );
         for (k, y) in right {
             let t = self.s(k, "");
@@ -1564,6 +1617,7 @@ impl Menu {
             Some(10) => self.screen = Screen::Setup,
             Some(11) => self.open_training(),
             Some(12) => self.open_credits(),
+            Some(13) => self.open_pilots(),
             _ => {}
         }
     }
@@ -4875,6 +4929,7 @@ impl ApplicationHandler for Menu {
                             | Screen::SetupSound
                             | Screen::Training
                             | Screen::Credits
+                            | Screen::Pilots
                     )
                 {
                     if let PhysicalKey::Code(k) = event.physical_key {
@@ -4951,7 +5006,7 @@ impl Menu {
             self.dynamic.sorties += 1;
             self.dynamic.won += success as u32;
             self.dynamic.last_won = success;
-            let _ = std::fs::create_dir_all(data_dir());
+            let _ = std::fs::create_dir_all(crate::pilots::pilot_dir());
             let _ = std::fs::write(
                 dgen_path(),
                 format!(
@@ -5163,6 +5218,10 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
         "tracks" => Screen::Tracks,
         "difficulty" => Screen::Difficulty,
         "setup" => Screen::Setup,
+        "pilots" => {
+            menu.open_pilots();
+            Screen::Pilots
+        }
         "credits" => {
             menu.open_credits();
             Screen::Credits

@@ -184,8 +184,8 @@ Not ported: saved setups (Load/Save), difficulty, statistics, the arming screen 
 fuel), custom plane lists (`QMBair_n.ini`); their buttons are dimmed.
 
 ## Dogfight (1 on 1) (OpenIL2)
-Not in the original. The main menu's "Dogfight (1 on 1)" (in the original look, the free slot of the
-right-hand column below Pilot) starts a one-on-one fight at once, through the Quick Mission
+Not in the original. The main menu's "Dogfight (1 on 1)" (in the original look, a lamp at 56,524
+in the free space of the left column above Quit) starts a one-on-one fight at once, through the Quick Mission
 Builder: its current player aircraft and side, against one aircraft of the other side, both at 2000 m, no
 target (the "None" templates; the first level that has templates), no AAA, no altitude difference, the
 opponent at average skill with its first loadout. The builder's map is used if it has such templates, else
@@ -246,6 +246,34 @@ Network (280) and Misc (328), labels at x 112, a separator at 32,368 (306 wide) 
   two dials are greyed. Apply & Back at 56,680.
 - A `GUISwitch16` dial's state *n* points at 135° + 18°·frame (on screen, clockwise from the
   right); a click picks the state whose direction (±9°) it falls in, otherwise the next state.
+
+## Pilots
+The right column's Pilot lamp (664,148) opens `GUIPlayerSelect`, the roster; below it the
+current pilot shows as `Name 'Callsign' Surname` in a `GUIPocket` at 424,204 264×32
+(`staticelements` 0,0 256×32). The dialog sits at 254,48 528×704: "player.ListPlayers"
+centered at 32,32 (464×32); a table at 32,80 464×368 with the columns Name, Callsign and
+Surname (`player.Name` etc.; a click on a heading sorts by it, keeping the chosen pilot
+chosen); New Player (lamp 56,506, label 96,480), Delete Player (lamp 56,568, label 96,544),
+a separator at 32,608 (464 wide) and Select (lamp 56,648, label 96,624). Every cell can be
+edited: a click on the chosen cell types into it (at most 32 characters; an empty one becomes a
+space). New inserts John 'Mad' Doe (Ivan 'Vanya' Ivanov in the Russian version) after the chosen
+row; Delete removes the chosen pilot and its folder, never the last one. Select makes the chosen
+pilot current and saves the roster.
+
+The roster is `users/all.ini` under the data folder: `[list]` lines `<id> <name> <callsign>
+<surname>`, each name escaped so it stays one token (`UnicodeTo8bit.save`: a space as
+`\u0020`, anything outside printable ASCII as `\uXXXX`, a backslash doubled), and `[current]`
+with the current pilot's index. A pilot's id is its folder, `users/<id>/`: the surname in lower
+case when it is plain ASCII letters and digits (else empty), then that, that + 1, that + 2…
+with the first that has no folder yet (`UserCfg.makeId`). Pilots whose folder is missing are
+dropped on loading; with none left, the roster starts over with the default pilot.
+
+The original keeps each pilot's controls, difficulty, weapons settings and campaigns in the
+folder. OpenIL2 keeps `difficulty.ini`, `controls.ini`, `arming.ini`, `armed.mis`, careers,
+DGen rosters and the flight assist there; video and sound settings and recorded tracks are
+shared. When the roster is first made, the default pilot takes over these files from the data
+folder, where earlier versions kept them. In multiplayer the pilot's callsign is the player's
+name unless `--name` gives one.
 
 ## Credits
 The right column's Credits lamp (664,457) opens `GUICredits`: a dialog at 0,32 1024×736 with

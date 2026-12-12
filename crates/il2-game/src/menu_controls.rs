@@ -3,7 +3,7 @@
 //! (`ctrl.Apply`) saves, Default (`ctrl.Reset`) restores the defaults. The third lamp, the
 //! original's joystick Input setup, cycles OpenIL2's flight assist.
 
-use super::{data_dir, Menu, Screen};
+use super::{Menu, Screen};
 use crate::bindings::{key_name, Bindings, CMDS, ENVS};
 use winit::keyboard::KeyCode;
 
@@ -34,7 +34,7 @@ impl Menu {
             self.controls_labels =
                 super::properties_vfs(&self.vfs, "i18n/controls", &super::language());
         }
-        self.bind = Bindings::load(&data_dir());
+        self.bind = Bindings::load(&crate::pilots::pilot_dir());
         self.ctrl_sel = None;
         self.scroll[0] = 0;
         self.screen = Screen::Controls;
@@ -68,7 +68,7 @@ impl Menu {
             } else if let Some(k) = k {
                 let before = self.bind.command_of(k).filter(|&j| j != i);
                 self.bind.bind(i, k);
-                self.bind.save(&data_dir());
+                self.bind.save(&crate::pilots::pilot_dir());
                 self.status = match before {
                     Some(j) => format!(
                         "{} {} {}",
@@ -172,7 +172,7 @@ impl Menu {
         let back = self.lamp(px + x1024(56.0), py + y1024(680.0), size, 96.0, true);
         if self.lamp(px + x1024(360.0), py + y1024(680.0), size, 48.0, true) {
             self.bind = Bindings::default();
-            self.bind.save(&data_dir());
+            self.bind.save(&crate::pilots::pilot_dir());
             self.ctrl_sel = None;
         }
         if self.lamp(px + x1024(664.0), py + y1024(680.0), size, 48.0, true) {
@@ -180,7 +180,7 @@ impl Menu {
             self.assist.save();
         }
         if back || (self.ctrl_sel.is_none() && self.keys.contains(&KeyCode::Escape)) {
-            self.bind.save(&data_dir());
+            self.bind.save(&crate::pilots::pilot_dir());
             self.screen = Screen::Main;
         }
     }
