@@ -27,6 +27,7 @@ mod menu;
 mod mission_objects;
 mod mouse_aim;
 mod net;
+mod net_actors;
 mod ntrk_play;
 mod objectives;
 mod objects;

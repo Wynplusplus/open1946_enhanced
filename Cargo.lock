@@ -862,6 +862,7 @@ dependencies = [
  "il2-data",
  "il2-fm",
  "il2-formats",
+ "il2-net",
  "il2-render",
  "il2-vfs",
  "image",

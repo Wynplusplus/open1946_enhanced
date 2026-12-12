@@ -49,8 +49,32 @@ tables are read from the install) folded over, for each section not starting wit
 name, then all its keys, then all its values, skipping empty strings.
 
 ## Actor ids
-The client creates the mission's actors in load order (wings, chiefs and their units,
-stationary objects, the buildings manager, …) and takes one id from the list for each; `0`
-means "create it locally, not networked", but chief units given `0` are destroyed. The list
-must have exactly one entry per actor: leftover entries break the later born-place setup. The
-test listener therefore only sends missions without actor sections so far.
+The client creates the mission's actors in load order and takes one id from the list for each.
+The list must have exactly one entry per actor: leftover entries break the later born-place
+setup, missing ones end the load with an index error. The order:
+
+1. **The map** (only its first `[static]` file is loaded): one entry per bridge record, then one
+   per land airfield. Runway ends (`com.maddox.il2.objects.air.Runaway` objects) are grouped into
+   airfields in file order: an end joins the first airfield that has an end lying 800–2500 m
+   behind it, within 15 m of its centre line, and facing the opposite way (direction cosine below
+   −0.9); otherwise it starts a new one. Airfields whose first end stands on water are seaplane
+   bases and take no entry. Bridges and airfields given `0` are built locally (only versions
+   newer than 102 list them; the shipped tracks predate that).
+2. **Wings** that start with the mission (`StartTime` 0): one entry per aircraft. With `0` the
+   client builds the aircraft and destroys it at once (it has no network object).
+3. **Chief units**: for each `[Chiefs]` line whose type is in `chief.ini`, one entry per unit the
+   type lists. A unit given `0` is destroyed.
+4. **The buildings manager**: one entry if `[Buildings]` has any line.
+5. **`[NStationary]`**, then **`[Stationary]`**: one entry per line (lines whose class doesn't
+   exist, or whose name is taken, or whose skill or slowfire is out of range take none). With `0`
+   the object is not created at all.
+6. **`[Rocket]`**: one entry per line with at least seven fields; `0` skips it.
+7. **`[StaticCamera]`**: one entry per line.
+
+A server therefore names a network object for everything except bridges and airfields. The
+client makes mirrors of those objects with the given ids; no spawn message is needed.
+
+Checked against the 34 shipped tracks that carry a mission (`Mission` message 3, recorded by
+original servers): leaving out bridges, airfields and the view points (which those older
+versions did not list either) the counts agree for 30; the others differ by a few column units
+(the tracks were made with older `chief.ini` contents).

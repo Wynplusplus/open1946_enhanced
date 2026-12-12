@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 il2-vfs = { path = "../il2-vfs" }
 il2-formats = { path = "../il2-formats" }
+il2-net = { path = "../il2-net" }
 il2-data = { path = "../il2-data" }
 il2-fm = { path = "../il2-fm" }
 il2-render = { path = "../il2-render" }
