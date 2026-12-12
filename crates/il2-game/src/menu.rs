@@ -4,6 +4,8 @@
 
 #[path = "menu_arming.rs"]
 mod arming_screen;
+#[path = "menu_controls.rs"]
+mod controls_screen;
 #[path = "menu_difficulty.rs"]
 mod difficulty_screen;
 #[path = "editor.rs"]
@@ -221,6 +223,8 @@ enum Screen {
     Difficulty,
     /// The briefing's Arming screen (`GUIAirArming`).
     Arming,
+    /// Key bindings (`GUIControls`).
+    Controls,
 }
 
 /// The dynamic campaign's choices and progress.
@@ -821,6 +825,10 @@ pub struct Menu {
     /// The Arming screen's state, and the pilot's arming settings (`arming.ini`).
     arm: Option<arming_screen::ArmScreen>,
     arming: crate::arming::Arming,
+    /// The Controls screen: the bindings, the row waiting for a key, `i18n/controls`.
+    bind: crate::bindings::Bindings,
+    ctrl_sel: Option<usize>,
+    controls_labels: HashMap<String, String>,
     /// Windows instead of full screen, for the menus and their flights (`--windowed`).
     windowed: bool,
     /// The flight assist for flights started here (saved in `assist.txt`).
@@ -901,6 +909,9 @@ impl Menu {
             diff_back: Screen::Main,
             arm: None,
             arming: crate::arming::Arming::load(&data_dir()),
+            bind: crate::bindings::Bindings::default(),
+            ctrl_sel: None,
+            controls_labels: HashMap::new(),
             windowed: false,
             assist: Assist::load(),
             keys: Vec::new(),
@@ -1118,6 +1129,10 @@ impl Menu {
             self.draw_arming(w, h);
             return;
         }
+        if self.screen == Screen::Controls {
+            self.draw_controls(w, h);
+            return;
+        }
         if self.screen == Screen::Difficulty {
             if self.classic() {
                 self.draw_difficulty(w, h);
@@ -1207,6 +1222,7 @@ impl Menu {
             Screen::Builder => self.s("main.Builder", "Full Mission Builder"),
             Screen::Difficulty => self.s("diff.info", "Difficulty"),
             Screen::Arming => self.s("neta.info", "Arming"),
+            Screen::Controls => self.s("ctrl.info", "Controls"),
         };
         self.hud.text(
             24.0,
@@ -1226,6 +1242,7 @@ impl Menu {
             | Screen::Roster
             | Screen::Builder
             | Screen::Arming
+            | Screen::Controls
             | Screen::Difficulty => {}
             Screen::Tracks => self.draw_tracks(w, h),
             Screen::Dynamic => self.draw_dynamic(w, h),
@@ -1246,6 +1263,7 @@ impl Menu {
             ("", "Dogfight (1 on 1)"),
             ("main.Builder", "Full Mission Builder"),
             ("", self.assist.label()),
+            ("main.Controls", "Controls"),
             ("main.Quit", "Quit"),
         ];
         let mut y = h * 0.3;
@@ -1275,6 +1293,7 @@ impl Menu {
                         self.assist = self.assist.next();
                         self.assist.save();
                     }
+                    8 => self.open_controls(),
                     _ => std::process::exit(0),
                 }
             }
@@ -1343,8 +1362,8 @@ impl Menu {
         buttons.push((120.0, 568.0, 96.0, Some(5)));
         // OpenIL2: a one-on-one dogfight, in the free slot of the right-hand column.
         buttons.push((664.0, 232.0, 48.0, Some(6)));
-        // OpenIL2: the flight assist, cycled, where the original has its Controls.
-        buttons.push((664.0, 288.0, 48.0, Some(8)));
+        // Controls (`GUIControls`); the flight assist is cycled on its third lamp.
+        buttons.push((664.0, 288.0, 48.0, Some(9)));
         buttons.extend(right.iter().map(|&(_, y)| (664.0, y, 48.0, None)));
         for (x, y, ty, act) in buttons {
             let (bx, by) = (px + x1024(x) - size / 2.0, py + y1024(y) - size / 2.0);
@@ -1430,13 +1449,14 @@ impl Menu {
             "Dogfight (1 on 1)",
             gray,
         );
+        let controls = self.s("main.Controls", "Controls");
         label(
             &mut self.hud,
             x1024(416.0),
             y1024(288.0),
             x1024(200.0),
             2,
-            self.assist.label(),
+            &controls,
             gray,
         );
         for (k, y) in right {
@@ -1471,6 +1491,7 @@ impl Menu {
                 self.assist = self.assist.next();
                 self.assist.save();
             }
+            Some(9) => self.open_controls(),
             _ => {}
         }
     }
@@ -4773,7 +4794,7 @@ impl ApplicationHandler for Menu {
                 if event.state == ElementState::Pressed
                     && matches!(
                         self.screen,
-                        Screen::Builder | Screen::Difficulty | Screen::Arming
+                        Screen::Builder | Screen::Difficulty | Screen::Arming | Screen::Controls
                     )
                 {
                     if let PhysicalKey::Code(k) = event.physical_key {
@@ -5061,6 +5082,11 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
         "career-stats" => Screen::CareerStats,
         "tracks" => Screen::Tracks,
         "difficulty" => Screen::Difficulty,
+        "controls" => {
+            menu.open_controls();
+            menu.ctrl_sel = Some(1);
+            Screen::Controls
+        }
         "arming" => {
             // The first single mission's briefing, then its Arming screen.
             let first = menu

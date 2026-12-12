@@ -135,3 +135,33 @@ carries both), rockets, bombs. Only groups with rounds or stores left are offere
 the next; when the selected group runs dry the selector moves to the first that has something left. The
 status line shows the selection and what is left of it. The keyboard's own fire keys (Space, Enter, U, K)
 fire their groups as before, whatever is selected.
+
+## Key bindings (`GUIControls`, `HotKeyEnv`)
+- Each command of the original has a name (`HotKeyCmd`, e.g. `Gear`, `AIRCRAFT_FLAPS_NOTCH_DOWN`,
+  `Power50`), belongs to a key group (`pilot`, `aircraftView`, `misc`, `timeCompression`) and
+  is labelled from the install's `i18n/controls` (the group names are labelled there as well:
+  `pilot` = "Aircraft controls"). Key names follow `VK.getKeyText` (`Up`, `Equals`,
+  `OpenBracket`, `NumPad-5`, `BackQuote`); `i18n/controls` translates them for display.
+- A command has at most two keys. Binding a key (click the command, press the key): when the
+  command already has that key, it keeps only that one; a key another command has is taken from
+  that command (the original asks first, `ctrl.ReplaceCommand0/1`; OpenIL2 takes it and says
+  so); otherwise the new key becomes the first and the old first key the second.
+- The original saves the keys in the pilot's `settings.ini`, one `[HotKey <group>]` section per
+  group with lines `<key>=<command>` (combinations as `Shift Z`, joystick buttons as
+  `Joystick0 JoystickDevice0`). OpenIL2 writes the same form to `controls.ini` in the user data
+  directory, headed `[OpenIL2 controls]` to say it lists every key (a command it doesn't name
+  has no key); it can read an original `settings.ini`, where unnamed commands keep OpenIL2's
+  defaults. Combinations with Shift/Ctrl/Alt and joystick buttons are not supported yet.
+- Escape is not bindable: it opens the Mission menu.
+- The screen: the list at 32,32 962×562 (rows 32 units; group headings at x 16 in colour
+  182,54,2, commands at x 48, their keys in a field 320 wide ending 48 from the right), the wheel
+  scrolls; Back (`ctrl.Apply`) at 56,680, Default (`ctrl.Reset`) at 360,680, and at 664,680 the
+  original's joystick Input setup, where OpenIL2 cycles its flight assist instead.
+- OpenIL2's defaults (not the original's): arrows stick, Z/X rudder, `,`/`.` elevator trim,
+  `[`/`]` aileron trim, `;`/`'` rudder trim, I engine, PageUp/= and PageDown/− throttle, W
+  boost, 1 throttle 0 %, 2…9 throttle 20…90 %, 0 throttle 100 % (`Power10` unbound), O prop
+  pitch auto, E/Q prop pitch ±, H/J mixture ±, M magnetos, F/V flaps down/up, G gear, R
+  radiator, N air brake, B brakes, L tail wheel lock, Space guns 1+2, Enter guns 2, U weapon 3,
+  K weapon 4, T wing fold, Y hook, P canopy, D bomb bay, F1 cockpit, F2 outside, F3 chase, F8
+  next aircraft, \` chat; OpenIL2's own commands: F4 mouse aim, F7 flight assist, Tab next
+  weapon group, C free look, Backspace fly again.

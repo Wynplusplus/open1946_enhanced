@@ -4,6 +4,7 @@ mod airframe;
 mod arming;
 mod assist;
 mod audio;
+mod bindings;
 mod blast;
 mod briefing;
 mod cockpit;
@@ -1210,6 +1211,8 @@ struct Game {
     audio: audio::Audio,
     hud: hud::Hud,
     keys: HashSet<KeyCode>,
+    /// The key bindings (`controls.ini` of the user data directory).
+    bind: bindings::Bindings,
     #[cfg(feature = "gamepad")]
     gilrs: Option<Gilrs>,
     joystick: Option<(joystick::Joystick, joystick::AxisMap)>,
@@ -1595,7 +1598,9 @@ impl Game {
                     self.inputs.throttle = 1.1;
                 }
             }
+            // `Power0` … `Power100` in tens (`Power10` has no key by default).
             KeyCode::Digit1 => self.inputs.throttle = 0.0,
+            KeyCode::F13 => self.inputs.throttle = 0.1,
             c @ (KeyCode::Digit2
             | KeyCode::Digit3
             | KeyCode::Digit4
@@ -1605,7 +1610,7 @@ impl Game {
             | KeyCode::Digit8
             | KeyCode::Digit9) => {
                 let n = c as u32 - KeyCode::Digit0 as u32;
-                self.inputs.throttle = (n as f64 - 1.0) / 9.0;
+                self.inputs.throttle = n as f64 / 10.0;
             }
             _ => {}
         }
@@ -2398,7 +2403,7 @@ impl Game {
             [false; 4]
         };
         let triggers = [
-            k(KeyCode::Space) || dlf[0] || sel[0],
+            k(KeyCode::Space) || k(KeyCode::F14) || dlf[0] || sel[0],
             k(KeyCode::Space) || k(KeyCode::Enter) || dlf[1] || sel[1],
             k(KeyCode::KeyU) || dlf[2] || sel[2],
             k(KeyCode::KeyK) || dlf[3] || sel[3],
@@ -3070,13 +3075,18 @@ impl ApplicationHandler for Game {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                if let (PhysicalKey::Code(KeyCode::Backquote), true, ElementState::Pressed) =
-                    (event.physical_key, self.net.is_some(), event.state)
+                // The key pressed stands for its command's canonical key (bindings.rs).
+                let code = match event.physical_key {
+                    PhysicalKey::Code(c) => self.bind.translate(c),
+                    _ => None,
+                };
+                if let (Some(KeyCode::Backquote), true, ElementState::Pressed) =
+                    (code, self.net.is_some(), event.state)
                 {
                     self.hud.prompt = Some(String::new());
                     return;
                 }
-                if let PhysicalKey::Code(code) = event.physical_key {
+                if let Some(code) = code {
                     if event.state == ElementState::Pressed {
                         self.keys.insert(code);
                         if self.press_key(code) {
@@ -4776,6 +4786,7 @@ fn main() {
         hud: hud::Hud::new(&args.root.join("lib/fonts/LucidaSansRegular.ttf")),
         vfs: Arc::new(vfs),
         keys: HashSet::new(),
+        bind: bindings::Bindings::load(&menu::data_dir()),
         #[cfg(feature = "gamepad")]
         gilrs: Gilrs::new().ok(),
         joystick: {

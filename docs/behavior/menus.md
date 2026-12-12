@@ -213,10 +213,14 @@ distance beneath (metres below 1 km, then kilometres to a tenth), and when it is
 ring around the screen centre points its way, with the distance inside the ring.
 
 ## Flight assist button (OpenIL2)
-Not in the original. The main menu's "Flight assist: …" entry (in the original look, the right-hand
-column's Controls slot, 664,288) cycles the stability assist every flight started from the menu begins
+Not in the original. The main menu's "Flight assist: …" entry (in the original look, the Controls
+screen's third lamp at 664,680, where the original has its joystick Input setup) cycles the stability assist every flight started from the menu begins
 with: rudder by hand (the default) → full (`--assist-rudder`) → off (`--no-assist`). The choice is kept in
 `assist.txt` in the data directory. F7 still cycles it in flight (docs/behavior/controls.md).
+
+## Controls
+The right-hand column's Controls lamp (664,288) opens the key bindings screen (`GUIControls`,
+docs/behavior/controls.md "Key bindings").
 
 ## Mission menu (Esc in flight)
 The original's `GUIMission`: Esc in flight opens a dialog panel at 350,80 352×656 on the 1024×768 grid
