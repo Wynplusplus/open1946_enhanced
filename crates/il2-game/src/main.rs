@@ -178,6 +178,9 @@ struct Args {
     /// Fly without the stability assist (F7 toggles in flight).
     #[arg(long)]
     no_assist: bool,
+    /// Mark the enemy aircraft on screen (box and distance, an arrow when off screen).
+    #[arg(long)]
+    mark_enemies: bool,
     /// Let the stability assist work the rudder too (by default the pedals move it directly,
     /// with an automatic rudder trim).
     #[arg(long)]
@@ -251,6 +254,46 @@ fn project(vp: Mat4, eye: DVec3, p: DVec3, w: f32, h: f32) -> Option<[f32; 2]> {
     }
     let (x, y) = (c.x / c.w, c.y / c.w);
     (x.abs() <= 0.97 && y.abs() <= 0.97).then(|| [(x * 0.5 + 0.5) * w, (0.5 - y * 0.5) * h])
+}
+
+/// Enemy markers for the HUD: each live enemy aircraft's screen point, or its direction from the
+/// screen centre when off screen, and its distance from the player.
+fn enemy_marks(
+    traffic: Option<&traffic::Traffic>,
+    vp: Mat4,
+    eye: DVec3,
+    me: DVec3,
+    w: f32,
+    h: f32,
+) -> Vec<(Result<[f32; 2], [f32; 2]>, String)> {
+    let Some(t) = traffic else {
+        return Vec::new();
+    };
+    t.planes
+        .iter()
+        .filter(|p| p.army != t.player_army && !p.removed && !p.sim.structure.destroyed)
+        .filter_map(|p| {
+            let d = (p.sim.pos - me).length();
+            let label = if d < 1000.0 {
+                format!("{:.0} m", d)
+            } else {
+                format!("{:.1} km", d / 1000.0)
+            };
+            let at = match project(vp, eye, p.sim.pos, w, h) {
+                Some(pt) => Ok(pt),
+                None => {
+                    let c = vp * (p.sim.pos - eye).as_vec3().extend(1.0);
+                    let (x, y) = (c.x * c.w.signum(), -c.y * c.w.signum());
+                    let l = (x * x + y * y).sqrt();
+                    if l < 1e-6 {
+                        return None;
+                    }
+                    Err([x / l, y / l])
+                }
+            };
+            Some((at, label))
+        })
+        .collect()
 }
 
 /// The mouse-aim flight panel (label, value) and warnings.
@@ -1152,6 +1195,8 @@ struct Game {
     aim_pilot: mouse_aim::AimPilot,
     /// Stability assist for flying by hand (`assist`).
     assist: assist::Assist,
+    /// Enemy aircraft are marked on the HUD (`--mark-enemies`: the dogfight mission).
+    mark_enemies: bool,
     aim_dist: f64,
     free_look: Option<mouse_aim::Aim>,
     /// The free look was started by the gamepad's right stick (ends when it is let go).
@@ -2674,6 +2719,10 @@ impl Game {
                 if fg_vp.is_none() { &panel } else { &[] },
                 &warnings,
             );
+        }
+        if self.mark_enemies {
+            let marks = enemy_marks(self.traffic.as_ref(), vp, eye, s.pos, w, h);
+            self.hud.enemy_markers(w, h, &marks);
         }
         r.set_overlay(self.hud.finish());
         let cockpit: Vec<&GpuMesh> = self.cockpit.iter().collect();
@@ -4239,6 +4288,11 @@ fn main() {
             args.orbit.is_none() && args.eye.is_none() && args.cockpit.is_none(),
             0.0,
         ));
+        if args.mark_enemies {
+            let marks = enemy_marks(traffic.as_ref(), vp, eye, sim.pos, w as f32, h as f32);
+            hud.enemy_markers(w as f32, h as f32, &marks);
+            r.set_overlay(hud.finish());
+        }
         let cockpit: Vec<&GpuMesh> = cockpit_gpu.iter().collect();
         let mut outside: Vec<&GpuMesh> = traffic
             .as_mut()
@@ -4384,6 +4438,7 @@ fn main() {
         mouse_aim: false,
         aim: mouse_aim::Aim::new(DQuat::IDENTITY),
         assist: assist::Assist::new(!args.no_assist),
+        mark_enemies: args.mark_enemies,
         aim_pilot: mouse_aim::AimPilot::new(
             mouse_aim::Params::default()
                 .with_overrides(&std::env::var("IL2_AIM").unwrap_or_default()),

@@ -59,6 +59,7 @@ target/release/openil2
 #      an automatic rudder trim (or, with the rudder too, the assist) keeps the ball centred, pulling stops
 #      short of the stall;
 #      it also runs flaps, radiator, propeller pitch and mixture, and holds boost/throttle back before overheating)
+#   --mark-enemies: red brackets and distance on enemy aircraft, an arrow when off screen (the dogfight uses it)
 target/release/openil2 --aircraft air.BF_109G6 --map maps/Slovakia/load.ini --at 214500,86500 --agl 300
 target/release/openil2 --mission Missions/Single/SK/Bf-109F-4/Bf-109F-4_1.mis
 target/release/openil2 --test                                   # headless flight-model checks

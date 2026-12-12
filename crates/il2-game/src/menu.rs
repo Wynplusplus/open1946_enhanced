@@ -3869,7 +3869,7 @@ impl Menu {
             name(&enemy),
             s.map
         );
-        self.fly_setup(s);
+        self.fly_setup_with(s, &["--mark-enemies"]);
     }
 
     /// Writes the mission for the setup and starts it.
@@ -3882,6 +3882,11 @@ impl Menu {
 
     /// Writes the mission for `s` from one of its templates (picked at random) and starts it.
     fn fly_setup(&mut self, s: crate::quick::Setup) {
+        self.fly_setup_with(s, &[]);
+    }
+
+    /// `fly_setup` with further command-line options for the flight.
+    fn fly_setup_with(&mut self, s: crate::quick::Setup, extra: &[&str]) {
         let list = crate::quick::templates(&self.root, &s.map, &crate::quick::prefix(&s));
         if list.is_empty() {
             self.status = "no template for these choices".into();
@@ -3897,7 +3902,11 @@ impl Menu {
             .join(&s.map)
             .join(&list[pick]);
         match self.qmb_write(&s, &path) {
-            Ok(out) => self.launch(&["--mission".into(), out.to_string_lossy().into_owned()]),
+            Ok(out) => {
+                let mut args = vec!["--mission".into(), out.to_string_lossy().into_owned()];
+                args.extend(extra.iter().map(|a| a.to_string()));
+                self.launch(&args)
+            }
             Err(e) => self.status = e,
         }
     }

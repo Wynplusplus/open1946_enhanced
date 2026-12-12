@@ -201,6 +201,10 @@ British and Polish; Italian against British, American and Soviet; American, Brit
 against German, Italian and Japanese; Japanese against American, British and Dutch. Among those the one
 whose `yearService` is nearest the player's; off-theatre opponents only when there is no historical one.
 
+The flight starts with `--mark-enemies`: every live enemy aircraft gets red corner brackets with its
+distance beneath (metres below 1 km, then kilometres to a tenth), and when it is off screen a red arrow on a
+ring around the screen centre points its way, with the distance inside the ring.
+
 ## Briefing
 Single missions and career missions open the runtime's briefing (`GUIBriefing`) before the flight.
 Layout (panel 0,32 1024×736):

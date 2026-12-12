@@ -413,6 +413,53 @@ impl Hud {
         }
     }
 
+    /// Enemy markers (OpenIL2, the dogfight mission): a red box around each enemy on screen with
+    /// its distance beneath, or a red arrow on a ring around the centre pointing towards one off
+    /// screen. `marks` are the screen point (on screen) or the direction (off screen) and the
+    /// distance label.
+    pub fn enemy_markers(
+        &mut self,
+        w: f32,
+        h: f32,
+        marks: &[(Result<[f32; 2], [f32; 2]>, String)],
+    ) {
+        let shadow = [0.0, 0.0, 0.0, 0.55];
+        let red = [1.0, 0.25, 0.2, 0.95];
+        for (at, label) in marks {
+            match at {
+                Ok([x, y]) => {
+                    let r = 14.0;
+                    // Corner brackets.
+                    for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                        let c = [x + sx * r, y + sy * r];
+                        for (a, b) in [(c, [c[0] - sx * 7.0, c[1]]), (c, [c[0], c[1] - sy * 7.0])] {
+                            self.line(a, b, 4.0, shadow);
+                            self.line(a, b, 2.0, red);
+                        }
+                    }
+                    let tw = self.text_width(label);
+                    self.text(x - tw * 0.5 + 1.0, y + r + 5.0, label, shadow);
+                    self.text(x - tw * 0.5, y + r + 4.0, label, red);
+                }
+                Err([dx, dy]) => {
+                    let (cx, cy) = (w * 0.5, h * 0.5);
+                    let r = 0.42 * cx.min(cy);
+                    let tip = [cx + dx * (r + 16.0), cy + dy * (r + 16.0)];
+                    let (px, py) = (-dy, dx);
+                    let back = |s: f32| [cx + dx * r + px * s, cy + dy * r + py * s];
+                    for s in [-11.0, 11.0] {
+                        self.line(back(s), tip, 5.0, shadow);
+                        self.line(back(s), tip, 2.5, red);
+                    }
+                    let tw = self.text_width(label);
+                    let lx = cx + dx * (r - 18.0) - tw * 0.5;
+                    let ly = cy + dy * (r - 18.0) - self.line * 0.5;
+                    self.text(lx, ly, label, red);
+                }
+            }
+        }
+    }
+
     pub fn finish(&self) -> &[OverlayVertex] {
         &self.verts
     }
