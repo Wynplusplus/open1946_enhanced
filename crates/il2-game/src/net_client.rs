@@ -258,6 +258,13 @@ impl Client {
                 if self.aircraft.remove(&id).is_some() {
                     self.events.push(GameEvent::Gone { gid: id });
                 }
+                if Some(id) == self.mission_obj {
+                    say!(self, "the server ended the mission");
+                    self.mission_obj = None;
+                    self.events.push(GameEvent::Message(
+                        "The server ended the mission (rejoin for the next one)".into(),
+                    ));
+                }
                 self.users.remove(&id);
             }
             o if o & 0x8000 != 0 => {

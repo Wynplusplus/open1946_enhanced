@@ -290,6 +290,11 @@ impl Net {
         }
     }
 
+    /// Our pilot name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// We fly a new aircraft: the old one leaves the game, the new one joins with our next
     /// update.
     pub fn fly_again(&mut self) {

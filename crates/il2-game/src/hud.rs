@@ -24,6 +24,8 @@ pub struct Hud {
     line: f32,
     /// Timed messages (text, seconds left).
     messages: Vec<(String, f64)>,
+    /// A line being typed (multiplayer chat), shown under the messages.
+    pub prompt: Option<String>,
     pub atlas: Option<Image>,
     verts: Vec<OverlayVertex>,
 }
@@ -36,6 +38,7 @@ impl Hud {
             solid_scale: [1.0, 1.0],
             line: PX,
             messages: Vec::new(),
+            prompt: None,
             atlas: None,
             verts: Vec::new(),
         };
@@ -497,11 +500,15 @@ impl Hud {
             self.text(12.0, y, l, white);
             y += self.line;
         }
-        let mut y = h - 24.0 - self.line * (lines.len() + self.messages.len()) as f32;
+        let extra = self.prompt.is_some() as usize;
+        let mut y = h - 24.0 - self.line * (lines.len() + self.messages.len() + extra) as f32;
         let msgs: Vec<(String, f64)> = self.messages.clone();
         for (m, t) in msgs {
             self.text(12.0, y, &m, [1.0, 0.85, 0.4, t.min(1.0) as f32]);
             y += self.line;
+        }
+        if let Some(p) = self.prompt.clone() {
+            self.text(12.0, y, &format!("Say: {p}_"), [0.6, 0.9, 1.0, 1.0]);
         }
         if sight {
             let (cx, cy) = (w * 0.5, h * 0.5);

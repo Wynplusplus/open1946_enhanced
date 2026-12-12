@@ -2894,7 +2894,41 @@ impl ApplicationHandler for Game {
                     r.resize(s.width, s.height);
                 }
             }
+            WindowEvent::KeyboardInput { event, .. } if self.hud.prompt.is_some() => {
+                // Typing a chat line: keys go to the line, not the controls.
+                if event.state != ElementState::Pressed {
+                    return;
+                }
+                match event.physical_key {
+                    PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) => {
+                        let line = self.hud.prompt.take().unwrap_or_default();
+                        if let (Some(n), false) = (self.net.as_mut(), line.trim().is_empty()) {
+                            n.chat(line.trim());
+                            self.hud.message(format!("{}: {}", n.name(), line.trim()));
+                        }
+                    }
+                    PhysicalKey::Code(KeyCode::Escape) => self.hud.prompt = None,
+                    PhysicalKey::Code(KeyCode::Backspace) => {
+                        if let Some(p) = self.hud.prompt.as_mut() {
+                            p.pop();
+                        }
+                    }
+                    _ => {
+                        if let (Some(t), Some(p)) = (&event.text, self.hud.prompt.as_mut()) {
+                            if p.len() < 80 {
+                                p.extend(t.chars().filter(|c| !c.is_control()));
+                            }
+                        }
+                    }
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
+                if let (PhysicalKey::Code(KeyCode::Backquote), true, ElementState::Pressed) =
+                    (event.physical_key, self.net.is_some(), event.state)
+                {
+                    self.hud.prompt = Some(String::new());
+                    return;
+                }
                 if let PhysicalKey::Code(code) = event.physical_key {
                     if event.state == ElementState::Pressed {
                         self.keys.insert(code);

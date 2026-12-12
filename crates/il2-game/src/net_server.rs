@@ -1002,6 +1002,7 @@ impl Server {
 
     /// A chat line from our pilot to everyone.
     pub fn say(&mut self, text: &str) {
+        say!(self, "chat: {}: {text}", self.name);
         let mut body = vec![0u8];
         let t = &text.as_bytes()[..text.len().min(80)];
         body.push(t.len() as u8);
