@@ -1074,7 +1074,10 @@ impl<'a> Machine<'a> {
                     }
                     let args = st.split_off(st.len() - nargs);
                     next = pc + if op == 0xB9 { 5 } else { 3 };
-                    let ret = if op == 0xB8 {
+                    let ret = if op == 0xB8 && class == "com/maddox/rts/CLASS" && name == "THIS" {
+                        // The engine's helper for "the class whose code this is" (the caller).
+                        Some(V::Str(cf.this_class.replace('/', ".")))
+                    } else if op == 0xB8 {
                         self.static_call(class, name, desc, args, depth)?
                     } else {
                         let recv = pop!();

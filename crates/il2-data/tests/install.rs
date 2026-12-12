@@ -151,3 +151,37 @@ fn cockpit_mirrors() {
     }
     assert!(!has_mirror("air.BF_109G6"));
 }
+
+#[test]
+#[ignore]
+fn cockpits_of_all_aircraft() {
+    let vfs = il2_vfs::Vfs::open_install(std::env::var("IL2_ROOT").unwrap()).unwrap();
+    let fms = FlightModels::open(&vfs).unwrap();
+    let classes = il2_data::Classes::new(&vfs, &fms.keys);
+    let ini =
+        String::from_utf8_lossy(&vfs.read("com/maddox/il2/objects/air.ini").unwrap()).to_string();
+    let (mut n, mut with) = (0, 0);
+    let mut without = Vec::new();
+    for line in ini.lines() {
+        let line = line.trim();
+        if line.starts_with('[') || line.is_empty() || line.starts_with(';') {
+            continue;
+        }
+        let mut t = line.split_whitespace();
+        let (Some(_), Some(class)) = (t.next(), t.next()) else {
+            continue;
+        };
+        n += 1;
+        if classes.cockpit(class).is_some() {
+            with += 1
+        } else {
+            without.push(class.to_owned())
+        }
+    }
+    println!("{with} of {n} with a cockpit; without: {without:?}");
+    // Classes that name themselves through `CLASS.THIS()` (Yak-15, A-20C) once had none.
+    for c in ["air.YAK_15", "air.A_20C", "air.F4UCORSAIR2", "air.BF_109G6"] {
+        assert!(classes.cockpit(c).is_some(), "{c}");
+    }
+    assert!(with >= 300, "{with}");
+}

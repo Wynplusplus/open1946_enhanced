@@ -6,7 +6,11 @@ An aircraft class names its cockpit in its static initializer as the property `c
 (one class, or an array of classes for multi-crew aircraft whose first entry is the pilot's
 seat). The cockpit class's constructor passes its hierarchy file, a path under `3do/cockpit/`
 ending in `.him`, to the cockpit base class. OpenIL2 finds the first such string constant in the
-cockpit class.
+cockpit class. Properties are keyed by class: many classes (393 in the aircraft package, the
+Yak-15 and A-20C among them) get their own class object from the engine helper `CLASS.THIS()`, which
+answers the class whose code calls it, rather than from a class literal. Of the 404 `air.ini` entries
+300 have a cockpit; the others (B-17, Gladiator, MS.406, G.55, the ace skins …) are AI-only in this
+version and have no cockpit class.
 
 Of the 404 classes in `air.ini`, 241 have a cockpit. The rest are AI-only types and the "ace"
 variants (`BF_109G6GRAF`, `LA_7KOJEDUB`, …), which the original doesn't let the player fly from
