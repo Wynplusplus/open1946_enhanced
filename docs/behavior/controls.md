@@ -61,9 +61,14 @@ use the `BTN_TL2`/`BTN_TR2` buttons. Face buttons are taken by their letter code
 
 Gamepad scheme (unless `--joy-map` is given):
 - Sticks: dead zone 0.12 of the travel, then `m · (0.35 + 0.65 m²)` of the rest, gentle around the centre.
-  Left stick: aileron and elevator; right stick sideways: rudder; right stick up and down: throttle at up to
-  0.6 per second (to 100 %, 110 % with boost on).
+  Left stick: aileron and elevator.
+- Right stick: the view, at up to 2.5 rad/s: the head in the cockpit (as dragging the mouse), the orbit
+  camera outside (the chase view turns into an orbit from behind), free look under mouse aim (back to the
+  target when let go). R3 re-centres (head forward, chase view, end free look).
+- LB / RB: rudder left / right, eased in and centred as with the rudder keys.
 - Right trigger past half way: guns; left trigger: wheel brakes, in proportion.
-- Buttons act as the keyboard's keys (README), pressed and released with the button: RB bombs, LB rockets,
-  A gear, B dive brake, X engine start/stop, Y cockpit or outside view, Start boost, Back next view target,
-  L3 tail wheel lock, R3 canopy; d-pad up/down elevator trim (up = nose down), left/right flaps up/down.
+- D-pad up/down: throttle at 0.6 per second (to 100 %, 110 % with boost on); left/right: flaps up/down.
+- Buttons act as the keyboard's keys (README), pressed and released with the button: A gear, B bombs,
+  X rockets, Y cockpit or outside view, Start boost, L3 engine start/stop.
+- With Back held: d-pad up/down elevator trim (up = nose down), A canopy, B dive brake, X tail wheel lock,
+  Y next view target.

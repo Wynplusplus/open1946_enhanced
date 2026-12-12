@@ -1063,6 +1063,8 @@ struct Game {
     aim_pilot: mouse_aim::AimPilot,
     aim_dist: f64,
     free_look: Option<mouse_aim::Aim>,
+    /// The free look was started by the gamepad's right stick (ends when it is let go).
+    pad_free_look: bool,
     manual: [bool; 3],
     aim_script: Vec<(f64, f64, f64)>,
     focused: bool,
@@ -1349,6 +1351,48 @@ impl Game {
         }
     }
 
+    /// The right stick turns the view: the head in the cockpit, the orbit camera outside (the
+    /// chase view becomes an orbit from behind), the free look under mouse aim (back to the
+    /// target when let go). R3 re-centres.
+    fn pad_look(&mut self, look: PadLook, dt: f64) {
+        // Radians per second at full deflection.
+        let rate = 2.5 * dt;
+        let (dx, dy) = (look.x * rate, look.y * rate);
+        let moved = dx != 0.0 || dy != 0.0;
+        if look.recenter {
+            self.head = (0.0, 0.0);
+            self.orbit = None;
+            self.free_look = None;
+            return;
+        }
+        let aim_view = self.mouse_aim && self.view_target == 0 && self.orbit.is_none();
+        if aim_view {
+            if moved {
+                self.free_look.get_or_insert(self.aim).turn(dx, dy);
+                self.pad_free_look = true;
+            } else if self.pad_free_look && !self.keys.contains(&KeyCode::KeyC) {
+                self.free_look = None;
+                self.pad_free_look = false;
+            }
+            return;
+        }
+        if !moved {
+            return;
+        }
+        let cockpit = self.in_cockpit && self.cockpit.is_some() && self.view_target == 0;
+        match self.orbit.as_mut() {
+            Some(o) => {
+                o.0 -= dx;
+                o.1 = (o.1 + dy).clamp(-1.5, 1.5);
+            }
+            None if cockpit => {
+                self.head.0 = (self.head.0 - dx).clamp(-2.6, 2.6);
+                self.head.1 = (self.head.1 - dy).clamp(-0.6, 1.4);
+            }
+            None => self.orbit = Some((std::f64::consts::PI + dx, 0.25, 25.0)),
+        }
+    }
+
     fn update_inputs(&mut self, dt: f64) {
         let k = |c: KeyCode| self.keys.contains(&c);
         let i = &mut self.inputs;
@@ -1375,9 +1419,12 @@ impl Game {
         }
         i.brakes = if k(KeyCode::KeyB) { 1.0 } else { 0.0 };
         let mut pad_keys: Option<Vec<KeyCode>> = None;
+        let mut pad_look: Option<PadLook> = None;
         if let Some((j, _)) = self.joystick.as_mut().filter(|_| self.pad_mode) {
             j.poll();
-            pad_keys = Some(gamepad_input(j, i, &mut self.manual, aim, dt));
+            let (keys, look) = gamepad_input(j, i, &mut self.manual, aim, dt);
+            pad_keys = Some(keys);
+            pad_look = Some(look);
         } else if let Some((j, map)) = self.joystick.as_mut() {
             j.poll();
             let dz = |v: f64| if v.abs() < 0.03 { 0.0 } else { v };
@@ -1425,6 +1472,9 @@ impl Game {
                     i.rudder = r;
                 }
             }
+        }
+        if let Some(look) = pad_look {
+            self.pad_look(look, dt);
         }
         // Gamepad buttons act as the keys they stand for: pressed and released on the edges.
         if let Some(now) = pad_keys {
@@ -2634,18 +2684,27 @@ impl ApplicationHandler for Game {
     }
 }
 
-/// The gamepad scheme (README, "Gamepad"): sticks and triggers move the controls directly; the
-/// keys the buttons stand for are returned (held while the button is).
+/// What the gamepad asks of the camera this frame: the right stick's look rates (−1..1 sideways
+/// and up/down, after the dead zone) and whether the view should re-centre (R3).
+#[derive(Default)]
+struct PadLook {
+    x: f64,
+    y: f64,
+    recenter: bool,
+}
+
+/// The default gamepad scheme (docs/behavior/controls.md, "Gamepad scheme"): sets the flight
+/// axes and throttle in `i`, and returns the keys the buttons stand for and the camera request.
 fn gamepad_input(
     j: &joystick::Joystick,
     i: &mut il2_fm::Inputs,
     manual: &mut [bool; 3],
     aim: bool,
     dt: f64,
-) -> Vec<KeyCode> {
+) -> (Vec<KeyCode>, PadLook) {
     use joystick::*;
     let Some(pad) = j.info.pad() else {
-        return Vec::new();
+        return (Vec::new(), PadLook::default());
     };
     // Dead zone, then a curve that is gentle around the centre for fine aiming.
     let stick = |v: f64| {
@@ -2653,8 +2712,7 @@ fn gamepad_input(
         v.signum() * m * (0.35 + 0.65 * m * m)
     };
     let (lx, ly) = (j.raw(pad.left.0), j.raw(pad.left.1));
-    let (rx, ry) = (j.raw(pad.right.0), j.raw(pad.right.1));
-    for (n, v) in [lx, ly, rx].into_iter().enumerate() {
+    for (n, v) in [lx, ly].into_iter().enumerate() {
         let Some(v) = v.map(stick) else { continue };
         // Under mouse aim a stick only counts once it is clearly moved.
         if aim && v.abs() < 0.05 {
@@ -2662,16 +2720,21 @@ fn gamepad_input(
         }
         match n {
             0 => i.aileron = v,
-            1 => i.elevator = v,
-            _ => i.rudder = v,
+            _ => i.elevator = v,
         }
         manual[n] |= aim;
     }
-    // Right stick up and down moves the throttle (as holding the throttle keys).
-    if let Some(v) = ry.map(stick) {
-        let top: f64 = if i.wep { 1.1 } else { 1.0 };
-        i.throttle = (i.throttle - 0.6 * v * dt).clamp(0.0, top);
+    // Shoulder buttons: rudder, as the rudder keys (eased in, centred on release by the keys).
+    let (lb, rb) = (j.held(BTN_TL), j.held(BTN_TR));
+    if lb || rb {
+        i.rudder = key_axis(i.rudder, lb, rb, dt);
+        manual[2] |= aim;
     }
+    let look = PadLook {
+        x: j.raw(pad.right.0).map(stick).unwrap_or(0.0),
+        y: j.raw(pad.right.1).map(stick).unwrap_or(0.0),
+        recenter: j.held(BTN_THUMBR),
+    };
     // Analog triggers rest at −1; pads without them report buttons.
     let trigger = |axis: Option<u8>, button: u16| {
         j.raw(axis)
@@ -2686,6 +2749,13 @@ fn gamepad_input(
     i.brakes = i.brakes.max(lt);
     let hat = |a: Option<u8>| j.raw(a).unwrap_or(0.0);
     let (hx, hy) = (hat(pad.hat.0), hat(pad.hat.1));
+    // Back held: the second layer of the buttons.
+    let shift = j.held(BTN_SELECT);
+    // D-pad up and down: throttle, at up to 0.6 per second (to 110 % with boost on).
+    if !shift && hy.abs() > 0.5 {
+        let top: f64 = if i.wep { 1.1 } else { 1.0 };
+        i.throttle = (i.throttle - 0.6 * hy.signum() * dt).clamp(0.0, top);
+    }
     let mut keys = Vec::new();
     let mut hold = |on: bool, k: KeyCode| {
         if on {
@@ -2693,22 +2763,20 @@ fn gamepad_input(
         }
     };
     hold(rt > 0.5, KeyCode::Space);
-    hold(j.held(BTN_TR), KeyCode::KeyK);
-    hold(j.held(BTN_TL), KeyCode::KeyU);
-    hold(j.held(BTN_A), KeyCode::KeyG);
-    hold(j.held(BTN_B), KeyCode::KeyN);
-    hold(j.held(BTN_X), KeyCode::KeyI);
-    hold(j.held(BTN_Y), KeyCode::F1);
+    let layer = |plain: KeyCode, shifted: KeyCode| if shift { shifted } else { plain };
+    hold(j.held(BTN_A), layer(KeyCode::KeyG, KeyCode::KeyP));
+    hold(j.held(BTN_B), layer(KeyCode::KeyK, KeyCode::KeyN));
+    hold(j.held(BTN_X), layer(KeyCode::KeyU, KeyCode::KeyL));
+    hold(j.held(BTN_Y), layer(KeyCode::F1, KeyCode::F8));
     hold(j.held(BTN_START), KeyCode::KeyW);
-    hold(j.held(BTN_SELECT), KeyCode::F8);
-    hold(j.held(BTN_THUMBL), KeyCode::KeyL);
-    hold(j.held(BTN_THUMBR), KeyCode::KeyP);
-    // D-pad: up/down elevator trim (up = nose down, like the stick), left/right flaps.
-    hold(hy < -0.5, KeyCode::Comma);
-    hold(hy > 0.5, KeyCode::Period);
+    hold(j.held(BTN_THUMBL), KeyCode::KeyI);
+    // Back with the d-pad up/down: elevator trim (up = nose down, like the stick).
+    hold(shift && hy < -0.5, KeyCode::Comma);
+    hold(shift && hy > 0.5, KeyCode::Period);
+    // D-pad left/right: flaps.
     hold(hx < -0.5, KeyCode::KeyV);
     hold(hx > 0.5, KeyCode::KeyF);
-    keys
+    (keys, look)
 }
 
 /// Headless check: hold level flight at full throttle with a simple autopilot and report the
@@ -4141,6 +4209,7 @@ fn main() {
         ),
         aim_dist: 18.0,
         free_look: None,
+        pad_free_look: false,
         manual: [false; 3],
         aim_script: args
             .aim_script

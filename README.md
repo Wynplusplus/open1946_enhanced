@@ -79,11 +79,13 @@ target/release/openil2 --devicelink 10000          # or [DeviceLink] port=10000 
 # Flight stick: axes X/Y = stick, 2 = throttle, 3 = twist rudder, button 2 = wheel brakes.
 #   Remap with e.g. --joy-map aileron=0,elevator=1,rudder=5,throttle=-2 (also turns the gamepad scheme off).
 # Gamepad (recognised by its buttons; works with Xbox-style and generic pads):
-#   left stick: pitch and roll        right stick: rudder (left/right), throttle (up/down)
-#   RT: guns    LT: wheel brakes      RB: bombs    LB: rockets
-#   A: gear     B: dive brake         X: start/stop engine    Y: cockpit / outside view
-#   d-pad up/down: elevator trim (up = nose down)    d-pad left/right: flaps up / down
-#   Start: emergency boost    Back: cycle view target    L3: tail wheel lock    R3: canopy
+#   left stick: pitch and roll        right stick: look around (R3: re-centre the view)
+#   LB / RB: rudder left / right      RT: guns    LT: wheel brakes
+#   A: gear     B: bombs    X: rockets    Y: cockpit / outside view
+#   d-pad up/down: throttle           d-pad left/right: flaps up / down
+#   Start: emergency boost            L3: start/stop engine
+#   Back held: d-pad up/down elevator trim (up = nose down), A canopy, B dive brake,
+#              X tail wheel lock, Y cycle view target
 
 # Viewer (drag to orbit, wheel to zoom)
 target/release/il2-viewer "3DO/Plane/Bf-109G-6Early/hier.him"
