@@ -1,6 +1,6 @@
 # Missions (`.mis`)
 
-Status: **partial**. A section file (`sectfile.md`):
+Status: **partial** (reading), **verified** (writing, see the end). A section file (`sectfile.md`):
 - `[MAIN]`:
   - `MAP <path>` is relative to `maps/` (e.g. `Moscow/load.ini`),
   - `TIME <hours>`, `CloudType`, `CloudHeight`,
@@ -59,3 +59,45 @@ An aircraft class's static data names its flight model and models:
 
 OpenIL2 reads these from the user's install by decrypting the class (`krypto.md`, "Game classes") and scanning
 its constant pool. Nothing else in the class is used.
+
+
+## Objectives (`[Target]`)
+**Verified** from the runtime's loader. One objective per line:
+`kind importance timed minutes flags x y radius index name nx ny`.
+- `kind`: 0 destroy (a flight or column), 1 destroy ground (an area), 2 destroy bridge, 3 recon,
+  4 escort, 5 cover, 6 defend ground, 7 defend bridge.
+- `importance`: 0 primary, 1 secondary, 2 hidden. `timed` 1 makes `minutes` (0–720) a limit.
+- `flags`: the required share in percent times 10, plus 1 for recon's "land there".
+- `x y radius`: the area (radius 2–3000 m, 1000 when missing).
+- The kinds about something name it after the radius: the waypoint index of the flight (0 for
+  columns and bridges), the name, and that point's position. Area kinds end after the radius.
+
+## Writing missions
+**Verified**: the original's Full Mission Builder writes missions this way, the original loads
+OpenIL2's (its Single Missions list, briefing map and flight), and every shipped mission reads
+the same after OpenIL2 writes it back (`il2_formats::mission_doc`, test
+`shipped_missions_survive_writing`).
+- A section line `[name]`, then one line per entry, indented by two spaces: `key value`, or just
+  `key` (the `[Wing]` and `[Chiefs]` name lists).
+- Coordinates, altitudes and speeds with two decimals.
+- `[MAIN]`: `MAP`, `TIME`, `CloudType`, `CloudHeight`, `player` (left out without a player
+  flight), `army`, `playerNum`. `[SEASON]`: `Year`, `Month`, `Day`. `[WEATHER]`:
+  `WindDirection`, `WindSpeed`, `Gust`, `Turbulence`.
+- A flight's name is its regiment, then a squadron and a wing digit (`r0100`, `g0112`; the
+  builder's generic regiments are `r01` for red and `g01` for blue). Its section: `Planes`,
+  `Skill` (or `Skill0`..`Skill3` where planes differ), `Class`, `Fuel`, `weapons` (`none`
+  without a loadout), `StartTime` (minutes, when delayed), and the optional `OnlyAI`,
+  `Parachute 0`, `skinN`, `noseartN`, `pilotN`, `numberOnN 0`, `spawnN`.
+- `[<flight>_Way]`: `KIND x y altitude speed [target index] &0|&1 [Fn]`. `TAKEOFF` and
+  `LANDING` carry altitude and speed 0. The target is a flight and its waypoint index, or a
+  column or object and 0; `&1` is radio silence, `Fn` a formation. Triggered waypoints add a
+  `TRIGGERS …` line after theirs.
+- `[Chiefs]`: `name Category.Type army`, ships with `sleep skill slowfire` after the army.
+  `[<name>_Road]`: `x y width`, and on every point but the last `wait nodes speed` (minutes, the
+  number of road nodes to the next point, m/s).
+- `[NStationary]`: `name class army x y yaw` and the class's fields: aircraft `timeout country
+  spawn 1.0 skin markings` (`null` for no skin), ships `timeout sleep skill slowfire`, artillery
+  `timeout hideRadius skill spotter`, the rest `timeout`. New objects are named `<n>_Static`,
+  columns `<n>_Chief`.
+- The briefing is the mission's `.properties` file: `Name`, `Short`, `Description`, with
+  `.properties` escapes (`\n`, `\uXXXX`).

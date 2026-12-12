@@ -55,9 +55,15 @@ system damage, torn-off parts, deaths and kill notices both ways, refly, transla
 chat input, and password-protected servers. Checked against the original 4.13.4m client under
 Wine and against a server hosted from its menus (`network/original-server.md`).
 
-## M8: mission editor (next)
-A mission editor in the spirit of the Full Mission Builder, writing `.mis` files the original
-reads.
+## M8: mission editor (done)
+A mission editor where the original has its Full Mission Builder (`behavior/editor.md`): flights
+and their routes with targets, ground and naval columns, static objects, objectives, time,
+date, weather and the briefing, on the map's picture. It opens every mission of the install and
+writes `.mis` files the way the original builder does (`formats/mission.md`, "Writing
+missions"); the original lists, briefs and flies them. Not yet: columns following the map's
+roads (they drive straight between their points), triggers, the multiplayer sections (born
+places, `[RespawnTime]`, front markers) and the static camera, which are kept when a mission is
+opened and saved but cannot be edited.
 
 ## Open: fidelity to the original
 What works today through OpenIL2's own designs, and would be replaced by ports of the runtime:

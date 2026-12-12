@@ -89,8 +89,8 @@ New career (`GUICampaignNew`):
 - Difficulty lamp at 375,313 (dimmed), Main Menu at 56,682 and Start at 968,682.
 - Separators at 32,256 (368), 32,624 (960), 448,192 (544) and 432,32 (576 high).
 
-The main menu's Single Missions, Pilot Career, Quick Mission Builder, Play Track and Quit
-work. The other entries are drawn dimmed and do nothing. Dynamic campaigns are started from the
+The main menu's Single Missions, Pilot Career, Quick Mission Builder, Full Mission Builder
+(OpenIL2's mission editor, `editor.md`), Play Track and Quit work. The other entries are drawn dimmed and do nothing. Dynamic campaigns are started from the
 new-career screen, as in the original. A lamp shows its
 pressed picture while the pointer is over it.
 

@@ -27,6 +27,7 @@ No game files, decompiled code or key material are part of this repository. Form
 | AI and the world | AI flights fly missions (takeoff, waypoints, formation, air combat, level bombing, landing), gunners, anti-aircraft guns, moving ground and naval columns |
 | Menus | Single missions with localized briefings, Pilot Career (static campaigns), dynamic campaigns from the DGen data, Quick Mission Builder, Play Track |
 | Multiplayer | Dogfights with the original game's clients and servers over its protocol: serve, host while flying, join; damage, kills, refly, chat, passwords; OpenIL2's own protocol for other missions |
+| Mission editor | Flights, routes, columns, objects, objectives, weather and briefing on the map; writes missions the original loads |
 | More | Mission objectives and results, track recording and playback (own format), DeviceLink |
 
 Where OpenIL2 uses its own designs instead of the original's code, and what is not reproduced yet
@@ -46,7 +47,7 @@ target/release/il2 cat com/maddox/il2/objects/air.ini
 target/release/il2 names --out names.txt    # recover archive path names (~83%, a few minutes)
 target/release/il2 parse-all --names names.txt
 
-# Menus: single missions with briefings, Quick Mission Builder, Dogfight (1 on 1) (no options = menus)
+# Menus: single missions with briefings, Quick Mission Builder, Full Mission Builder (mission editor), Dogfight (1 on 1) (no options = menus)
 target/release/openil2
 
 # Fly (arrows: stick, Z/X: rudder, PageUp/PageDown or 1-9/0/W: throttle, F/V: flaps, G: gear, B: brakes,

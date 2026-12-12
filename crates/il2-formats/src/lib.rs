@@ -7,6 +7,7 @@ pub mod imf;
 pub mod map;
 pub mod mat;
 pub mod mission;
+pub mod mission_doc;
 pub mod msh;
 pub mod ntrk;
 pub mod ntrk_interp;

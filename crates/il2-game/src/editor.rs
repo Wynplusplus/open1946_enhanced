@@ -1,0 +1,1978 @@
+//! The mission editor (`docs/behavior/editor.md`): flights with their routes, ground and naval
+//! columns, placed objects, objectives, the mission's time and weather and its briefing, on the
+//! map's picture. Missions are written the way the original's Full Mission Builder writes them
+//! (`il2_formats::mission_doc`), into `Missions/Builder/` of the install.
+
+use super::{properties_file, Menu, Screen, MAP2D};
+use il2_formats::mission_doc::{ChiefDoc, MissionDoc, RoadDoc, StaticDoc, WayPoint, WingDoc};
+use il2_formats::SectFile;
+use std::path::{Path, PathBuf};
+use winit::keyboard::KeyCode;
+
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+pub(super) enum Tab {
+    #[default]
+    Mission,
+    Air,
+    Ground,
+    Objects,
+    Targets,
+}
+
+/// What is selected: a flight (and one of its waypoints), a column (and a road point), an object
+/// or an objective.
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+pub(super) enum Sel {
+    #[default]
+    None,
+    Wing(usize, Option<usize>),
+    Chief(usize, Option<usize>),
+    Static(usize),
+    Target(usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Field {
+    Name,
+    Description,
+}
+
+/// An objective line of `[Target]` (`docs/formats/mission.md`, "Objectives").
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct TargetLine {
+    pub kind: u8,
+    pub importance: u8,
+    pub minutes: Option<u32>,
+    /// Required share in percent, and the inspect objective's landing flag.
+    pub percent: u32,
+    pub land: bool,
+    pub x: f64,
+    pub y: f64,
+    pub radius: f64,
+    /// The flight, column or bridge it is about, the waypoint index and that point's position.
+    pub object: Option<(String, u32, f64, f64)>,
+}
+
+/// Objective kinds: those with an area, and those about a named flight or column.
+pub(super) const TARGET_KINDS: [&str; 8] = [
+    "Destroy",
+    "Destroy ground",
+    "Destroy bridge",
+    "Recon",
+    "Escort",
+    "Cover",
+    "Defend ground",
+    "Defend bridge",
+];
+
+fn area_kind(k: u8) -> bool {
+    matches!(k, 1 | 3 | 6)
+}
+
+pub(super) fn parse_target(line: &str) -> TargetLine {
+    let t: Vec<&str> = line.split_whitespace().collect();
+    let n = |i: usize, d: f64| t.get(i).and_then(|v| v.parse::<f64>().ok()).unwrap_or(d);
+    let flags = n(4, 0.0) as i64;
+    TargetLine {
+        kind: n(0, 0.0).clamp(0.0, 7.0) as u8,
+        importance: n(1, 0.0).clamp(0.0, 2.0) as u8,
+        minutes: (n(2, 0.0) as i64 == 1).then(|| n(3, 0.0).clamp(0.0, 720.0) as u32),
+        percent: (flags / 10).clamp(0, 100) as u32,
+        land: flags & 1 == 1,
+        x: n(5, 0.0),
+        y: n(6, 0.0),
+        radius: n(7, 1000.0),
+        object: t
+            .get(9)
+            .map(|name| (name.to_string(), n(8, 0.0) as u32, n(10, 0.0), n(11, 0.0))),
+    }
+}
+
+pub(super) fn target_text(t: &TargetLine) -> String {
+    let mut s = format!(
+        "{} {} {} {} {} {} {} {}",
+        t.kind,
+        t.importance,
+        t.minutes.is_some() as u8,
+        t.minutes.unwrap_or(0),
+        t.percent * 10 + t.land as u32,
+        t.x.round() as i64,
+        t.y.round() as i64,
+        t.radius.round() as i64
+    );
+    if let Some((name, i, x, y)) = &t.object {
+        s += &format!(" {i} {name} {} {}", x.round() as i64, y.round() as i64);
+    }
+    s
+}
+
+/// A `.properties` value: `\n` for line breaks, `\uXXXX` beyond ASCII.
+fn escape(s: &str) -> String {
+    let mut o = String::new();
+    for c in s.chars() {
+        match c {
+            '\n' => o.push_str("\\n"),
+            '\\' => o.push_str("\\\\"),
+            c if (c as u32) < 0x20 => {}
+            c if (c as u32) < 0x7f => o.push(c),
+            c => o += &format!("\\u{:04x}", c as u32),
+        }
+    }
+    o
+}
+
+/// A file name from a mission name: letters, digits, `-` and `_`.
+pub(super) fn file_stem(name: &str) -> String {
+    let s: String = name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if s.is_empty() {
+        "mission".into()
+    } else {
+        s
+    }
+}
+
+pub(super) struct Editor {
+    /// Choosing a map or a mission (no document yet).
+    start: bool,
+    doc: MissionDoc,
+    name: String,
+    description: String,
+    path: Option<PathBuf>,
+    dirty: bool,
+    world: (f64, f64),
+    /// The map picture's size in the atlas.
+    map_px: (u32, u32),
+    /// Centre (metres) and the world width across the map box.
+    view: (f64, f64, f64),
+    tab: Tab,
+    sel: Sel,
+    /// Clicks on the map add waypoints, road points, objects or objectives.
+    adding: bool,
+    dragging: Option<Sel>,
+    panning: bool,
+    focus: Option<Field>,
+    /// The map list (`maps/all.ini`: title, `load.ini` path) and the missions to open.
+    maps: Vec<(String, String)>,
+    files: Vec<PathBuf>,
+    map_sel: usize,
+    file_sel: usize,
+    /// The side of new flights, columns and objects (1 red, 2 blue).
+    army: u8,
+    plane: usize,
+    chief_types: Vec<(String, bool, Vec<String>)>,
+    chief_cat: usize,
+    chief_pick: usize,
+    static_types: Vec<(String, Vec<(String, String)>)>,
+    static_cat: usize,
+    static_pick: usize,
+    static_yaw: f64,
+    target_kind: u8,
+    target_importance: u8,
+    /// The last write's message.
+    note: String,
+}
+
+/// The editor's folder in the install.
+pub(super) fn builder_dir(root: &Path) -> PathBuf {
+    root.join("Missions/Builder")
+}
+
+fn mission_files(root: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        v.sort();
+        for p in v {
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("mis")) {
+                out.push(p);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&builder_dir(root), &mut out);
+    let mut rest = Vec::new();
+    walk(&root.join("Missions"), &mut rest);
+    let bd = builder_dir(root);
+    out.extend(rest.into_iter().filter(|p| !p.starts_with(&bd)));
+    out
+}
+
+impl Editor {
+    pub(super) fn new(vfs: &il2_vfs::Vfs, root: &Path) -> Self {
+        let read = |p: &str| vfs.read(p).map(|d| SectFile::parse(&d)).unwrap_or_default();
+        let maps = read("maps/all.ini")
+            .section_ci("all")
+            .map(|s| {
+                s.entries
+                    .iter()
+                    .filter(|(_, v)| !v.trim().is_empty())
+                    .map(|(k, v)| (k.clone(), v.trim().to_owned()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let chief = read("com/maddox/il2/objects/chief.ini");
+        let chief_types = chief
+            .sections
+            .iter()
+            .map(|s| {
+                let ship = s
+                    .get_ci("moveType")
+                    .is_some_and(|m| m.trim().eq_ignore_ascii_case("SHIP"));
+                let items = s
+                    .entries
+                    .iter()
+                    .filter(|(k, v)| !k.eq_ignore_ascii_case("moveType") && !v.is_empty())
+                    .map(|(k, _)| format!("{}.{k}", s.name))
+                    .collect();
+                (s.name.clone(), ship, items)
+            })
+            .filter(|(_, _, i): &(String, bool, Vec<String>)| !i.is_empty())
+            .collect();
+        let st = read("com/maddox/il2/objects/stationary.ini");
+        let static_types = st
+            .sections
+            .iter()
+            .map(|s| {
+                let items = s
+                    .entries
+                    .iter()
+                    .filter_map(|(k, v)| Some((k.clone(), v.split_whitespace().next()?.to_owned())))
+                    .collect();
+                (s.name.clone(), items)
+            })
+            .filter(|(_, i): &(String, Vec<(String, String)>)| !i.is_empty())
+            .collect();
+        Editor {
+            start: true,
+            doc: MissionDoc::default(),
+            name: String::new(),
+            description: String::new(),
+            path: None,
+            dirty: false,
+            world: (100_000.0, 100_000.0),
+            map_px: (0, 0),
+            view: (50_000.0, 50_000.0, 100_000.0),
+            tab: Tab::Mission,
+            sel: Sel::None,
+            adding: false,
+            dragging: None,
+            panning: false,
+            focus: None,
+            maps,
+            files: mission_files(root),
+            map_sel: 0,
+            file_sel: 0,
+            army: 1,
+            plane: 0,
+            chief_types,
+            chief_cat: 0,
+            chief_pick: 0,
+            static_types,
+            static_cat: 0,
+            static_pick: 0,
+            static_yaw: 0.0,
+            target_kind: 1,
+            target_importance: 0,
+            note: String::new(),
+        }
+    }
+
+    fn targets(&self) -> Vec<TargetLine> {
+        self.doc
+            .section("Target")
+            .map(|s| {
+                s.entries
+                    .iter()
+                    .map(|(k, v)| parse_target(&format!("{k} {v}")))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn set_targets(&mut self, t: &[TargetLine]) {
+        let s = self.doc.section_mut("Target");
+        s.entries = t
+            .iter()
+            .map(|t| {
+                let text = target_text(t);
+                let (k, v) = text.split_once(' ').unwrap_or((&text, ""));
+                (k.to_owned(), v.to_owned())
+            })
+            .collect();
+        self.dirty = true;
+    }
+
+    /// The regiment of new flights on a side.
+    fn regiment(army: u8) -> &'static str {
+        if army == 2 {
+            "g01"
+        } else {
+            "r01"
+        }
+    }
+
+    fn wing_army(w: &WingDoc) -> u8 {
+        match w.name.chars().next() {
+            Some('g') | Some('G') => 2,
+            _ => 1,
+        }
+    }
+
+    /// The briefing's file: the mission's with `.properties`.
+    fn properties_path(path: &Path) -> PathBuf {
+        path.with_extension("properties")
+    }
+
+    /// Writes the mission and its briefing; returns the mission's path.
+    fn save(&mut self, root: &Path) -> Result<PathBuf, String> {
+        if self.name.trim().is_empty() {
+            self.name = "New mission".into();
+        }
+        let dir = builder_dir(root);
+        let path = match &self.path {
+            Some(p) if p.starts_with(&dir) => p.clone(),
+            _ => dir.join(format!("{}.mis", file_stem(&self.name))),
+        };
+        // Road points before the last carry the wait, the leg's node count and its speed (m/s),
+        // as the original builder writes them.
+        for c in &mut self.doc.chiefs {
+            let ship = c.kind().starts_with("Ships.");
+            let n = c.road.len();
+            for (k, r) in c.road.iter_mut().enumerate() {
+                if k + 1 < n && r.tail.is_empty() {
+                    r.tail = format!("0 2 {}", if ship { "5.0" } else { "8.0" });
+                }
+            }
+        }
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        std::fs::write(&path, self.doc.to_bytes())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let short = self.description.lines().next().unwrap_or("").to_owned();
+        let props = format!(
+            "Name {}\nShort {}\nDescription {}\n",
+            escape(&self.name),
+            escape(&short),
+            escape(&self.description)
+        );
+        std::fs::write(Self::properties_path(&path), props.as_bytes())
+            .map_err(|e| format!("{e}"))?;
+        self.path = Some(path.clone());
+        self.dirty = false;
+        Ok(path)
+    }
+}
+
+/// A screen rectangle and the view's mapping between it and the world.
+#[derive(Clone, Copy)]
+struct View {
+    r: [f32; 4],
+    vx: f64,
+    vy: f64,
+    mpp: f64,
+}
+
+impl View {
+    fn to_screen(&self, x: f64, y: f64) -> [f32; 2] {
+        let (bw, bh) = (
+            (self.r[2] - self.r[0]) as f64,
+            (self.r[3] - self.r[1]) as f64,
+        );
+        [
+            (self.r[0] as f64 + bw / 2.0 + (x - self.vx) / self.mpp) as f32,
+            (self.r[1] as f64 + bh / 2.0 - (y - self.vy) / self.mpp) as f32,
+        ]
+    }
+
+    fn to_world(&self, p: (f32, f32)) -> (f64, f64) {
+        let (bw, bh) = (
+            (self.r[2] - self.r[0]) as f64,
+            (self.r[3] - self.r[1]) as f64,
+        );
+        (
+            self.vx + (p.0 as f64 - self.r[0] as f64 - bw / 2.0) * self.mpp,
+            self.vy - (p.1 as f64 - self.r[1] as f64 - bh / 2.0) * self.mpp,
+        )
+    }
+
+    fn inside(&self, p: (f32, f32)) -> bool {
+        p.0 >= self.r[0] && p.0 <= self.r[2] && p.1 >= self.r[1] && p.1 <= self.r[3]
+    }
+}
+
+fn army_color(army: u8) -> [f32; 4] {
+    match army {
+        1 => [0.85, 0.12, 0.1, 1.0],
+        2 => [0.1, 0.3, 0.9, 1.0],
+        _ => [0.3, 0.3, 0.3, 1.0],
+    }
+}
+
+/// The selection's colour (magenta reads on every map's yellows, greens and blues).
+const YELLOW: [f32; 4] = [0.95, 0.0, 0.85, 1.0];
+const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+const CLOUDS: [&str; 7] = [
+    "Clear",
+    "Good",
+    "Hazy",
+    "Poor",
+    "Blind",
+    "Rain/Snow",
+    "Thunderstorm",
+];
+const SKILLS: [&str; 4] = ["Rookie", "Average", "Veteran", "Ace"];
+const KINDS: [&str; 4] = ["NORMFLY", "TAKEOFF", "LANDING", "GATTACK"];
+
+impl Menu {
+    /// A label on the map: text on a light backdrop.
+    fn map_label(&mut self, x: f32, y: f32, s: &str, c: [f32; 4]) {
+        let w = self.hud.text_width(s) * self.fs;
+        let h = self.elh();
+        self.hud.rect(
+            x - 2.0,
+            y - 1.0,
+            x + w + 2.0,
+            y + h + 1.0,
+            [1.0, 1.0, 1.0, 0.75],
+        );
+        self.et(x, y, s, c);
+    }
+
+    /// The editor's text, at its scale.
+    fn et(&mut self, x: f32, y: f32, s: &str, c: [f32; 4]) {
+        self.hud.text_sized(x, y, s, self.fs, c);
+    }
+
+    fn elh(&self) -> f32 {
+        self.hud.line_height() * self.fs
+    }
+
+    /// A button at the editor's scale (the look-and-feel's bevel, as `Menu::button`).
+    fn eb(&mut self, x: f32, y: f32, w: f32, label: &str) -> bool {
+        let h = self.elh() + 8.0;
+        let (cx, cy) = self.cursor;
+        let hover = cx >= x && cx <= x + w && cy >= y && cy <= y + h;
+        let c = if hover {
+            [0.96, 0.86, 0.56, 1.0]
+        } else {
+            [0.86, 0.87, 0.88, 1.0]
+        };
+        self.hud.rect(x, y, x + w, y + h, [0.25, 0.27, 0.3, 1.0]);
+        self.hud.rect(x + 1.0, y + 1.0, x + w - 1.0, y + h - 1.0, c);
+        let mut text = label.to_owned();
+        while self.hud.text_width(&text) * self.fs > w - 6.0 && text.chars().count() > 2 {
+            text.pop();
+        }
+        let tw = self.hud.text_width(&text) * self.fs;
+        let d = if hover { 1.0 } else { 0.0 };
+        self.hud
+            .text_sized(x + (w - tw) * 0.5 + d, y + 4.0 + d, &text, self.fs, BLACK);
+        hover && self.clicked
+    }
+
+    pub(super) fn open_builder(&mut self) {
+        if self.editor.is_none() {
+            self.editor = Some(Editor::new(&self.vfs, &self.root));
+        }
+        self.scroll = [0; 3];
+        self.screen = Screen::Builder;
+    }
+
+    /// Loads a mission (or a new one) into the editor, with its map's picture.
+    fn builder_load(&mut self, e: &mut Editor, doc: MissionDoc, path: Option<PathBuf>) {
+        let (world, image) = crate::briefing::map_picture(&self.vfs, doc.map(), MAP2D);
+        if let Some(img) = &image {
+            self.hud.blit_image("map2d", img);
+            self.atlas_dirty = true;
+        }
+        e.world = world;
+        e.map_px = image.as_ref().map_or((0, 0), |i| (i.width, i.height));
+        e.view = (world.0 / 2.0, world.1 / 2.0, world.0.max(world.1));
+        // Start on the flights, when there are any.
+        let pts: Vec<(f64, f64)> = doc
+            .wings
+            .iter()
+            .flat_map(|w| w.way.iter().map(|p| (p.x, p.y)))
+            .collect();
+        if !pts.is_empty() {
+            let (x0, x1) = pts
+                .iter()
+                .fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.0), a.1.max(p.0)));
+            let (y0, y1) = pts
+                .iter()
+                .fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.1), a.1.max(p.1)));
+            e.view = (
+                (x0 + x1) / 2.0,
+                (y0 + y1) / 2.0,
+                ((x1 - x0).max(y1 - y0) * 1.4).max(20_000.0),
+            );
+        }
+        let (name, description) = match &path {
+            Some(p) => {
+                let props = properties_file(&p.with_extension(""), &crate::menu::language());
+                (
+                    props.get("Name").cloned().unwrap_or_else(|| {
+                        p.file_stem()
+                            .map_or(String::new(), |s| s.to_string_lossy().into_owned())
+                    }),
+                    props.get("Description").cloned().unwrap_or_default(),
+                )
+            }
+            None => ("New mission".into(), String::new()),
+        };
+        e.doc = doc;
+        e.path = path;
+        e.name = name;
+        e.description = description;
+        e.dirty = false;
+        e.sel = Sel::None;
+        e.adding = false;
+        e.start = false;
+        e.tab = Tab::Mission;
+        e.note.clear();
+    }
+
+    pub(super) fn draw_builder(&mut self, w: f32, h: f32) {
+        let Some(mut e) = self.editor.take() else {
+            self.screen = Screen::Main;
+            return;
+        };
+        self.fs = (h / 1100.0).clamp(0.5, 0.8);
+        self.hud.rect(0.0, 0.0, w, h, [0.62, 0.65, 0.66, 1.0]);
+        if e.start {
+            self.builder_start(&mut e, w, h);
+            if self.keys.contains(&KeyCode::Escape) {
+                self.screen = Screen::Main;
+            }
+        } else {
+            self.builder_edit(&mut e, w, h);
+        }
+        // Leaving keeps the editor (and its document) for the next visit.
+        self.editor = Some(e);
+    }
+
+    /// The first page: a map for a new mission, or a mission to open.
+    fn builder_start(&mut self, e: &mut Editor, w: f32, h: f32) {
+        let lh = self.elh() + 4.0;
+        self.et(24.0, 16.0, "Mission Editor", BLACK);
+        let col = ((w - 72.0) / 2.0).max(200.0);
+        let rows = (((h - 150.0) / lh) as usize).max(4);
+        self.et(24.0, 52.0, "New mission on the map:", BLACK);
+        let titles: Vec<String> = e.maps.iter().map(|m| m.0.clone()).collect();
+        if let Some(i) = self.list(24.0, 80.0, col, rows, &titles, e.map_sel, 0) {
+            e.map_sel = i;
+        }
+        let x2 = 48.0 + col;
+        self.et(x2, 52.0, "Open a mission:", BLACK);
+        let root = self.root.join("Missions");
+        let names: Vec<String> = e
+            .files
+            .iter()
+            .map(|p| {
+                p.strip_prefix(&root)
+                    .unwrap_or(p)
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        if let Some(i) = self.list(x2, 80.0, col, rows, &names, e.file_sel, 1) {
+            e.file_sel = i;
+        }
+        let by = 80.0 + lh * rows as f32 + 16.0;
+        if self.eb(24.0, by, 160.0, "New") {
+            if let Some((_, map)) = e.maps.get(e.map_sel).cloned() {
+                self.builder_load(e, MissionDoc::new(&map), None);
+            }
+        }
+        if self.eb(x2, by, 160.0, "Open") {
+            if let Some(p) = e.files.get(e.file_sel).cloned() {
+                match std::fs::read(&p) {
+                    Ok(d) => self.builder_load(e, MissionDoc::parse(&d), Some(p)),
+                    Err(err) => e.note = format!("{}: {err}", p.display()),
+                }
+            }
+        }
+        if self.eb(w - 184.0, by, 160.0, &self.s("main.info", "Main Menu")) {
+            self.screen = Screen::Main;
+        }
+        if !e.note.is_empty() {
+            let n = e.note.clone();
+            self.et(24.0, h - 28.0, &n, [0.5, 0.0, 0.0, 1.0]);
+        }
+    }
+
+    fn builder_edit(&mut self, e: &mut Editor, w: f32, h: f32) {
+        let bar = self.elh() + 18.0;
+        // The tool bar.
+        let mut x = 8.0;
+        let mut tool = |m: &mut Menu, label: &str, width: f32| {
+            let hit = m.eb(x, 4.0, width, label);
+            x += width + 6.0;
+            hit
+        };
+        let new = tool(self, "Close", 80.0);
+        let save = tool(self, "Save", 80.0);
+        let fly = tool(self, "Fly", 80.0);
+        let menu = tool(self, "Main Menu", 120.0);
+        let title = format!(
+            "{}{}  ({})",
+            e.name,
+            if e.dirty { " *" } else { "" },
+            e.doc.map()
+        );
+        self.et(x + 12.0, 10.0, &title, BLACK);
+        if new {
+            e.start = true;
+            e.files = mission_files(&self.root);
+            return;
+        }
+        if menu {
+            self.screen = Screen::Main;
+        }
+        if save || fly {
+            match e.save(&self.root) {
+                Ok(p) => {
+                    e.note = format!("saved {}", p.display());
+                    e.files = mission_files(&self.root);
+                    if fly {
+                        self.launch(&["--mission".into(), p.to_string_lossy().into_owned()]);
+                    }
+                }
+                Err(err) => e.note = format!("cannot save: {err}"),
+            }
+        }
+        let status_h = self.elh() + 8.0;
+        let panel = (w * 0.38).clamp(290.0, 440.0);
+        let view = self.builder_map(e, [0.0, bar, w - panel, h - status_h]);
+        self.builder_panel(e, w - panel, bar, panel, h - bar - status_h, view);
+        self.builder_keys(e);
+        // The status line: the cursor's position and what clicks do.
+        let mut s = String::new();
+        if view.inside(self.cursor) {
+            let (x, y) = view.to_world(self.cursor);
+            s = format!("{:.0} m, {:.0} m   ", x, y);
+        }
+        s += &if e.adding {
+            match e.tab {
+                Tab::Air => "click: add a waypoint after the selected one   Esc: done".to_owned(),
+                Tab::Ground => "click: add a road point   Esc: done".to_owned(),
+                Tab::Objects => "click: place the object   Esc: done".to_owned(),
+                Tab::Targets => "click: place the objective (on a flight or column for those about one)   Esc: done".to_owned(),
+                Tab::Mission => String::new(),
+            }
+        } else {
+            "click: select   drag: move or pan   wheel: zoom   Del: delete".to_owned()
+        };
+        if !e.note.is_empty() {
+            s = format!("{s}   | {}", e.note);
+        }
+        self.et(8.0, h - status_h + 3.0, &s, BLACK);
+    }
+
+    /// The map box: the picture, flights, columns, objects and objectives, and mouse handling.
+    fn builder_map(&mut self, e: &mut Editor, r: [f32; 4]) -> View {
+        self.hud
+            .rect(r[0], r[1], r[2], r[3], [0.12, 0.16, 0.2, 1.0]);
+        let bw = (r[2] - r[0]) as f64;
+        let (mut vx, mut vy, mut span) = e.view;
+        let cur = self.cursor;
+        let inside = cur.0 >= r[0] && cur.0 <= r[2] && cur.1 >= r[1] && cur.1 <= r[3];
+        let max_span = e.world.0.max(e.world.1) * 1.5;
+        if inside && self.wheel != 0.0 {
+            // Zoom about the cursor.
+            let before = View {
+                r,
+                vx,
+                vy,
+                mpp: span / bw,
+            }
+            .to_world(cur);
+            span = (span * 0.8f64.powf(self.wheel as f64)).clamp(500.0, max_span);
+            let after = View {
+                r,
+                vx,
+                vy,
+                mpp: span / bw,
+            }
+            .to_world(cur);
+            vx += before.0 - after.0;
+            vy += before.1 - after.1;
+        }
+        let mpp = span / bw;
+        if e.panning && self.held {
+            vx -= (cur.0 - self.last_cursor.0) as f64 * mpp;
+            vy += (cur.1 - self.last_cursor.1) as f64 * mpp;
+        }
+        vx = vx.clamp(0.0, e.world.0);
+        vy = vy.clamp(0.0, e.world.1);
+        e.view = (vx, vy, span);
+        let v = View { r, vx, vy, mpp };
+        // The picture.
+        let (bh, wx0, wx1) = (
+            (r[3] - r[1]) as f64,
+            (vx - bw / 2.0 * mpp).max(0.0),
+            (vx + bw / 2.0 * mpp).min(e.world.0),
+        );
+        let wy0 = (vy - bh / 2.0 * mpp).max(0.0);
+        let wy1 = (vy + bh / 2.0 * mpp).min(e.world.1);
+        if e.map_px.0 > 0 && wx0 < wx1 && wy0 < wy1 {
+            let (tw, th) = (e.map_px.0 as f64 / e.world.0, e.map_px.1 as f64 / e.world.1);
+            let src = [
+                (wx0 * tw) as f32,
+                ((e.world.1 - wy1) * th) as f32,
+                ((wx1 - wx0) * tw) as f32,
+                ((wy1 - wy0) * th) as f32,
+            ];
+            let a = v.to_screen(wx0, wy1);
+            let c = v.to_screen(wx1, wy0);
+            self.hud
+                .image("map2d", src, a[0], a[1], c[0], c[1], [1.0; 4]);
+        }
+        // A 10 km grid when zoomed in.
+        if span < 200_000.0 {
+            let step = if span < 30_000.0 { 1_000.0 } else { 10_000.0 };
+            let grid = [1.0, 1.0, 1.0, 0.18];
+            let mut gx = (wx0 / step).ceil() * step;
+            while gx < wx1 {
+                let a = v.to_screen(gx, wy0);
+                let c = v.to_screen(gx, wy1);
+                self.hud.line(a, c, 1.0, grid);
+                gx += step;
+            }
+            let mut gy = (wy0 / step).ceil() * step;
+            while gy < wy1 {
+                let a = v.to_screen(wx0, gy);
+                let c = v.to_screen(wx1, gy);
+                self.hud.line(a, c, 1.0, grid);
+                gy += step;
+            }
+        }
+        self.builder_draw_items(e, &v);
+        // Mouse: select, drag, pan, add.
+        if self.clicked && inside && e.focus.is_some() {
+            e.focus = None;
+        }
+        if self.clicked && inside {
+            let hit = self.builder_hit(e, &v, cur);
+            if e.adding {
+                self.builder_add(e, &v, cur, hit);
+            } else if let Some(h) = hit {
+                e.sel = h;
+                e.dragging = matches!(
+                    h,
+                    Sel::Wing(_, Some(_))
+                        | Sel::Chief(_, Some(_))
+                        | Sel::Static(_)
+                        | Sel::Target(_)
+                )
+                .then_some(h);
+                e.tab = match h {
+                    Sel::Wing(..) => Tab::Air,
+                    Sel::Chief(..) => Tab::Ground,
+                    Sel::Static(_) => Tab::Objects,
+                    Sel::Target(_) => Tab::Targets,
+                    Sel::None => e.tab,
+                };
+            } else {
+                e.panning = true;
+            }
+        }
+        if !self.held {
+            e.dragging = None;
+            e.panning = false;
+        }
+        if let Some(d) = e.dragging {
+            if self.held && cur != self.last_cursor {
+                let (x, y) = v.to_world(cur);
+                let (x, y) = (x.clamp(0.0, e.world.0), y.clamp(0.0, e.world.1));
+                match d {
+                    Sel::Wing(i, Some(j)) => {
+                        if let Some(p) = e.doc.wings.get_mut(i).and_then(|w| w.way.get_mut(j)) {
+                            (p.x, p.y) = (x, y);
+                        }
+                    }
+                    Sel::Chief(i, Some(j)) => {
+                        if let Some(p) = e.doc.chiefs.get_mut(i).and_then(|c| c.road.get_mut(j)) {
+                            (p.x, p.y) = (x, y);
+                        }
+                    }
+                    Sel::Static(i) => {
+                        if let Some(s) = e.doc.statics.get_mut(i) {
+                            (s.x, s.y) = (x, y);
+                        }
+                    }
+                    Sel::Target(i) => {
+                        let mut t = e.targets();
+                        if let Some(t) = t.get_mut(i) {
+                            (t.x, t.y) = (x, y);
+                        }
+                        e.set_targets(&t);
+                    }
+                    _ => {}
+                }
+                e.dirty = true;
+            }
+        }
+        v
+    }
+
+    fn builder_draw_items(&mut self, e: &Editor, v: &View) {
+        let r = v.r;
+        let isz = 18.0;
+        let in_box = |p: [f32; 2]| p[0] >= r[0] && p[0] <= r[2] && p[1] >= r[1] && p[1] <= r[3];
+        let lh = self.elh();
+        // Objectives: their area, or a ring on what they are about.
+        for (i, t) in e.targets().iter().enumerate() {
+            let q = v.to_screen(t.x, t.y);
+            let sel = e.sel == Sel::Target(i);
+            let c = if sel { YELLOW } else { [0.1, 0.8, 0.2, 1.0] };
+            if area_kind(t.kind) {
+                let rad = (t.radius / v.mpp) as f32;
+                if rad > 3.0 && rad < 4000.0 {
+                    self.hud.circle(q, rad, 2.0, c);
+                }
+            }
+            if in_box(q) {
+                let icon = crate::briefing::ICONS[4 + t.kind.min(8) as usize];
+                let hs = isz / 2.0 + 2.0;
+                self.hud.image(
+                    &format!("i_{icon}"),
+                    [0.0, 0.0, 1e4, 1e4],
+                    q[0] - hs,
+                    q[1] - hs,
+                    q[0] + hs,
+                    q[1] + hs,
+                    c,
+                );
+            }
+        }
+        // Columns.
+        for (i, c) in e.doc.chiefs.iter().enumerate() {
+            let sel = matches!(e.sel, Sel::Chief(k, _) if k == i);
+            let col = if sel { YELLOW } else { army_color(c.army()) };
+            let pts: Vec<[f32; 2]> = c.road.iter().map(|p| v.to_screen(p.x, p.y)).collect();
+            for s in pts.windows(2) {
+                if let Some((a, b)) = crate::briefing::clip(s[0], s[1], r) {
+                    self.hud.line(a, b, 2.0, col);
+                }
+            }
+            for (j, q) in pts.iter().enumerate() {
+                if in_box(*q) {
+                    let big = e.sel == Sel::Chief(i, Some(j));
+                    let s = if big { 5.0 } else { 3.0 };
+                    self.hud.rect(q[0] - s, q[1] - s, q[0] + s, q[1] + s, col);
+                }
+            }
+            if let Some(q) = pts.first().filter(|q| in_box(**q)) {
+                let label = c.kind().rsplit('.').next().unwrap_or("").to_owned();
+                self.map_label(q[0] + 8.0, q[1] - lh / 2.0, &label, col);
+            }
+        }
+        // Objects: a square with a tick along the heading.
+        for (i, s) in e.doc.statics.iter().enumerate() {
+            let q = v.to_screen(s.x, s.y);
+            if !in_box(q) {
+                continue;
+            }
+            let sel = e.sel == Sel::Static(i);
+            let col = if sel {
+                YELLOW
+            } else {
+                army_color(s.army as u8)
+            };
+            let z = if sel { 5.0 } else { 3.5 };
+            self.hud.rect(q[0] - z, q[1] - z, q[0] + z, q[1] + z, col);
+            let a = s.yaw.to_radians();
+            let t = [
+                q[0] + (a.cos() * 10.0) as f32,
+                q[1] + (a.sin() * 10.0) as f32,
+            ];
+            self.hud.line(q, t, 2.0, col);
+            if sel || v.mpp < 15.0 {
+                let label = s.class.rsplit('$').next().unwrap_or("").to_owned();
+                self.map_label(q[0] + 8.0, q[1] - lh / 2.0, &label, col);
+            }
+        }
+        // Flights: their routes with the waypoint icons, the name at the first.
+        let player = e.doc.player().map(str::to_owned);
+        for (i, w) in e.doc.wings.iter().enumerate() {
+            let sel = matches!(e.sel, Sel::Wing(k, _) if k == i);
+            let col = if sel {
+                YELLOW
+            } else {
+                army_color(Editor::wing_army(w))
+            };
+            let pts: Vec<[f32; 2]> = w.way.iter().map(|p| v.to_screen(p.x, p.y)).collect();
+            for s in pts.windows(2) {
+                if let Some((a, b)) = crate::briefing::clip(s[0], s[1], r) {
+                    self.hud.line(a, b, if sel { 3.0 } else { 2.0 }, col);
+                }
+            }
+            for (j, (p, q)) in w.way.iter().zip(&pts).enumerate() {
+                if !in_box(*q) {
+                    continue;
+                }
+                let icon = match p.base() {
+                    "TAKEOFF" => "takeoff",
+                    "LANDING" => "landing",
+                    "GATTACK" => "gattack",
+                    _ => "normfly",
+                };
+                let big = e.sel == Sel::Wing(i, Some(j));
+                let hs = if big { isz * 0.75 } else { isz / 2.0 };
+                self.hud.image(
+                    &format!("i_{icon}"),
+                    [0.0, 0.0, 1e4, 1e4],
+                    q[0] - hs,
+                    q[1] - hs,
+                    q[0] + hs,
+                    q[1] + hs,
+                    col,
+                );
+                // A link to the waypoint's target.
+                if let Some((name, k)) = p.target() {
+                    let to = e
+                        .doc
+                        .wings
+                        .iter()
+                        .find(|x| x.name == name)
+                        .and_then(|x| x.way.get(k as usize).map(|p| (p.x, p.y)))
+                        .or_else(|| {
+                            e.doc
+                                .chiefs
+                                .iter()
+                                .find(|c| c.name == name)
+                                .and_then(|c| c.road.first().map(|p| (p.x, p.y)))
+                        })
+                        .or_else(|| {
+                            e.doc
+                                .statics
+                                .iter()
+                                .find(|s| s.name == name)
+                                .map(|s| (s.x, s.y))
+                        });
+                    if let Some(t) = to {
+                        let b = v.to_screen(t.0, t.1);
+                        if let Some((a, b)) = crate::briefing::clip(*q, b, r) {
+                            self.hud.line(a, b, 1.0, [1.0, 1.0, 1.0, 0.7]);
+                        }
+                    }
+                }
+            }
+            if let Some(q) = pts.first().filter(|q| in_box(**q)) {
+                let mut label = format!(
+                    "{} {}x{}",
+                    w.name,
+                    w.planes(),
+                    w.class().trim_start_matches("air.")
+                );
+                if player.as_deref() == Some(&w.name) {
+                    label += " (player)";
+                }
+                self.map_label(q[0] + 12.0, q[1] - lh, &label, col);
+            }
+        }
+    }
+
+    /// What is under the cursor: waypoints and road points first, then objects and objectives.
+    fn builder_hit(&self, e: &Editor, v: &View, p: (f32, f32)) -> Option<Sel> {
+        let near = |q: [f32; 2], d: f32| (q[0] - p.0).powi(2) + (q[1] - p.1).powi(2) <= d * d;
+        // The selected flight's waypoints win.
+        if let Sel::Wing(i, _) = e.sel {
+            if let Some(w) = e.doc.wings.get(i) {
+                for (j, q) in w.way.iter().enumerate().rev() {
+                    if near(v.to_screen(q.x, q.y), 9.0) {
+                        return Some(Sel::Wing(i, Some(j)));
+                    }
+                }
+            }
+        }
+        for (i, w) in e.doc.wings.iter().enumerate().rev() {
+            for (j, q) in w.way.iter().enumerate().rev() {
+                if near(v.to_screen(q.x, q.y), 9.0) {
+                    return Some(Sel::Wing(i, Some(j)));
+                }
+            }
+        }
+        for (i, c) in e.doc.chiefs.iter().enumerate().rev() {
+            for (j, q) in c.road.iter().enumerate().rev() {
+                if near(v.to_screen(q.x, q.y), 7.0) {
+                    return Some(Sel::Chief(i, Some(j)));
+                }
+            }
+        }
+        for (i, s) in e.doc.statics.iter().enumerate().rev() {
+            if near(v.to_screen(s.x, s.y), 7.0) {
+                return Some(Sel::Static(i));
+            }
+        }
+        for (i, t) in e.targets().iter().enumerate().rev() {
+            if near(v.to_screen(t.x, t.y), 11.0) {
+                return Some(Sel::Target(i));
+            }
+        }
+        None
+    }
+
+    /// A click in adding mode.
+    fn builder_add(&mut self, e: &mut Editor, v: &View, cur: (f32, f32), hit: Option<Sel>) {
+        let (x, y) = v.to_world(cur);
+        match e.tab {
+            Tab::Air => {
+                let Sel::Wing(i, j) = e.sel else {
+                    e.note = "choose an aircraft and press New flight first".into();
+                    return;
+                };
+                let Some(w) = e.doc.wings.get_mut(i) else {
+                    return;
+                };
+                let after = j.unwrap_or(w.way.len().saturating_sub(1));
+                let prev = w.way.get(after);
+                let (z, speed) = prev
+                    .filter(|p| p.z > 0.0)
+                    .map_or((500.0, 300.0), |p| (p.z, p.speed.max(200.0)));
+                let mut p = WayPoint {
+                    kind: "NORMFLY".into(),
+                    x,
+                    y,
+                    z,
+                    speed,
+                    tail: "&0".into(),
+                    extra: vec![],
+                };
+                // A click on another flight's or a column's point makes it this waypoint's target.
+                match hit {
+                    Some(Sel::Wing(k, Some(n))) if k != i => {
+                        let name = e.doc.wings[k].name.clone();
+                        p.set_target(Some((&name, n as u32)));
+                    }
+                    Some(Sel::Chief(k, _)) => {
+                        let name = e.doc.chiefs[k].name.clone();
+                        p.kind = "GATTACK".into();
+                        p.set_target(Some((&name, 0)));
+                    }
+                    Some(Sel::Static(k)) => {
+                        let name = e.doc.statics[k].name.clone();
+                        p.kind = "GATTACK".into();
+                        p.set_target(Some((&name, 0)));
+                    }
+                    _ => {}
+                }
+                let w = &mut e.doc.wings[i];
+                let at = if w.way.is_empty() { 0 } else { after + 1 };
+                w.way.insert(at, p);
+                e.sel = Sel::Wing(i, Some(at));
+            }
+            Tab::Ground => {
+                let Sel::Chief(i, j) = e.sel else {
+                    e.note = "choose a type and press New column first".into();
+                    return;
+                };
+                let Some(c) = e.doc.chiefs.get_mut(i) else {
+                    return;
+                };
+                let after = j.unwrap_or(c.road.len().saturating_sub(1));
+                let at = if c.road.is_empty() { 0 } else { after + 1 };
+                c.road.insert(
+                    at,
+                    RoadDoc {
+                        x,
+                        y,
+                        z: 120.0,
+                        tail: String::new(),
+                    },
+                );
+                e.sel = Sel::Chief(i, Some(at));
+            }
+            Tab::Objects => {
+                let Some((_, class)) = e
+                    .static_types
+                    .get(e.static_cat)
+                    .and_then(|c| c.1.get(e.static_pick))
+                    .cloned()
+                else {
+                    return;
+                };
+                let tail = if class.starts_with("vehicles.planes.") {
+                    format!("0.0 {} 1 1.0 null 1", if e.army == 2 { "de" } else { "ru" })
+                } else if class.starts_with("ships.") {
+                    "0.0 0 2 1.0".into()
+                } else if class.starts_with("vehicles.artillery.") {
+                    "0.0 0 2 1".into()
+                } else {
+                    "0.0".into()
+                };
+                let name = e.doc.free_static_name();
+                e.doc.statics.push(StaticDoc {
+                    name,
+                    class,
+                    army: e.army as i32,
+                    x,
+                    y,
+                    yaw: e.static_yaw,
+                    tail,
+                });
+                e.sel = Sel::Static(e.doc.statics.len() - 1);
+            }
+            Tab::Targets => {
+                let kind = e.target_kind;
+                let mut t = TargetLine {
+                    kind,
+                    importance: e.target_importance,
+                    minutes: None,
+                    percent: if kind == 3 { 0 } else { 50 },
+                    land: false,
+                    x,
+                    y,
+                    radius: if area_kind(kind) { 1000.0 } else { 0.0 },
+                    object: None,
+                };
+                if !area_kind(kind) {
+                    let obj = match hit {
+                        Some(Sel::Wing(k, j)) => {
+                            let w = &e.doc.wings[k];
+                            let j = j.unwrap_or(0);
+                            w.way.get(j).map(|p| (w.name.clone(), j as u32, p.x, p.y))
+                        }
+                        Some(Sel::Chief(k, _)) => {
+                            let c = &e.doc.chiefs[k];
+                            c.road.first().map(|p| (c.name.clone(), 0, p.x, p.y))
+                        }
+                        _ => None,
+                    };
+                    let Some(o) = obj else {
+                        e.note = format!(
+                            "{}: click on a flight or a column",
+                            TARGET_KINDS[kind as usize]
+                        );
+                        return;
+                    };
+                    (t.x, t.y) = (o.2, o.3);
+                    t.percent = if matches!(kind, 4 | 5) { 50 } else { 100 };
+                    t.object = Some(o);
+                }
+                let mut all = e.targets();
+                all.push(t);
+                e.set_targets(&all);
+                e.sel = Sel::Target(all.len() - 1);
+            }
+            Tab::Mission => {}
+        }
+        e.dirty = true;
+    }
+
+    /// Keys: Delete removes the selection, Escape ends adding, typing goes to the focused field.
+    fn builder_keys(&mut self, e: &mut Editor) {
+        let keys = std::mem::take(&mut self.keys);
+        let typed = std::mem::take(&mut self.typed);
+        if let Some(f) = e.focus {
+            let text = match f {
+                Field::Name => &mut e.name,
+                Field::Description => &mut e.description,
+            };
+            for c in typed.chars() {
+                if !c.is_control() {
+                    text.push(c);
+                    e.dirty = true;
+                }
+            }
+            for k in &keys {
+                match k {
+                    KeyCode::Backspace => {
+                        text.pop();
+                        e.dirty = true;
+                    }
+                    KeyCode::Enter | KeyCode::NumpadEnter if f == Field::Description => {
+                        text.push('\n');
+                        e.dirty = true;
+                    }
+                    KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape => e.focus = None,
+                    _ => {}
+                }
+            }
+            return;
+        }
+        for k in keys {
+            match k {
+                KeyCode::Escape => {
+                    if e.adding {
+                        e.adding = false;
+                    } else {
+                        e.sel = Sel::None;
+                    }
+                }
+                KeyCode::Delete => self.builder_delete(e, false),
+                _ => {}
+            }
+        }
+    }
+
+    /// Removes the selected waypoint, road point, object or objective; `all`: the whole flight
+    /// or column.
+    fn builder_delete(&mut self, e: &mut Editor, all: bool) {
+        match e.sel {
+            Sel::Wing(i, j) => {
+                let Some(w) = e.doc.wings.get_mut(i) else {
+                    return;
+                };
+                match j {
+                    Some(j) if !all && w.way.len() > 1 => {
+                        w.way.remove(j);
+                        e.sel = Sel::Wing(i, j.checked_sub(1).or(Some(0)));
+                    }
+                    _ => {
+                        let name = w.name.clone();
+                        e.doc.remove_wing(&name);
+                        let mut t = e.targets();
+                        let before = t.len();
+                        t.retain(|t| t.object.as_ref().is_none_or(|o| o.0 != name));
+                        if t.len() != before {
+                            e.set_targets(&t);
+                        }
+                        e.sel = Sel::None;
+                    }
+                }
+            }
+            Sel::Chief(i, j) => {
+                let Some(c) = e.doc.chiefs.get_mut(i) else {
+                    return;
+                };
+                match j {
+                    Some(j) if !all && c.road.len() > 1 => {
+                        c.road.remove(j);
+                        e.sel = Sel::Chief(i, j.checked_sub(1).or(Some(0)));
+                    }
+                    _ => {
+                        e.doc.chiefs.remove(i);
+                        e.sel = Sel::None;
+                    }
+                }
+            }
+            Sel::Static(i) => {
+                if i < e.doc.statics.len() {
+                    e.doc.statics.remove(i);
+                }
+                e.sel = Sel::None;
+            }
+            Sel::Target(i) => {
+                let mut t = e.targets();
+                if i < t.len() {
+                    t.remove(i);
+                    e.set_targets(&t);
+                }
+                e.sel = Sel::None;
+            }
+            Sel::None => return,
+        }
+        e.dirty = true;
+    }
+
+    /// A row: a label, `-`, the value, `+`; returns −1, 0 or 1.
+    fn stepper(&mut self, x: f32, y: f32, w: f32, label: &str, value: &str) -> i32 {
+        self.et(x, y + 5.0, label, BLACK);
+        let bx = x + w - 170.0;
+        let mut d = 0;
+        if self.eb(bx, y, 30.0, "-") {
+            d = -1;
+        }
+        let tw = self.hud.text_width(value) * self.fs;
+        self.et(bx + 30.0 + (110.0 - tw) / 2.0, y + 5.0, value, BLACK);
+        if self.eb(bx + 140.0, y, 30.0, "+") {
+            d = 1;
+        }
+        d
+    }
+
+    /// A text box; returns whether it was clicked.
+    fn text_box(&mut self, x: f32, y: f32, w: f32, h: f32, text: &str, focused: bool) -> bool {
+        self.hud.rect(
+            x,
+            y,
+            x + w,
+            y + h,
+            if focused {
+                [1.0; 4]
+            } else {
+                [0.9, 0.9, 0.88, 1.0]
+            },
+        );
+        let lh = self.elh();
+        let lines = self.wrap(text, (w - 12.0) / self.fs);
+        let rows = ((h - 6.0) / lh).max(1.0) as usize;
+        let skip = lines.len().saturating_sub(rows);
+        let mut ty = y + 3.0;
+        let n = lines.len();
+        for (k, l) in lines.iter().enumerate().skip(skip) {
+            let mut l = l.clone();
+            if focused && k + 1 == n {
+                l.push('_');
+            }
+            self.et(x + 6.0, ty, &l, BLACK);
+            ty += lh;
+        }
+        if lines.is_empty() && focused {
+            self.et(x + 6.0, ty, "_", BLACK);
+        }
+        let (cx, cy) = self.cursor;
+        self.clicked && cx >= x && cx <= x + w && cy >= y && cy <= y + h
+    }
+
+    fn builder_panel(&mut self, e: &mut Editor, x: f32, y: f32, w: f32, h: f32, _v: View) {
+        self.hud.rect(x, y, x + w, y + h, [0.74, 0.76, 0.77, 1.0]);
+        let lh = self.elh() + 10.0;
+        // Tabs.
+        let tabs = [
+            (Tab::Mission, "Mission"),
+            (Tab::Air, "Air"),
+            (Tab::Ground, "Ground"),
+            (Tab::Objects, "Objects"),
+            (Tab::Targets, "Goals"),
+        ];
+        let tw = (w - 12.0) / tabs.len() as f32;
+        for (k, (t, label)) in tabs.iter().enumerate() {
+            let tx = x + 6.0 + tw * k as f32;
+            if e.tab == *t {
+                self.hud.rect(
+                    tx,
+                    y + 4.0,
+                    tx + tw - 2.0,
+                    y + 4.0 + lh,
+                    [1.0, 1.0, 1.0, 0.6],
+                );
+            }
+            if self.eb(tx, y + 4.0, tw - 4.0, label) {
+                e.tab = *t;
+                e.adding = false;
+                self.scroll[2] = 0;
+            }
+        }
+        let x0 = x + 10.0;
+        let iw = w - 20.0;
+        let mut cy = y + lh + 16.0;
+        match e.tab {
+            Tab::Mission => self.builder_mission_tab(e, x0, &mut cy, iw, y + h),
+            Tab::Air => self.builder_air_tab(e, x0, &mut cy, iw, y + h),
+            Tab::Ground => self.builder_ground_tab(e, x0, &mut cy, iw, y + h),
+            Tab::Objects => self.builder_objects_tab(e, x0, &mut cy, iw, y + h),
+            Tab::Targets => self.builder_targets_tab(e, x0, &mut cy, iw, y + h),
+        }
+    }
+
+    fn builder_mission_tab(&mut self, e: &mut Editor, x: f32, cy: &mut f32, w: f32, bottom: f32) {
+        let lh = self.elh() + 14.0;
+        self.et(x, *cy + 5.0, "Name", BLACK);
+        let name = e.name.clone();
+        if self.text_box(
+            x + 80.0,
+            *cy,
+            w - 80.0,
+            lh - 4.0,
+            &name,
+            e.focus == Some(Field::Name),
+        ) {
+            e.focus = Some(Field::Name);
+        }
+        *cy += lh;
+        let d = &mut e.doc;
+        let t = d.get_f64("MAIN", "TIME", 12.0);
+        let tt = format!("{:02}:{:02}", t as u32, ((t.fract()) * 60.0).round() as u32);
+        let s = self.stepper(x, *cy, w, "Time", &tt);
+        if s != 0 {
+            let v = (t + s as f64 * 0.25).rem_euclid(24.0);
+            d.set("MAIN", "TIME", format!("{v}"));
+            e.dirty = true;
+        }
+        *cy += lh;
+        let ymd = |d: &MissionDoc, k: &str, def: f64| d.get_f64("SEASON", k, def) as i32;
+        for (key, label, def, lo, hi) in [
+            ("Year", "Year", 1942, 1930, 1950),
+            ("Month", "Month", 6, 1, 12),
+            ("Day", "Day", 15, 1, 31),
+        ] {
+            let v = ymd(d, key, def as f64);
+            let s = self.stepper(x, *cy, w, label, &v.to_string());
+            if s != 0 {
+                d.set("SEASON", key, (v + s).clamp(lo, hi).to_string());
+                e.dirty = true;
+            }
+            *cy += lh;
+        }
+        let ct = d.get_f64("MAIN", "CloudType", 0.0) as i32;
+        let s = self.stepper(x, *cy, w, "Weather", CLOUDS[ct.clamp(0, 6) as usize]);
+        if s != 0 {
+            d.set("MAIN", "CloudType", (ct + s).clamp(0, 6).to_string());
+            e.dirty = true;
+        }
+        *cy += lh;
+        let ch = d.get_f64("MAIN", "CloudHeight", 1000.0);
+        let s = self.stepper(x, *cy, w, "Clouds at", &format!("{ch:.0} m"));
+        if s != 0 {
+            d.set(
+                "MAIN",
+                "CloudHeight",
+                format!("{:.1}", (ch + s as f64 * 100.0).clamp(500.0, 1500.0)),
+            );
+            e.dirty = true;
+        }
+        *cy += lh;
+        let wd = d.get_f64("WEATHER", "WindDirection", 0.0);
+        let s = self.stepper(x, *cy, w, "Wind from", &format!("{wd:.0}°"));
+        if s != 0 {
+            d.set(
+                "WEATHER",
+                "WindDirection",
+                format!("{:.1}", (wd + s as f64 * 15.0).rem_euclid(360.0)),
+            );
+            e.dirty = true;
+        }
+        *cy += lh;
+        let ws = d.get_f64("WEATHER", "WindSpeed", 0.0);
+        let s = self.stepper(x, *cy, w, "Wind", &format!("{ws:.0} m/s"));
+        if s != 0 {
+            d.set(
+                "WEATHER",
+                "WindSpeed",
+                format!("{:.1}", (ws + s as f64).clamp(0.0, 15.0)),
+            );
+            e.dirty = true;
+        }
+        *cy += lh;
+        let p = d.player().unwrap_or("none (dogfight)").to_owned();
+        self.et(x, *cy + 5.0, &format!("Player flight: {p}"), BLACK);
+        *cy += lh;
+        self.et(x, *cy, "Briefing", BLACK);
+        *cy += self.elh() + 4.0;
+        let desc = e.description.clone();
+        let bh = (bottom - *cy - 10.0).max(60.0);
+        if self.text_box(x, *cy, w, bh, &desc, e.focus == Some(Field::Description)) {
+            e.focus = Some(Field::Description);
+        }
+    }
+
+    fn army_toggle(&mut self, e: &mut Editor, x: f32, cy: &mut f32, w: f32) -> bool {
+        let lh = self.elh() + 14.0;
+        let label = if e.army == 2 {
+            "Side: Blue"
+        } else {
+            "Side: Red"
+        };
+        let hit = self.eb(x, *cy, w, label);
+        if hit {
+            e.army = 3 - e.army.clamp(1, 2);
+            self.scroll[2] = 0;
+        }
+        *cy += lh;
+        hit
+    }
+
+    fn builder_air_tab(&mut self, e: &mut Editor, x: f32, cy: &mut f32, w: f32, bottom: f32) {
+        let lh = self.elh() + 14.0;
+        self.army_toggle(e, x, cy, w);
+        let planes: Vec<usize> = (0..self.planes.len())
+            .filter(|&i| self.planes[i].army == e.army || !(1..=2).contains(&self.planes[i].army))
+            .collect();
+        let names: Vec<String> = planes
+            .iter()
+            .map(|&i| self.planes[i].name.clone())
+            .collect();
+        let cur = planes
+            .iter()
+            .position(|&i| i == e.plane)
+            .unwrap_or(usize::MAX);
+        let rows = 8;
+        if let Some(k) = self.list(x, *cy, w, rows, &names, cur, 2) {
+            e.plane = planes[k];
+        }
+        *cy += (self.elh() + 4.0) * rows as f32 + 10.0;
+        let half = (w - 6.0) / 2.0;
+        if self.eb(x, *cy, half, "New flight") {
+            if let Some(p) = self.planes.get(e.plane) {
+                let class = p.class.clone();
+                let weapons = self
+                    .qmb_weapons(&class)
+                    .first()
+                    .cloned()
+                    .unwrap_or("default".into());
+                let name = e.doc.free_wing_name(Editor::regiment(e.army));
+                e.doc.wings.push(WingDoc {
+                    name,
+                    lines: vec![
+                        ("Planes".into(), "2".into()),
+                        ("Skill".into(), "1".into()),
+                        ("Class".into(), class),
+                        ("Fuel".into(), "100".into()),
+                        ("weapons".into(), weapons),
+                    ],
+                    way: Vec::new(),
+                });
+                e.sel = Sel::Wing(e.doc.wings.len() - 1, None);
+                e.adding = true;
+                e.dirty = true;
+            }
+        }
+        let Sel::Wing(i, j) = e.sel else {
+            *cy += lh;
+            self.et(x, *cy, "Choose an aircraft and press", BLACK);
+            self.et(x, *cy + 20.0, "New flight, then click the route.", BLACK);
+            return;
+        };
+        let label = if e.adding {
+            "Adding points"
+        } else {
+            "Add points"
+        };
+        if self.eb(x + half + 6.0, *cy, half, label) {
+            e.adding = !e.adding;
+        }
+        *cy += lh;
+        if i >= e.doc.wings.len() {
+            e.sel = Sel::None;
+            return;
+        }
+        let name = e.doc.wings[i].name.clone();
+        let is_player = e.doc.player() == Some(name.as_str());
+        if self.eb(
+            x,
+            *cy,
+            half,
+            if is_player {
+                "Player: yes"
+            } else {
+                "Player: no"
+            },
+        ) {
+            e.doc.set_player(if is_player { None } else { Some(&name) });
+            if !is_player {
+                let army = Editor::wing_army(&e.doc.wings[i]);
+                e.doc.set("MAIN", "army", army.to_string());
+            }
+            e.dirty = true;
+        }
+        if self.eb(x + half + 6.0, *cy, half, "Delete flight") {
+            self.builder_delete(e, true);
+            return;
+        }
+        *cy += lh;
+        let w8 = &e.doc.wings[i];
+        let class = w8.class().to_owned();
+        let pretty = self
+            .planes
+            .iter()
+            .find(|p| p.class == class)
+            .map_or(class.clone(), |p| p.name.clone());
+        self.et(x, *cy, &format!("{name}: {pretty}"), BLACK);
+        *cy += self.elh() + 8.0;
+        if self.eb(x, *cy, w, "Use the chosen aircraft") {
+            if let Some(p) = self.planes.get(e.plane) {
+                let c = p.class.clone();
+                let weapons = self
+                    .qmb_weapons(&c)
+                    .first()
+                    .cloned()
+                    .unwrap_or("default".into());
+                let wg = &mut e.doc.wings[i];
+                wg.set("Class", c);
+                wg.set("weapons", weapons);
+                e.dirty = true;
+            }
+        }
+        *cy += lh;
+        let n = e.doc.wings[i].planes() as i32;
+        let s = self.stepper(x, *cy, w, "Planes", &n.to_string());
+        if s != 0 {
+            e.doc.wings[i].set("Planes", (n + s).clamp(1, 4).to_string());
+            e.dirty = true;
+        }
+        *cy += lh;
+        let sk = e.doc.wings[i].skill() as i32;
+        let s = self.stepper(x, *cy, w, "Skill", SKILLS[sk.clamp(0, 3) as usize]);
+        if s != 0 {
+            e.doc.wings[i].set_skill((sk + s).clamp(0, 3) as u8);
+            e.dirty = true;
+        }
+        *cy += lh;
+        let fuel = e.doc.wings[i]
+            .get("Fuel")
+            .and_then(|f| f.parse::<i32>().ok())
+            .unwrap_or(100);
+        let s = self.stepper(x, *cy, w, "Fuel", &format!("{fuel}%"));
+        if s != 0 {
+            e.doc.wings[i].set("Fuel", (fuel + s * 10).clamp(10, 100).to_string());
+            e.dirty = true;
+        }
+        *cy += lh;
+        let loadouts = self.qmb_weapons(&class);
+        let cur_w = e.doc.wings[i]
+            .get("weapons")
+            .unwrap_or("default")
+            .to_owned();
+        let k = loadouts.iter().position(|l| *l == cur_w).unwrap_or(0) as i32;
+        let s = self.stepper(x, *cy, w, "Arms", &cur_w);
+        if s != 0 && !loadouts.is_empty() {
+            let n = loadouts.len() as i32;
+            e.doc.wings[i].set("weapons", loadouts[(k + s).rem_euclid(n) as usize].clone());
+            e.dirty = true;
+        }
+        *cy += lh;
+        let start = e.doc.wings[i]
+            .get("StartTime")
+            .and_then(|f| f.parse::<i32>().ok())
+            .unwrap_or(0);
+        let s = self.stepper(x, *cy, w, "Start after", &format!("{start} min"));
+        if s != 0 {
+            let v = (start + s).max(0);
+            if v == 0 {
+                e.doc.wings[i].remove("StartTime");
+            } else {
+                e.doc.wings[i].set("StartTime", v.to_string());
+            }
+            e.dirty = true;
+        }
+        *cy += lh;
+        // The selected waypoint.
+        let Some(j) = j.filter(|&j| j < e.doc.wings[i].way.len()) else {
+            return;
+        };
+        if *cy + lh * 4.0 > bottom {
+            return;
+        }
+        self.hud.rect(x, *cy, x + w, *cy + 1.0, BLACK);
+        *cy += 6.0;
+        let p = e.doc.wings[i].way[j].clone();
+        let k = KINDS.iter().position(|k| *k == p.base()).unwrap_or(0) as i32;
+        let s = self.stepper(x, *cy, w, &format!("Waypoint {}", j + 1), KINDS[k as usize]);
+        if s != 0 {
+            let kind = KINDS[(k + s).rem_euclid(4) as usize];
+            let q = &mut e.doc.wings[i].way[j];
+            q.kind = kind.to_owned();
+            if matches!(kind, "TAKEOFF" | "LANDING") {
+                (q.z, q.speed) = (0.0, 0.0);
+            } else if q.z == 0.0 {
+                (q.z, q.speed) = (500.0, 300.0);
+            }
+            e.dirty = true;
+        }
+        *cy += lh;
+        if !matches!(p.base(), "TAKEOFF" | "LANDING") {
+            let s = self.stepper(x, *cy, w, "Altitude", &format!("{:.0} m", p.z));
+            if s != 0 {
+                e.doc.wings[i].way[j].z = (p.z + s as f64 * 100.0).clamp(50.0, 15_000.0);
+                e.dirty = true;
+            }
+            *cy += lh;
+            let s = self.stepper(x, *cy, w, "Speed", &format!("{:.0} km/h", p.speed));
+            if s != 0 {
+                e.doc.wings[i].way[j].speed = (p.speed + s as f64 * 10.0).clamp(100.0, 1000.0);
+                e.dirty = true;
+            }
+            *cy += lh;
+        }
+        if let Some((t, k)) = p.target() {
+            self.et(x, *cy + 5.0, &format!("Target: {t} ({})", k + 1), BLACK);
+            if self.eb(x + w - 90.0, *cy, 90.0, "Clear") {
+                e.doc.wings[i].way[j].set_target(None);
+                e.dirty = true;
+            }
+        }
+    }
+
+    fn builder_ground_tab(&mut self, e: &mut Editor, x: f32, cy: &mut f32, w: f32, _bottom: f32) {
+        let lh = self.elh() + 14.0;
+        self.army_toggle(e, x, cy, w);
+        if e.chief_types.is_empty() {
+            return;
+        }
+        e.chief_cat = e.chief_cat.min(e.chief_types.len() - 1);
+        let cat = e.chief_types[e.chief_cat].0.clone();
+        let s = self.stepper(x, *cy, w, "Kind", &cat);
+        if s != 0 {
+            let n = e.chief_types.len() as i32;
+            e.chief_cat = (e.chief_cat as i32 + s).rem_euclid(n) as usize;
+            e.chief_pick = 0;
+            self.scroll[2] = 0;
+        }
+        *cy += lh;
+        let items: Vec<String> = e.chief_types[e.chief_cat]
+            .2
+            .iter()
+            .map(|t| t.split_once('.').map_or(t.clone(), |(_, n)| n.to_owned()))
+            .collect();
+        let rows = 10;
+        if let Some(k) = self.list(x, *cy, w, rows, &items, e.chief_pick, 2) {
+            e.chief_pick = k;
+        }
+        *cy += (self.elh() + 4.0) * rows as f32 + 10.0;
+        let half = (w - 6.0) / 2.0;
+        if self.eb(x, *cy, half, "New column") {
+            let (_, ship, list) = &e.chief_types[e.chief_cat];
+            if let Some(kind) = list.get(e.chief_pick) {
+                let value = if *ship {
+                    format!("{kind} {} 0 2 1.0", e.army)
+                } else {
+                    format!("{kind} {}", e.army)
+                };
+                let name = e.doc.free_chief_name();
+                e.doc.chiefs.push(ChiefDoc {
+                    name,
+                    value,
+                    road: Vec::new(),
+                });
+                e.sel = Sel::Chief(e.doc.chiefs.len() - 1, None);
+                e.adding = true;
+                e.dirty = true;
+            }
+        }
+        let Sel::Chief(i, _) = e.sel else {
+            return;
+        };
+        if i >= e.doc.chiefs.len() {
+            e.sel = Sel::None;
+            return;
+        }
+        let label = if e.adding {
+            "Adding points"
+        } else {
+            "Add points"
+        };
+        if self.eb(x + half + 6.0, *cy, half, label) {
+            e.adding = !e.adding;
+        }
+        *cy += lh;
+        let c = &e.doc.chiefs[i];
+        let text = format!("{}: {}", c.name, c.kind());
+        let army = c.army();
+        self.et(x, *cy + 5.0, &text, BLACK);
+        *cy += lh;
+        if self.eb(x, *cy, half, if army == 2 { "Blue" } else { "Red" }) {
+            e.doc.chiefs[i].set_army(3 - army.clamp(1, 2));
+            e.dirty = true;
+        }
+        if self.eb(x + half + 6.0, *cy, half, "Delete column") {
+            self.builder_delete(e, true);
+            return;
+        }
+        *cy += lh;
+        if e.doc.chiefs[i].road.len() < 2 {
+            self.et(x, *cy, "A column needs two points.", BLACK);
+        }
+    }
+
+    fn builder_objects_tab(&mut self, e: &mut Editor, x: f32, cy: &mut f32, w: f32, _bottom: f32) {
+        let lh = self.elh() + 14.0;
+        self.army_toggle(e, x, cy, w);
+        if e.static_types.is_empty() {
+            return;
+        }
+        e.static_cat = e.static_cat.min(e.static_types.len() - 1);
+        let cat = e.static_types[e.static_cat].0.clone();
+        let s = self.stepper(x, *cy, w, "Kind", &cat);
+        if s != 0 {
+            let n = e.static_types.len() as i32;
+            e.static_cat = (e.static_cat as i32 + s).rem_euclid(n) as usize;
+            e.static_pick = 0;
+            self.scroll[2] = 0;
+        }
+        *cy += lh;
+        let items: Vec<String> = e.static_types[e.static_cat]
+            .1
+            .iter()
+            .map(|t| t.0.clone())
+            .collect();
+        let rows = 10;
+        if let Some(k) = self.list(x, *cy, w, rows, &items, e.static_pick, 2) {
+            e.static_pick = k;
+        }
+        *cy += (self.elh() + 4.0) * rows as f32 + 10.0;
+        let s = self.stepper(x, *cy, w, "Heading", &format!("{:.0}°", e.static_yaw));
+        if s != 0 {
+            e.static_yaw = (e.static_yaw + s as f64 * 15.0).rem_euclid(360.0);
+            if let Sel::Static(i) = e.sel {
+                if let Some(o) = e.doc.statics.get_mut(i) {
+                    o.yaw = e.static_yaw;
+                    e.dirty = true;
+                }
+            }
+        }
+        *cy += lh;
+        let half = (w - 6.0) / 2.0;
+        let label = if e.adding { "Placing" } else { "Place" };
+        if self.eb(x, *cy, half, label) {
+            e.adding = !e.adding;
+        }
+        let Sel::Static(i) = e.sel else {
+            return;
+        };
+        if i >= e.doc.statics.len() {
+            e.sel = Sel::None;
+            return;
+        }
+        if self.eb(x + half + 6.0, *cy, half, "Delete") {
+            self.builder_delete(e, false);
+            return;
+        }
+        *cy += lh;
+        let o = &e.doc.statics[i];
+        let text = format!("{}: {}", o.name, o.class.rsplit('$').next().unwrap_or(""));
+        let army = o.army;
+        self.et(x, *cy + 5.0, &text, BLACK);
+        *cy += lh;
+        if self.eb(x, *cy, half, if army == 2 { "Blue" } else { "Red" }) {
+            e.doc.statics[i].army = 3 - army.clamp(1, 2);
+            e.dirty = true;
+        }
+    }
+
+    fn builder_targets_tab(&mut self, e: &mut Editor, x: f32, cy: &mut f32, w: f32, _bottom: f32) {
+        let lh = self.elh() + 14.0;
+        let kinds: Vec<String> = TARGET_KINDS.iter().map(|s| s.to_string()).collect();
+        let rows = kinds.len();
+        if let Some(k) = self.list(x, *cy, w, rows, &kinds, e.target_kind as usize, 2) {
+            e.target_kind = k as u8;
+        }
+        *cy += (self.elh() + 4.0) * rows as f32 + 10.0;
+        const IMP: [&str; 3] = ["Primary", "Secondary", "Hidden"];
+        let s = self.stepper(
+            x,
+            *cy,
+            w,
+            "Importance",
+            IMP[e.target_importance.min(2) as usize],
+        );
+        if s != 0 {
+            e.target_importance = (e.target_importance as i32 + s).rem_euclid(3) as u8;
+        }
+        *cy += lh;
+        let half = (w - 6.0) / 2.0;
+        let label = if e.adding { "Placing" } else { "Place" };
+        if self.eb(x, *cy, half, label) {
+            e.adding = !e.adding;
+        }
+        let Sel::Target(i) = e.sel else {
+            return;
+        };
+        let mut all = e.targets();
+        if i >= all.len() {
+            e.sel = Sel::None;
+            return;
+        }
+        if self.eb(x + half + 6.0, *cy, half, "Delete") {
+            self.builder_delete(e, false);
+            return;
+        }
+        *cy += lh;
+        let t = all[i].clone();
+        let what = match &t.object {
+            Some((n, ..)) => format!("{}: {n}", TARGET_KINDS[t.kind as usize]),
+            None => TARGET_KINDS[t.kind as usize].to_owned(),
+        };
+        self.et(x, *cy + 5.0, &what, BLACK);
+        *cy += lh;
+        let mut changed = false;
+        let s = self.stepper(x, *cy, w, "Importance", IMP[t.importance.min(2) as usize]);
+        if s != 0 {
+            all[i].importance = (t.importance as i32 + s).rem_euclid(3) as u8;
+            changed = true;
+        }
+        *cy += lh;
+        if area_kind(t.kind) {
+            let s = self.stepper(x, *cy, w, "Radius", &format!("{:.0} m", t.radius));
+            if s != 0 {
+                all[i].radius = (t.radius + s as f64 * 100.0).clamp(100.0, 3000.0);
+                changed = true;
+            }
+            *cy += lh;
+        }
+        if t.kind != 3 {
+            let s = self.stepper(x, *cy, w, "Share", &format!("{}%", t.percent));
+            if s != 0 {
+                all[i].percent = (t.percent as i32 + s * 10).clamp(0, 100) as u32;
+                changed = true;
+            }
+            *cy += lh;
+        } else if self.eb(
+            x,
+            *cy,
+            w,
+            if t.land {
+                "Land there: yes"
+            } else {
+                "Land there: no"
+            },
+        ) {
+            all[i].land = !t.land;
+            changed = true;
+        }
+        if t.kind == 3 {
+            *cy += lh;
+        }
+        let m = t.minutes.unwrap_or(0) as i32;
+        let s = self.stepper(
+            x,
+            *cy,
+            w,
+            "Time limit",
+            &if m == 0 {
+                "none".to_owned()
+            } else {
+                format!("{m} min")
+            },
+        );
+        if s != 0 {
+            let v = (m + s * 5).clamp(0, 720);
+            all[i].minutes = (v > 0).then_some(v as u32);
+            changed = true;
+        }
+        if changed {
+            e.set_targets(&all);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn objective_lines() {
+        for line in [
+            "1 0 0 0 250 131683 84266 900",
+            "0 2 0 0 1000 136017 86795 0 1 IJN_AG_763z11 135929 87051",
+            "3 0 1 330 501 286523 30161 3000",
+        ] {
+            assert_eq!(target_text(&parse_target(line)), line);
+        }
+        let t = parse_target("3 0 1 330 501 286523 30161 3000");
+        assert_eq!((t.minutes, t.percent, t.land), (Some(330), 50, true));
+        // What the runtime reads back.
+        let m = il2_formats::mission::Mission::parse(
+            format!("[Target]\n  {}\n", target_text(&t)).as_bytes(),
+        );
+        assert_eq!(m.objectives[0].timeout, Some(330));
+        assert!(m.objectives[0].land);
+    }
+
+    #[test]
+    fn names_and_escapes() {
+        assert_eq!(file_stem(" My mission! "), "My_mission_");
+        assert_eq!(escape("a\nb ä"), "a\\nb \\u00e4");
+        let p = il2_formats::properties::parse(
+            format!("Description {}\n", escape("x\ny ä")).as_bytes(),
+        );
+        assert_eq!(p.get("Description").map(String::as_str), Some("x\ny ä"));
+    }
+}

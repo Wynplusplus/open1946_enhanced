@@ -130,7 +130,39 @@ pub fn load(vfs: &Vfs, root: &Path, path: &str, text: String, career: bool, fit:
     let data = std::fs::read(&file).unwrap_or_default();
     let m = Mission::parse(&data);
     let mis = SectFile::parse(&data);
-    let ini_path = format!("maps/{}", m.map);
+    let (world, image) = map_picture(vfs, &m.map, fit);
+    let map_px = image.as_ref().map_or((0, 0), |i| (i.width, i.height));
+    let path_pts = route(&m, &mis);
+    let tg = targets(&m);
+    // Start on the route and the objectives, with a margin.
+    let xs = path_pts.iter().map(|p| p.x).chain(tg.iter().map(|t| t.x));
+    let ys = path_pts.iter().map(|p| p.y).chain(tg.iter().map(|t| t.y));
+    let (x0, x1) = xs.fold((f64::MAX, f64::MIN), |a, v| (a.0.min(v), a.1.max(v)));
+    let (y0, y1) = ys.fold((f64::MAX, f64::MIN), |a, v| (a.0.min(v), a.1.max(v)));
+    let view = if x0 <= x1 {
+        let span = (x1 - x0).max(y1 - y0).max(20_000.0) * 1.3;
+        ((x0 + x1) / 2.0, (y0 + y1) / 2.0, span)
+    } else {
+        (world.0 / 2.0, world.1 / 2.0, world.0.max(world.1))
+    };
+    Brief {
+        mission: path.to_owned(),
+        career,
+        dgen: false,
+        text,
+        world,
+        image,
+        map_px,
+        path: path_pts,
+        targets: tg,
+        view,
+    }
+}
+
+/// A map's world size (metres, from its height map's pixels) and its `[MAP2D]` picture at the
+/// scale nearest `fit`, scaled to fit a `fit`×`fit` square.
+pub fn map_picture(vfs: &Vfs, map: &str, fit: u32) -> ((f64, f64), Option<il2_render::Image>) {
+    let ini_path = format!("maps/{}", map);
     let dir = &ini_path[..ini_path.rfind('/').map_or(0, |i| i + 1)];
     let ini = vfs
         .read(&ini_path)
@@ -175,32 +207,7 @@ pub fn load(vfs: &Vfs, root: &Path, path: &str, text: String, career: bool, fit:
         let img = il2_render::scene::decode_image(&vfs.read(&p).ok()?, &p).ok()?;
         Some(scale_to_fit(&img, fit))
     });
-    let map_px = image.as_ref().map_or((0, 0), |i| (i.width, i.height));
-    let path_pts = route(&m, &mis);
-    let tg = targets(&m);
-    // Start on the route and the objectives, with a margin.
-    let xs = path_pts.iter().map(|p| p.x).chain(tg.iter().map(|t| t.x));
-    let ys = path_pts.iter().map(|p| p.y).chain(tg.iter().map(|t| t.y));
-    let (x0, x1) = xs.fold((f64::MAX, f64::MIN), |a, v| (a.0.min(v), a.1.max(v)));
-    let (y0, y1) = ys.fold((f64::MAX, f64::MIN), |a, v| (a.0.min(v), a.1.max(v)));
-    let view = if x0 <= x1 {
-        let span = (x1 - x0).max(y1 - y0).max(20_000.0) * 1.3;
-        ((x0 + x1) / 2.0, (y0 + y1) / 2.0, span)
-    } else {
-        (world.0 / 2.0, world.1 / 2.0, world.0.max(world.1))
-    };
-    Brief {
-        mission: path.to_owned(),
-        career,
-        dgen: false,
-        text,
-        world,
-        image,
-        map_px,
-        path: path_pts,
-        targets: tg,
-        view,
-    }
+    (world, image)
 }
 
 /// Scales a picture down to fit a `fit`×`fit` square (box filter), keeping its aspect.

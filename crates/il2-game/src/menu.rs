@@ -2,6 +2,9 @@
 //! Quick Mission Builder. Labels come from the install's `i18n/gui.properties`; a flight runs as a
 //! child process of the menu (`openil2 --mission …`).
 
+#[path = "editor.rs"]
+mod editor;
+
 use crate::hud::Hud;
 use il2_formats::SectFile;
 use il2_render::Renderer;
@@ -204,6 +207,8 @@ enum Screen {
     Stats,
     /// `GUIDGenRoster`: the dynamic campaign's squadron.
     Roster,
+    /// The mission editor (`editor.rs`).
+    Builder,
 }
 
 /// The dynamic campaign's choices and progress.
@@ -745,6 +750,11 @@ pub struct Menu {
     fms: Option<il2_data::FlightModels>,
     /// The career's awards for (campaign, best score).
     awards_cache: Option<((String, i32), Vec<i32>)>,
+    /// The mission editor, once opened.
+    editor: Option<editor::Editor>,
+    /// Keys pressed and text typed since the last frame.
+    keys: Vec<KeyCode>,
+    typed: String,
 }
 
 impl Menu {
@@ -811,6 +821,9 @@ impl Menu {
             plane_info: Default::default(),
             fms: None,
             awards_cache: None,
+            editor: None,
+            keys: Vec::new(),
+            typed: String::new(),
         }
     }
 
@@ -996,6 +1009,10 @@ impl Menu {
     fn draw(&mut self, w: f32, h: f32) {
         self.hud.begin();
         self.fs = 1.0;
+        if self.screen == Screen::Builder {
+            self.draw_builder(w, h);
+            return;
+        }
         if self.screen == Screen::Single && self.classic() {
             self.draw_single_classic(w, h);
             return;
@@ -1075,6 +1092,7 @@ impl Menu {
             Screen::Briefing => self.s("brief.info", "Briefing"),
             Screen::Stats => self.s("singleStat.info", "Statistics"),
             Screen::Roster => self.s("dgenroster.info", "Roster"),
+            Screen::Builder => self.s("main.Builder", "Full Mission Builder"),
         };
         self.hud.text(
             24.0,
@@ -1091,7 +1109,8 @@ impl Menu {
             | Screen::CareerStats
             | Screen::Briefing
             | Screen::Stats
-            | Screen::Roster => {}
+            | Screen::Roster
+            | Screen::Builder => {}
             Screen::Tracks => self.draw_tracks(w, h),
             Screen::Dynamic => self.draw_dynamic(w, h),
         }
@@ -1109,6 +1128,7 @@ impl Menu {
             ("main.Quick", "Quick Mission Builder"),
             ("main.PlayTrack", "Play Track"),
             ("", "Dogfight (1 on 1)"),
+            ("main.Builder", "Full Mission Builder"),
             ("main.Quit", "Quit"),
         ];
         let mut y = h * 0.3;
@@ -1133,6 +1153,7 @@ impl Menu {
                         self.scroll = [0; 3];
                     }
                     5 => self.dogfight(),
+                    6 => self.open_builder(),
                     _ => std::process::exit(0),
                 }
             }
@@ -1184,7 +1205,7 @@ impl Menu {
             ("main.PilotCareer", 120.0, 48.0, Some(1)),
             ("main.Multiplay", 176.0, 48.0, None),
             ("main.Quick", 232.0, 48.0, Some(3)),
-            ("main.Builder", 288.0, 48.0, None),
+            ("main.Builder", 288.0, 48.0, Some(7)),
             ("main.Training", 376.0, 192.0, None),
             ("main.PlayTrack", 457.0, 48.0, Some(4)),
         ];
@@ -1314,6 +1335,7 @@ impl Menu {
             }
             Some(5) => std::process::exit(0),
             Some(6) => self.dogfight(),
+            Some(7) => self.open_builder(),
             _ => {}
         }
     }
@@ -4659,7 +4681,15 @@ impl ApplicationHandler for Menu {
                 self.request();
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                if event.state == ElementState::Pressed
+                if event.state == ElementState::Pressed && self.screen == Screen::Builder {
+                    if let PhysicalKey::Code(k) = event.physical_key {
+                        self.keys.push(k);
+                    }
+                    if let Some(t) = &event.text {
+                        self.typed.push_str(t);
+                    }
+                    self.request();
+                } else if event.state == ElementState::Pressed
                     && event.physical_key == PhysicalKey::Code(KeyCode::Escape)
                 {
                     if self.screen == Screen::Main {
@@ -4679,6 +4709,8 @@ impl ApplicationHandler for Menu {
                     return;
                 };
                 self.draw(w, h);
+                self.keys.clear();
+                self.typed.clear();
                 self.clicked = false;
                 self.wheel = 0.0;
                 self.last_cursor = self.cursor;
