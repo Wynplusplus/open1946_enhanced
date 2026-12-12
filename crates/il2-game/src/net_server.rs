@@ -5,7 +5,7 @@ use il2_net::channel::{Channel, Incoming, Msg, OBJ_DESTROY, OBJ_SPAWN};
 use il2_net::control::{class_id, ServerControl, ServerEvent, Spawn};
 use il2_net::mission::{FingerTables, MissionEvent, MissionServer, SectFile};
 use il2_net::objects::{ServerParams, UserSpawn, NET_SERVER_PARAMS, NET_USER};
-use il2_net::relay::{ClientId, Kind, Out, Peer, Relay};
+use il2_net::relay::{ChatMsg, ClientId, Kind, Out, Peer, Relay, CHAT};
 use il2_net::{ChannelKey, Event, Listener};
 use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
@@ -16,6 +16,7 @@ const ID_CONTROL: u16 = 255;
 const ID_USER: u16 = 300;
 const ID_PARAMS: u16 = 301;
 const ID_MISSION: u16 = 302;
+const ID_CHAT: u16 = 303;
 const ID_ACTORS: u16 = 1000;
 /// Objects relayed from clients get ids from here up.
 const ID_RELAY: u16 = 0x4000;
@@ -230,6 +231,11 @@ impl Server {
                 id: ID_PARAMS,
                 data: ServerParams::dedicated(ID_USER | 0x8000, &self.name, 32).encode(),
             },
+            Spawn {
+                class: class_id(CHAT),
+                id: ID_CHAT,
+                data: Vec::new(),
+            },
         ]
     }
 
@@ -283,8 +289,52 @@ impl Server {
 
     /// Removes a client and its objects from the others.
     fn drop_client(&mut self, id: ClientId) {
+        let name = self
+            .index(id)
+            .and_then(|i| self.clients[i].user.as_ref())
+            .map(|u| u.1.clone());
         let out = self.relay.left(id);
         self.clients.retain(|c| c.id != id);
+        self.send(out);
+        if let Some(n) = name {
+            self.notice("user_leaves", &[&n]);
+        }
+    }
+
+    /// A chat line from our side to every approved client (`ChatMsg::notice`).
+    fn notice(&mut self, key: &str, names: &[&str]) {
+        say!(self, "chat: --- {key} {names:?}");
+        let body = ChatMsg::notice(key, names);
+        for c in self.clients.iter_mut().filter(|c| c.approved) {
+            c.ch.send_guaranteed(ID_CHAT | 0x8000, body.clone());
+        }
+    }
+
+    /// A client's chat message: shown here and passed on to the other clients.
+    fn chat(&mut self, cid: ClientId, body: &[u8]) {
+        let Some(m) = ChatMsg::parse(body) else {
+            say!(self, "client {cid} bad chat: {}", hex(body));
+            return;
+        };
+        let from = self.index(cid).and_then(|i| self.clients[i].user.as_ref());
+        say!(
+            self,
+            "chat: {}: {} {:?}",
+            from.map_or("?", |u| u.1.as_str()),
+            m.text,
+            m.strings
+        );
+        let g = il2_net::relay::remap(body, m.refs, |r| self.relay.global(cid, r));
+        let out = self
+            .clients
+            .iter()
+            .filter(|c| c.approved && c.id != cid)
+            .map(|c| Out::Guaranteed {
+                to: c.id,
+                obj: ID_CHAT | 0x8000,
+                body: il2_net::relay::remap(&g, m.refs, |r| self.relay.local(c.id, r)),
+            })
+            .collect();
         self.send(out);
     }
 
@@ -403,6 +453,7 @@ impl Server {
                 };
                 say!(self, "client {cid} is {:?}", u.name);
                 self.clients[i].user = Some((s.id, u.name.clone()));
+                self.notice("user_joins", &[&u.name]);
                 // The others see it behind our user.
                 let relayed = UserSpawn {
                     path: vec![ID_USER],
@@ -475,6 +526,10 @@ impl Server {
                 );
             }
             self.send(out);
+            return;
+        }
+        if m.obj == ID_CHAT {
+            self.chat(cid, &m.body);
             return;
         }
         if self.relay.get(m.obj).is_some() {

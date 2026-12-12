@@ -68,3 +68,17 @@ and `19` camera base (one reference) are passed on; the latest of each type is r
 late joiners. `9` (ping report) is answered with `8` from the server's user to everyone:
 ping (int), the user (reference). `7` (statistics, every 20 s), `43` and `45` (mod requests
 that need no answer when nothing is restricted) are taken without reply.
+
+## Chat
+The server owns a chat object (`com.maddox.il2.net.Chat`, spawned with the other server
+objects; no spawn data). A chat message (guaranteed, to or from that object) is: flags (1),
+text (length-prefixed string), then, by `(flags & 14) >> 1`: `6` one more string, `7` two more
+strings; then the references: the sender (`0` for the server), reference parameters (`2`: one,
+`3`: two), and the receivers (none: everyone). Since the strings come first, the reference
+count is the rest of the body divided by two.
+
+Clients send to the server's object; the server shows the message and passes it on to every
+other client. Notices from the server itself have no sender and carry a translation key:
+flags `2` (key only), `12` (key and a name), `14` (key and two names). The server sends
+`user_joins` (name) when a client's user arrives and `user_leaves` when it goes. Kill and
+crash lines (`gore_*`) are sent by the client whose aircraft died, as ordinary chat.

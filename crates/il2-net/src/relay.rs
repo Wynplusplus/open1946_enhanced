@@ -503,3 +503,82 @@ mod tests {
         assert_eq!(r.objects[0].history, [(vec![11, 2], 0)]);
     }
 }
+
+/// The chat object's class (`com.maddox.il2.net.Chat`); its spawn carries no data.
+pub const CHAT: &str = "com.maddox.il2.net.Chat";
+
+fn str255(b: &[u8], p: &mut usize) -> Option<String> {
+    let n = *b.get(*p)? as usize;
+    let s = b.get(*p + 1..*p + 1 + n)?;
+    *p += 1 + n;
+    Some(String::from_utf8_lossy(s).into_owned())
+}
+
+/// A chat message: flags, text, string parameters, and its trailing references (sender first,
+/// then reference parameters, then the receivers; none = everyone).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatMsg {
+    pub flags: u8,
+    pub text: String,
+    pub strings: Vec<String>,
+    pub refs: usize,
+}
+
+impl ChatMsg {
+    pub fn parse(b: &[u8]) -> Option<ChatMsg> {
+        let flags = *b.first()?;
+        let mut p = 1;
+        let text = str255(b, &mut p)?;
+        let mut strings = Vec::new();
+        let n = match (flags & 14) >> 1 {
+            6 => 1,
+            7 => 2,
+            _ => 0,
+        };
+        for _ in 0..n {
+            strings.push(str255(b, &mut p)?);
+        }
+        let rest = b.len() - p;
+        (rest % 2 == 0 && rest >= 2).then_some(ChatMsg {
+            flags,
+            text,
+            strings,
+            refs: rest / 2,
+        })
+    }
+
+    /// A server notice: translation key `key` with up to two names (`sendLog`), no sender.
+    pub fn notice(key: &str, names: &[&str]) -> Vec<u8> {
+        let flags = match names.len() {
+            0 => 2,
+            1 => 12,
+            _ => 14,
+        };
+        let mut b = vec![flags];
+        for s in std::iter::once(key).chain(names.iter().copied().take(2)) {
+            let s = &s.as_bytes()[..s.len().min(255)];
+            b.push(s.len() as u8);
+            b.extend_from_slice(s);
+        }
+        b.extend_from_slice(&[0, 0]);
+        b
+    }
+}
+
+#[cfg(test)]
+mod chat_tests {
+    use super::*;
+
+    #[test]
+    fn chat_references_follow_the_strings() {
+        // "hi" from object 0x81af to everyone.
+        let m = ChatMsg::parse(&[0, 2, b'h', b'i', 0x81, 0xaf]).unwrap();
+        assert_eq!((m.text.as_str(), m.refs), ("hi", 1));
+        // A notice with one name and an empty sender.
+        let n = ChatMsg::notice("user_joins", &["Tester"]);
+        let m = ChatMsg::parse(&n).unwrap();
+        assert_eq!(m.flags, 12);
+        assert_eq!(m.strings, ["Tester"]);
+        assert_eq!(m.refs, 1);
+    }
+}

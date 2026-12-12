@@ -38,7 +38,7 @@ hosted from the client GUI instead.
 clients (`crates/il2-game/src/net_server.rs`, duties in `relay.md`). Verified with two original
 clients at once: both join, download `Net/dogfight/4/01_DF_mount.mis` (172 stationary objects
 on a map with 11 bridges and 12 airfields), load it with the actor list of `mission.md`, pick a
-born place, get parking spots, fly, and see each other's aircraft.
+born place, get parking spots, fly, see each other's aircraft and chat.
 
 ## Driving original clients in tests
 Synthetic input to the user's desktop needs its permission, so tests run the clients on their
