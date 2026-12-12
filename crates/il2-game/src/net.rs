@@ -68,7 +68,22 @@ struct Original {
     next_update: f64,
     /// Triggers held since the last update (from the rounds we fired).
     firing: bool,
+    /// The aircraft that hit us last (its id in the relay; 0 none).
+    damager: u16,
+    /// Our intact parts at the last look, to report the ones torn off since.
+    ops: Option<u64>,
+    /// Our death has been reported.
+    dead: bool,
+    /// Our systems' states at the last look (engines, tanks, oil, crew), to report changes.
+    systems: Option<[Vec<u8>; 4]>,
+    /// Tests (`IL2_NET_HIT=part`): client aircraft and when to hit them.
+    test_hits: Vec<(u16, f64)>,
 }
+
+/// Our aircraft as its owner names it in references, and the type bit for messages to an
+/// aircraft's owner (`docs/network/relay.md`).
+const OWN_REF: [u8; 2] = [0x80, 0x01];
+const TO_OWNER: u8 = 0x80;
 
 /// Seconds between our updates over the original protocol (its pilots send about 60 a second).
 const ORIGINAL_STEP: f64 = 1.0 / 30.0;
@@ -77,6 +92,9 @@ const ORIGINAL_STEP: f64 = 1.0 / 30.0;
 pub enum Event {
     /// Damage to our own aircraft.
     Damage(String, usize),
+    /// A change to our aircraft's systems (original protocol): code and two values
+    /// (`apply_state_change`).
+    State(u8, u8, u8),
     /// Rounds another pilot fired (for show).
     Fire(Vec<BulletSpawn>),
     Message(String),
@@ -204,6 +222,11 @@ impl Net {
                 spawned: false,
                 next_update: 0.0,
                 firing: false,
+                damager: 0,
+                ops: None,
+                dead: false,
+                test_hits: Vec::new(),
+                systems: None,
             })),
             id: 0,
             name: name.to_owned(),
@@ -214,6 +237,19 @@ impl Net {
             pending_fire: Vec::new(),
             peers_info: HashMap::new(),
         })
+    }
+
+    /// We fly a new aircraft: the old one leaves the game, the new one joins with our next
+    /// update.
+    pub fn fly_again(&mut self) {
+        if let Role::Original(o) = &mut self.role {
+            o.server.land_own();
+            o.spawned = false;
+            o.dead = false;
+            o.damager = 0;
+            o.ops = None;
+            o.systems = None;
+        }
     }
 
     /// Where our pilot starts in an original-protocol dogfight: a parking spot at our army's
@@ -440,11 +476,13 @@ impl Net {
         now: f64,
         events: &mut Vec<Event>,
     ) {
-        let Role::Original(o) = &mut self.role else {
-            return;
+        let news = {
+            let Role::Original(o) = &mut self.role else {
+                return;
+            };
+            o.server.poll();
+            std::mem::take(&mut o.server.events)
         };
-        o.server.poll();
-        let news = std::mem::take(&mut o.server.events);
         use crate::net_server::GameEvent;
         for e in news {
             match e {
@@ -457,6 +495,9 @@ impl Net {
                     let plane = key.strip_prefix("air.").unwrap_or(&key);
                     events.push(Event::Message(format!("{pilot} flies a {plane}")));
                     self.add_remote(vfs, fms, field, gid as u32, &pilot, &key, spawn.army);
+                    if let Role::Original(o) = &mut self.role {
+                        o.test_hits.push((gid, now + 5.0));
+                    }
                 }
                 GameEvent::Update { gid, update } => {
                     if let Some(rm) = self.remotes.iter_mut().find(|r| r.id == gid as u32) {
@@ -471,7 +512,60 @@ impl Net {
                         self.remotes.remove(i);
                     }
                 }
-                GameEvent::ToOwn(_) => {}
+                GameEvent::ToOwn(body) => {
+                    if body.len() >= 4 && body[0] & 0x7f == 0 {
+                        if body.len() >= 6 {
+                            let shooter = u16::from_be_bytes([body[4], body[5]]) & 0x7fff;
+                            if let Role::Original(o) = &mut self.role {
+                                o.damager = shooter;
+                            }
+                        }
+                        events.push(Event::State(body[1], body[2], body[3]));
+                    }
+                    // A hit: count and kind, the part, the shooter (as `relay.md` describes).
+                    if body.len() >= 5 && body[0] & 0x7f == 6 {
+                        let n = (body[1] & 15) as usize;
+                        let part = body[2] as usize;
+                        let shooter = u16::from_be_bytes([body[3], body[4]]) & 0x7fff;
+                        if let Some(name) = il2_fm::damage::PART_NAMES.get(part) {
+                            if let Role::Original(o) = &mut self.role {
+                                o.damager = shooter;
+                            }
+                            events.push(Event::Damage(format!("{name}_D0"), n));
+                        }
+                    }
+                }
+                GameEvent::Remote { gid, body } => {
+                    let Some(rm) = self.remotes.iter_mut().find(|r| r.id == gid as u32) else {
+                        continue;
+                    };
+                    match body.first() {
+                        Some(0) if body.len() >= 4 => {
+                            mirror_state(&mut rm.sim, body[1], body[2], body[3])
+                        }
+                        Some(8) if body.len() >= 3 => {
+                            rm.airframe.cut_part(&mut rm.sim, body[1] as usize)
+                        }
+                        Some(9) => rm.airframe.cut_part(&mut rm.sim, il2_fm::damage::CF),
+                        Some(10) if body.len() >= 3 => {
+                            let killer = u16::from_be_bytes([body[1], body[2]]);
+                            let by = if killer == 1 {
+                                Some(self.name.clone())
+                            } else {
+                                match &self.role {
+                                    Role::Original(o) => o.server.pilot_of(killer & 0x7fff),
+                                    _ => None,
+                                }
+                            };
+                            let msg = match by {
+                                Some(by) => format!("{} shot down by {by}", rm.name),
+                                None => format!("{} shot down", rm.name),
+                            };
+                            events.push(Event::Message(msg));
+                        }
+                        _ => {}
+                    }
+                }
                 GameEvent::Message(m) => events.push(Event::Message(m)),
             }
         }
@@ -504,6 +598,48 @@ impl Net {
             );
             o.server.fly_own(class, spawn);
             o.spawned = true;
+        }
+        // Parts torn off since the last look, and our death, go to everyone.
+        let ops = sim.structure.ops();
+        let lost = o.ops.map_or(0, |was| was & !ops);
+        o.ops = Some(ops);
+        let damager = o.damager.to_be_bytes();
+        for part in (0..il2_fm::damage::NULL_PART).filter(|p| lost & (1 << p) != 0) {
+            o.server
+                .own_message(&[8, part as u8, 2, damager[0], damager[1]]);
+        }
+        // Systems: engines (1), tanks (9), oil (11) and crew (17) as the original reports them.
+        let sys = &sim.systems;
+        let now_sys = [
+            sys.engines.clone(),
+            sys.tanks.to_vec(),
+            sys.oil.clone(),
+            sys.crew.clone(),
+        ];
+        if let Some(was) = &o.systems {
+            for (k, code) in [1u8, 9, 11, 17].into_iter().enumerate() {
+                for (i, (&a, &b)) in was[k].iter().zip(&now_sys[k]).enumerate() {
+                    if a != b {
+                        o.server.own_message(&[0, code, i as u8, b]);
+                    }
+                }
+            }
+        }
+        o.systems = Some(now_sys);
+        let pilot_dead = sim.systems.crew.first().is_some_and(|&h| h > 95);
+        if (sim.structure.destroyed || pilot_dead) && !o.dead {
+            o.dead = true;
+            if o.damager != 0 {
+                let mut m = vec![10];
+                m.extend_from_slice(&damager);
+                m.extend_from_slice(&damager);
+                o.server.own_message(&m);
+                // The pilot whose aircraft died tells everyone, as the original's do.
+                if let Some(killer) = o.server.pilot_of(o.damager) {
+                    let me = o.server.own_name().to_owned();
+                    o.server.announce("gore_kill1", &[&killer, &me]);
+                }
+            }
         }
         if now < o.next_update {
             return;
@@ -574,6 +710,41 @@ impl Net {
                 .max()
                 .unwrap_or(last)
                 .max(last);
+            // Our hits on others' aircraft go to their owners, at most four levels a message.
+            let mut hits = Vec::new();
+            for r in &mut self.remotes {
+                for (chunk, levels) in std::mem::take(&mut r.airframe.log) {
+                    let part = il2_fm::damage::part(&chunk) as u8;
+                    let mut left = levels;
+                    while left > 0 {
+                        let n = left.min(4);
+                        left -= n;
+                        let mut m = vec![TO_OWNER | 6, n as u8 | 2 << 4, part];
+                        m.extend_from_slice(&OWN_REF);
+                        hits.push((r.id as u16, m));
+                    }
+                }
+            }
+            let now = self.now();
+            if let Role::Original(o) = &mut self.role {
+                let part = std::env::var("IL2_NET_HIT")
+                    .ok()
+                    .and_then(|p| p.parse::<u8>().ok());
+                o.test_hits.retain(|&(gid, at)| {
+                    if at > now {
+                        return true;
+                    }
+                    if let Some(part) = part {
+                        let mut m = vec![TO_OWNER | 6, 4 | 2 << 4, part];
+                        m.extend_from_slice(&OWN_REF);
+                        hits.push((gid, m));
+                    }
+                    false
+                });
+                for (gid, m) in hits {
+                    o.server.to_aircraft(gid, &m);
+                }
+            }
             self.send_original(sim, fired);
             return;
         }
@@ -808,5 +979,44 @@ fn update_of(sim: &Sim, firing: bool) -> il2_formats::ntrk_play::NetUpdate {
         accel: [0.0; 3],
         engines: vec![(w, 0.8)],
         controls: Some([sim.ct.aileron, sim.ct.elevator, sim.ct.rudder].map(|v| v as f32)),
+    }
+}
+
+/// A change to our aircraft's systems that another pilot's copy worked out (the original's
+/// aircraft state commands, `docs/network/relay.md`): code, then two values.
+pub fn apply_state_change(sim: &mut Sim, code: u8, a: u8, b: u8) {
+    let (i, v) = (a as usize, b);
+    let engines = sim.systems.engines.len();
+    match code {
+        1 if i < engines => sim.set_engine(i, v),
+        2 if i < engines => sim.engine_specific(i, v as i32),
+        9 if i < 4 => sim.set_tank(i, v),
+        10 if i < 4 => sim.explode_tank(i),
+        11 if sim.systems.oil.get(i) == Some(&0) && v == 1 => sim.hit_oil(i),
+        17 if i < sim.systems.crew.len() => {
+            // Crew health goes only up to 100 (dead above 95).
+            let to = if v > 95 { 100 } else { v };
+            let more = to as i32 - sim.systems.crew[i] as i32;
+            if more > 0 {
+                sim.hit_crew(i, more);
+            }
+        }
+        21 => sim.cut_controls(v as usize),
+        22 => sim.internal_damage(v as i32),
+        _ => {}
+    }
+}
+
+/// An owner's report of its aircraft's systems, copied onto our copy of it (for its smoke and
+/// fire).
+fn mirror_state(sim: &mut Sim, code: u8, a: u8, b: u8) {
+    let s = &mut sim.systems;
+    let i = a as usize;
+    match code {
+        1 if i < s.engines.len() => s.engines[i] = b,
+        9 if i < 4 => s.tanks[i] = b,
+        11 if i < s.oil.len() => s.oil[i] = b,
+        17 if i < s.crew.len() => s.crew[i] = b,
+        _ => {}
     }
 }

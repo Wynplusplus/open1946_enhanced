@@ -132,6 +132,11 @@ impl Structure {
         }
     }
 
+    /// The intact parts, one bit per part index.
+    pub fn ops(&self) -> u64 {
+        self.ops
+    }
+
     pub fn intact(&self, part: usize) -> bool {
         self.ops & (1 << part) != 0
     }

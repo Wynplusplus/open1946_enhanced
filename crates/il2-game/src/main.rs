@@ -1146,6 +1146,8 @@ struct Game {
     devicelink: Option<devicelink::DeviceLink>,
     recorder: Option<track::Recorder>,
     net: Option<net::Net>,
+    /// Multiplayer: the aircraft as it started, with its full loadout, to fly again from.
+    refly: Option<Box<(Sim, Vec<weapons::Gun>, Vec<weapons::Store>)>>,
     fms: il2_data::FlightModels,
     playback: Option<Playback>,
     /// Gun data by name, for rounds of played-back tracks.
@@ -1425,16 +1427,15 @@ impl Game {
                 self.free_look = Some(self.aim);
             }
             KeyCode::F8 => {
-                let n = self.traffic.as_ref().map_or(0, |t| t.planes.len());
+                let n = self.traffic.as_ref().map_or(0, |t| t.planes.len())
+                    + self.net.as_ref().map_or(0, |n| n.remotes.len());
                 self.view_target = (self.view_target + 1) % (n + 1);
                 if self.view_target != 0 {
                     self.in_cockpit = false;
                 }
                 let who = self
-                    .view_target
-                    .checked_sub(1)
-                    .and_then(|i| self.traffic.as_ref()?.planes.get(i))
-                    .map_or("own aircraft".to_owned(), |p| p.name.clone());
+                    .view_focus()
+                    .map_or("own aircraft".to_owned(), |(_, name)| name);
                 self.hud.message(format!("View: {who}"));
             }
             KeyCode::KeyF => self.inputs.flaps = self.sim.flap_step(self.inputs.flaps, true),
@@ -1450,6 +1451,7 @@ impl Game {
                 let at_airfield = s.on_ground && s.vel.length() < 1.0;
                 self.sim.toggle_engines(at_airfield);
             }
+            KeyCode::Backspace if self.refly.is_some() => self.fly_again(),
             KeyCode::KeyR => {
                 // Radiator: automatic, then 1/3, 2/3, fully open, then automatic again.
                 let next = match self.sim.engines.first().and_then(|e| e.radiator_manual) {
@@ -1687,6 +1689,7 @@ impl Game {
                 net::Event::Damage(chunk, n) => {
                     self.airframe.next_dmg_levels(&mut self.sim, n, &chunk)
                 }
+                net::Event::State(code, a, b) => net::apply_state_change(&mut self.sim, code, a, b),
                 net::Event::Message(m) => self.hud.message(m),
                 net::Event::Fire(spawns) => {
                     for b in spawns {
@@ -2236,6 +2239,34 @@ impl Game {
         }
     }
 
+    /// The aircraft the external view follows instead of ours (F8): AI aircraft, then other
+    /// pilots' aircraft; with its name.
+    fn view_focus(&self) -> Option<(&Sim, String)> {
+        let i = self.view_target.checked_sub(1)?;
+        let planes = self.traffic.as_ref().map_or(&[][..], |t| &t.planes[..]);
+        match planes.get(i) {
+            Some(p) => Some((&p.sim, p.name.clone())),
+            None => {
+                let r = self.net.as_ref()?.remotes.get(i - planes.len())?;
+                Some((&r.sim, r.name.clone()))
+            }
+        }
+    }
+
+    /// Multiplayer: a new aircraft at the start (the old one leaves the game).
+    fn fly_again(&mut self) {
+        let Some(r) = &self.refly else { return };
+        self.sim = r.0.clone();
+        let tally = std::mem::take(&mut self.combat.tally);
+        self.combat = Combat::new(r.1.clone(), r.2.clone());
+        self.combat.tally = tally;
+        self.airframe = new_airframe(&self.assets);
+        if let Some(n) = self.net.as_mut() {
+            n.fly_again();
+        }
+        self.hud.message("Flying again");
+    }
+
     fn frame(&mut self) {
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f64().min(0.25) * self.time_scale;
@@ -2558,11 +2589,14 @@ impl Game {
 
         // Chase camera, rendered relative to the eye to keep precision far from the origin.
         let s = &self.sim;
-        let focus = self
-            .view_target
-            .checked_sub(1)
-            .and_then(|i| self.traffic.as_ref()?.planes.get(i))
-            .map_or(s, |p| &p.sim);
+        let focus = self.view_target.checked_sub(1).and_then(|i| {
+            let planes = self.traffic.as_ref().map_or(&[][..], |t| &t.planes[..]);
+            match planes.get(i) {
+                Some(p) => Some(&p.sim),
+                None => Some(&self.net.as_ref()?.remotes.get(i - planes.len())?.sim),
+            }
+        });
+        let focus = focus.unwrap_or(s);
         let cam = self.cockpit_state.as_ref().map(|c| c.eye).filter(|_| {
             self.in_cockpit
                 && self.orbit.is_none()
@@ -3721,6 +3755,18 @@ fn main() {
         }
         _ => None,
     };
+    // Tests: `IL2_NET_START=x,y,heading°` puts a dogfight start on the ground there instead.
+    let dogfight_start = dogfight_start.map(|s| {
+        let v: Vec<f64> = std::env::var("IL2_NET_START")
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|t| t.trim().parse().ok())
+            .collect();
+        match v[..] {
+            [x, y, h] => (x, y, h.to_radians()),
+            _ => s,
+        }
+    });
     if let Some((x, y, heading)) = dogfight_start {
         eprintln!(
             "mission: dogfight from a born place at {x:.0} {y:.0}, heading {:.0}",
@@ -4408,6 +4454,9 @@ fn main() {
             ship_msgs: Vec::new(),
             paths: Vec::new(),
         }),
+        refly: net_conn
+            .is_some()
+            .then(|| Box::new((sim.clone(), guns.clone(), stores.clone()))),
         net: net_conn.take(),
         fms: il2_data::FlightModels::open(&vfs).unwrap_or_else(|e| fail(e)),
         gun_specs: {

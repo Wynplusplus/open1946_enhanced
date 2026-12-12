@@ -63,6 +63,33 @@ has the aircraft, others' go to the owner.
 A client that receives the aircraft late also gets the owner's guaranteed messages since the
 spawn.
 
+### Damage
+The pilot who shoots works the hit out on their copy of the target and tells the owner; the
+owner applies it and tells everyone what came of it.
+
+- **Hits** (6, marked, to the owner): the first byte holds the number of damage levels (1–4)
+  in its low four bits and the kind in its high four (0 other, 1 explosion, 2 bullet); the
+  second is the part index, then the shooter. The part index (0–43) points into the runtime's
+  fixed part list, the same one that names a chunk's part by prefix (`AroneL`, `AroneR`, `CF`,
+  `Engine1`–`4`, … `WingROut`, `Flap01`–`04`, `NullPart`; `il2_fm::damage::PART_NAMES`). The
+  owner moves that part's `_D` chunk one level on per count, from `Part_D0`, and tears the part
+  off when it runs out of levels. Copies show the hit too, but only the owner tears parts off.
+- **System damage** (0, marked, to the owner): three bytes and the actor that caused it. The
+  first is a command, the other two its values: 1 engine state (engine, state), 2 engine damage
+  of a kind (engine, kind), 3 engine explodes, 7 engine dies, 8 soot, 9 tank state (tank,
+  state), 10 tank explodes, 11 oil (engine, 0/1), 17 crew health (seat, 0–100, only ever
+  rises; above 95 is dead), 21 controls cut (−, which), 22 internal damage (−, kind), 23 cockpit
+  glass, 24 guns jammed, 27–29 cylinders, magneto, engine seized. The owner applies them and
+  sends the resulting states (1, 9, 11, 17 and others) unmarked, without an actor, to the copies,
+  which show smoke and fire from them.
+- **Owner news**, unmarked, to the copies: 7 propeller hit (engine, stage, actor), 8 part torn
+  off (part index, kind, actor), 9 explosion, 10 dead (the aircraft that did it, and the one that
+  helped or the same again). The owner sends 10 only when it knows who did it.
+
+The client whose aircraft died also tells everyone in chat: `gore_kill1` with the killer's and
+its own name (`gore_*` keys).
+
+
 **User**: `2` born place, `10` regiment, `11` skin, `12` pilot, `32` nose art (no references)
 and `19` camera base (one reference) are passed on; the latest of each type is replayed to
 late joiners. `9` (ping report) is answered with `8` from the server's user to everyone:
@@ -78,7 +105,10 @@ strings; then the references: the sender (`0` for the server), reference paramet
 count is the rest of the body divided by two.
 
 Clients send to the server's object; the server shows the message and passes it on to every
-other client. Notices from the server itself have no sender and carry a translation key:
+other client. Messages with a key are translated from `i18n/netmessages.properties`, whose
+lines are `key text` with `{0}`, `{1}` for the parameters (`''` is a quote): for (flags&14)>>1
+of 2 or 3, the parameters are the users named by the references after the sender's; for 6 or
+7, the strings. Notices from the server itself have no sender and carry a translation key:
 flags `2` (key only), `12` (key and a name), `14` (key and two names). The server sends
 `user_joins` (name) when a client's user arrives and `user_leaves` when it goes. Kill and
 crash lines (`gore_*`) are sent by the client whose aircraft died, as ordinary chat.

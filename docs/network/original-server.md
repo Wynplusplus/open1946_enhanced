@@ -62,9 +62,22 @@ OpenIL2's own multiplayer protocol.
   updates drive the same interpolation as OpenIL2's own multiplayer.
 - Chat lines and join/leave notices show on the player's screen, and the player's chat goes to
   every client from the server's user.
+- Damage goes both ways as `relay.md` describes: our hits on a client's aircraft go to its
+  owner, which tears parts off and tells us; clients' hits and system damage on our aircraft
+  are applied to our airframe and systems, and what comes of them (parts torn off, engine,
+  tank, oil and crew states, death) goes out to every client. When our aircraft dies, the
+  clients get the death with the killer and a `gore_kill1` notice.
+- Backspace flies again: the old aircraft leaves the game and a new one starts where the first
+  did. F8 cycles the external view through other pilots' aircraft.
+- Test hooks: `IL2_NET_START=x,y,heading` starts the player on the ground there (to stand in
+  front of a parked client's guns), and `IL2_NET_HIT=part` makes the host send four damage
+  levels on that part to each client aircraft 5 s after it appears.
 
 Verified with an original client on the same born place: each sees the other's aircraft
-parked, and the client follows the host's aircraft in flight with its external view.
+parked, and the client follows the host's aircraft in flight with its external view. Hits on
+the client's left wing tear it off there and, through the client's report, on our copy too.
+The client's guns set our tanks on fire and kill our pilot; the client shows the smoke and fire
+and "Friendly Aircraft: Destroyed", and after Backspace a fresh aircraft stands at the start.
 
 ## Driving original clients in tests
 Synthetic input to the user's desktop needs its permission, so tests run the clients on their

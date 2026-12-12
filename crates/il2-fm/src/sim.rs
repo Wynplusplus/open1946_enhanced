@@ -64,6 +64,7 @@ pub const TICK: f64 = 0.030;
 /// Static compression of the gear legs used to place wheels when the gear animation is unknown.
 pub const GEAR_STATIC_SINK: f64 = 0.02;
 
+#[derive(Clone)]
 pub struct Sim {
     pub ac: Aircraft,
     pub pos: DVec3,

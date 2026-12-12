@@ -269,6 +269,13 @@ impl Airframe {
         }
     }
 
+    /// Tears part `part` (the runtime's part index) off, as its owner reports over the network.
+    pub fn cut_part(&mut self, sim: &mut Sim, part: usize) {
+        if let Some(name) = damage::PART_NAMES.get(part) {
+            self.cut(sim, &format!("{name}_D0"));
+        }
+    }
+
     /// Moves a `Name_Dn` chunk one damage level on, or tears the part off after the last level.
     fn next_dmg_level(&mut self, sim: &mut Sim, chunk: &str) {
         let Some((base, mut level)) = split_level(chunk) else {

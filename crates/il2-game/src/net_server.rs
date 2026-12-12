@@ -85,8 +85,14 @@ pub enum GameEvent {
     Gone {
         gid: u16,
     },
-    /// A guaranteed message to our own aircraft (hits and the like).
+    /// A guaranteed message to our own aircraft (hits and the like), references in our
+    /// numbering (`relay.md`).
     ToOwn(Vec<u8>),
+    /// A client's aircraft's own news (cuts, explosion, death), references in our numbering.
+    Remote {
+        gid: u16,
+        body: Vec<u8>,
+    },
     /// A line for the player: chat or a notice.
     Message(String),
 }
@@ -95,6 +101,20 @@ pub enum GameEvent {
 const OWN: ClientId = 0;
 /// The game's own aircraft's id in the relay's owner numbering.
 const OWN_AIRCRAFT: u16 = 1;
+
+/// A Java properties file's `key value` lines (enough for the game's message tables).
+fn properties(text: &str) -> HashMap<String, String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with('!'))
+        .filter_map(|l| {
+            let end = l.find(|c: char| c.is_whitespace() || c == '=' || c == ':')?;
+            let (k, v) = l.split_at(end);
+            let v = v.trim_start_matches(|c: char| c.is_whitespace() || c == '=' || c == ':');
+            Some((k.to_owned(), v.to_owned()))
+        })
+        .collect()
+}
 
 /// Whether a mission is a dogfight: it has born places.
 pub fn is_dogfight(text: &str) -> bool {
@@ -174,6 +194,8 @@ pub struct Server {
     /// Log filtered messages nobody takes.
     pub log_filtered: bool,
     name: String,
+    /// Chat notice texts by key (`i18n/netmessages.properties`).
+    texts: HashMap<String, String>,
     start: Instant,
     pub log: bool,
 }
@@ -250,6 +272,10 @@ impl Server {
             next_client: 0,
             log_filtered: false,
             name: name.to_owned(),
+            texts: vfs
+                .read("i18n/netmessages.properties")
+                .map(|d| properties(&String::from_utf8_lossy(&d)))
+                .unwrap_or_default(),
             start: Instant::now(),
             log: true,
         })
@@ -329,6 +355,7 @@ impl Server {
     fn send(&mut self, out: Vec<Out>) {
         for o in out {
             if let Out::Guaranteed { to: OWN, body, .. } = &o {
+                say!(self, "to our aircraft: {}", hex(body));
                 self.events.push(GameEvent::ToOwn(body.clone()));
                 continue;
             }
@@ -363,11 +390,8 @@ impl Server {
     /// A chat line from our side to every approved client (`ChatMsg::notice`).
     fn notice(&mut self, key: &str, names: &[&str]) {
         say!(self, "chat: --- {key} {names:?}");
-        let text = match key {
-            "user_joins" => format!("{} joins the game", names.join(" ")),
-            "user_leaves" => format!("{} leaves the game", names.join(" ")),
-            _ => format!("{key} {}", names.join(" ")),
-        };
+        let params: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        let text = self.translate(key, &params);
         self.events.push(GameEvent::Message(text));
         let body = ChatMsg::notice(key, names);
         for c in self.clients.iter_mut().filter(|c| c.approved) {
@@ -384,10 +408,25 @@ impl Server {
         let from = self.index(cid).and_then(|i| self.clients[i].user.as_ref());
         let who = from.map_or("?".to_owned(), |u| u.1.clone());
         say!(self, "chat: {who}: {} {:?}", m.text, m.strings);
-        if m.flags & 14 == 0 {
-            self.events
-                .push(GameEvent::Message(format!("{who}: {}", m.text)));
-        }
+        let line = match (m.flags & 14) >> 1 {
+            0 => format!("{who}: {}", m.text),
+            // Parameters: users (the references after the sender) or strings.
+            mode @ (2 | 3) => {
+                let refs = &body[body.len() - 2 * m.refs..];
+                let names: Vec<String> = refs
+                    .chunks(2)
+                    .skip(1)
+                    .take(mode as usize - 1)
+                    .map(|r| {
+                        let g = self.relay.global(cid, u16::from_be_bytes([r[0], r[1]]));
+                        self.user_name(g).unwrap_or_default()
+                    })
+                    .collect();
+                self.translate(&m.text, &names)
+            }
+            _ => self.translate(&m.text, &m.strings),
+        };
+        self.events.push(GameEvent::Message(line));
         let g = il2_net::relay::remap(body, m.refs, |r| self.relay.global(cid, r));
         let out = self
             .clients
@@ -611,6 +650,18 @@ impl Server {
             return;
         }
         if m.obj & 0x8000 != 0 {
+            if let Some(o) = self.relay.find(cid, m.obj & 0x7fff) {
+                if let (Kind::Aircraft, Some(n)) = (o.kind, il2_net::relay::aircraft_refs(&m.body))
+                {
+                    let gid = o.gid;
+                    let relay = &self.relay;
+                    let body = il2_net::relay::remap(&m.body, n, |r| {
+                        relay.local(OWN, relay.global(cid, r))
+                    });
+                    say!(self, "client {cid} aircraft {gid}: {}", hex(&body));
+                    self.events.push(GameEvent::Remote { gid, body });
+                }
+            }
             let out = self.relay.from_owner(cid, m.obj & 0x7fff, &m.body);
             if out.is_empty() && self.relay.find(cid, m.obj & 0x7fff).is_none() {
                 say!(
@@ -790,9 +841,59 @@ impl Server {
     /// A guaranteed message from our aircraft to the clients.
     pub fn own_message(&mut self, body: &[u8]) {
         if self.own_flying {
+            say!(self, "our aircraft says: {}", hex(body));
             let out = self.relay.from_owner(OWN, OWN_AIRCRAFT, body);
             self.send(out);
         }
+    }
+
+    /// A guaranteed message from our side to a client's aircraft (`gid`), such as hits, with
+    /// references in our numbering (our aircraft is `0x8001`).
+    pub fn to_aircraft(&mut self, gid: u16, body: &[u8]) {
+        say!(self, "to aircraft {gid}: {}", hex(body));
+        let out = self.relay.to_object(OWN, gid, body);
+        self.send(out);
+    }
+
+    /// A notice's text: its translation with `{0}`, `{1}` filled in (the key itself when the
+    /// game has no translation).
+    fn translate(&self, key: &str, params: &[String]) -> String {
+        let mut t = self
+            .texts
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| key.to_owned());
+        for (i, p) in params.iter().enumerate() {
+            t = t.replace(&format!("{{{i}}}"), p);
+        }
+        t.replace("''", "'")
+    }
+
+    /// The name of the user whose object has id `gid` (the server's own user too).
+    fn user_name(&self, gid: u16) -> Option<String> {
+        if gid == ID_USER {
+            return Some(self.name.clone());
+        }
+        let o = self.relay.get(gid).filter(|o| o.kind == Kind::User)?;
+        let c = self.clients.iter().find(|c| c.id == o.owner)?;
+        c.user.as_ref().map(|u| u.1.clone())
+    }
+
+    /// A notice to everyone, with the names as its parameters (`gore_kill1` and the like).
+    pub fn announce(&mut self, key: &str, names: &[&str]) {
+        self.notice(key, names);
+    }
+
+    /// Our pilot's name.
+    pub fn own_name(&self) -> &str {
+        &self.name
+    }
+
+    /// The name of the pilot flying aircraft `gid`.
+    pub fn pilot_of(&self, gid: u16) -> Option<String> {
+        let o = self.relay.get(gid)?;
+        let c = self.clients.iter().find(|c| c.id == o.owner)?;
+        c.user.as_ref().map(|u| u.1.clone())
     }
 
     /// Our aircraft is gone (refly, quit).
@@ -880,6 +981,14 @@ pub fn run(vfs: &il2_vfs::Vfs, fms: &il2_data::FlightModels, port: u16, mission:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn message_tables_parse() {
+        let t = properties("# c\nuser_joins      {0} joins the game.\nk=v w\n\ngore_kill5 {0} brings down {1}''s plane.\n");
+        assert_eq!(t["user_joins"], "{0} joins the game.");
+        assert_eq!(t["k"], "v w");
+        assert_eq!(t.len(), 3);
+    }
 
     #[test]
     fn born_places_take_defaults_and_clamps() {
