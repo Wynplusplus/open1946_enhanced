@@ -197,6 +197,9 @@ pub fn mount(
         let Some((_, frame)) = hooks.iter().find(|(n, _)| n.eq_ignore_ascii_case(&hook)) else {
             continue;
         };
+        // The belt starts before its first bullet type: the first round fired is type 0 (with
+        // `traceFreq`, which counts from round 0, belts whose type 0 carries the tracer show it).
+        let last = spec.bullets.len().saturating_sub(1);
         out.push(Gun {
             spec,
             firing: false,
@@ -205,7 +208,7 @@ pub fn mount(
             ammo: *count,
             next_shot: 0.0,
             hook: Some(hook.clone()),
-            index: 0,
+            index: last,
             count: 0,
         });
     }
@@ -258,7 +261,7 @@ pub fn fire(
             continue;
         }
         while g.next_shot <= 0.0 && g.ammo > 0 {
-            // Bullet types cycle; the counter is advanced before use.
+            // Bullet types cycle; the counter is advanced before use (it starts on the last).
             g.index = (g.index + 1) % g.spec.bullets.len();
             let b = &g.spec.bullets[g.index];
             let d = g.spec.max_delta_angle;
@@ -1146,4 +1149,63 @@ fn rocket_bomb_step(p: &mut Projectile, s: f64, dt: f64) {
     p.vel.z -= G * dt;
     p.pos += p.vel * dt;
     p.dir = p.vel.normalize_or(p.dir);
+}
+
+#[cfg(test)]
+mod tracer_tests {
+    use super::*;
+
+    /// Every aircraft gun shows tracers: some rounds of a burst are both tracer rounds and of a
+    /// bullet type with a tracer mesh (UB and .50 Browning showed none when belts started at type 1).
+    #[test]
+    fn bursts_show_tracers() {
+        let Ok(root) = std::env::var("IL2_ROOT") else {
+            return;
+        };
+        let vfs = il2_vfs::Vfs::open_install(std::path::Path::new(&root)).unwrap();
+        let fms = il2_data::FlightModels::open(&vfs).unwrap();
+        let classes = il2_data::Classes::new(&vfs, &fms.keys);
+        for class in [
+            "air.MIG_3UB",
+            "air.YAK_1B",
+            "air.P_39N",
+            "air.BI_1",
+            "air.BF_109G6",
+        ] {
+            let assets = crate::world::load_aircraft_with(&vfs, &fms, class, false).unwrap();
+            let w = classes.aircraft_weapons(class).unwrap_or_default();
+            let mut armoury = Armoury::default();
+            let mut guns = mount(&mut armoury, &classes, &w, "default", &assets.hook_frames);
+            assert!(!guns.is_empty(), "{class}: no guns");
+            for g in guns.iter_mut() {
+                let name = g.spec.name.clone();
+                let mut one = vec![g.clone()];
+                one[0].trigger = 0;
+                let mut out = Vec::new();
+                let mut rng = Rng::new(1);
+                for _ in 0..200 {
+                    fire(
+                        &mut one,
+                        &[true; 4],
+                        DVec3::ZERO,
+                        DQuat::IDENTITY,
+                        DVec3::X * 100.0,
+                        0.01,
+                        &mut rng,
+                        0,
+                        &mut out,
+                    );
+                }
+                let shown = out
+                    .iter()
+                    .filter(|b| b.tracer && b.ty().trace_mesh.is_some())
+                    .count();
+                assert!(
+                    shown * 20 >= out.len(),
+                    "{class} {name}: {shown} tracers in {}",
+                    out.len()
+                );
+            }
+        }
+    }
 }

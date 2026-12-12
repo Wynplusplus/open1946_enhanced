@@ -19,7 +19,12 @@ Status: **specified from the runtime** for guns, bombs and rockets; turrets, tor
 
 ## Firing
 - **Rate.** One round every `1/shotFreq` s while the trigger is held, as long as ammunition remains.
-- **Bullet type.** The type index advances before each shot and wraps, so the first round uses type 1.
+- **Bullet type.** The type index advances before each shot and wraps. Aircraft guns (fixed and turret)
+  start it before the first type, so the first round uses type 0; ground and anti-aircraft guns keep their
+  type. Belts list their tracer round as type 0 and repeat it every few types (UB, .50 Browning: one in
+  four, with `traceFreq 4`), so with the round count also starting at 0 the tracer rounds line up with
+  `traceFreq`. (OpenIL2 first started at type 1: on those guns no round was ever both a tracer round and a
+  type with a tracer mesh, so they showed no tracers.)
 - **Tracers.** Every `traceFreq`-th round (`round number % traceFreq == 0`) is one.
 - **Direction.** The hook's +x, deviated by a yaw of `N(0,1)·0.37·maxDeltaAngle` (clamped ±3·max) and a
   pitch of `N(0,1)·0.173·maxDeltaAngle` (clamped ±2·max). Anti-aircraft guns use a quarter of that.
