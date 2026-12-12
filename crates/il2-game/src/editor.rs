@@ -17,6 +17,8 @@ pub(super) enum Tab {
     Ground,
     Objects,
     Targets,
+    /// Born places of dogfight missions.
+    Bases,
 }
 
 /// What is selected: a flight (and one of its waypoints), a column (and a road point), an object
@@ -29,6 +31,7 @@ pub(super) enum Sel {
     Chief(usize, Option<usize>),
     Static(usize),
     Target(usize),
+    Born(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -152,6 +155,9 @@ pub(super) struct Editor {
     world: (f64, f64),
     /// The map picture's size in the atlas.
     map_px: (u32, u32),
+    /// The map's runways (polylines) and parking spots (where aircraft stand).
+    runways: Vec<Vec<[f32; 2]>>,
+    parking: Vec<[f32; 2]>,
     /// Centre (metres) and the world width across the map box.
     view: (f64, f64, f64),
     tab: Tab,
@@ -267,6 +273,8 @@ impl Editor {
             dirty: false,
             world: (100_000.0, 100_000.0),
             map_px: (0, 0),
+            runways: Vec::new(),
+            parking: Vec::new(),
             view: (50_000.0, 50_000.0, 100_000.0),
             tab: Tab::Mission,
             sel: Sel::None,
@@ -303,6 +311,51 @@ impl Editor {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// The born places: army, radius, position (`[BornPlace]`: `army radius x y …`).
+    fn born(&self) -> Vec<(u8, f64, f64, f64)> {
+        self.doc
+            .section("BornPlace")
+            .map(|s| {
+                s.entries
+                    .iter()
+                    .map(|(k, v)| {
+                        let n: Vec<f64> = v
+                            .split_whitespace()
+                            .map(|t| t.parse().unwrap_or(0.0))
+                            .collect();
+                        let at = |i: usize, d: f64| n.get(i).copied().unwrap_or(d);
+                        (
+                            k.parse().unwrap_or(1),
+                            at(0, 1000.0),
+                            at(1, 0.0),
+                            at(2, 0.0),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Changes born place `i`, keeping what follows the position on its line.
+    fn set_born(&mut self, i: usize, army: u8, r: f64, x: f64, y: f64) {
+        let s = self.doc.section_mut("BornPlace");
+        if let Some(e) = s.entries.get_mut(i) {
+            let rest: Vec<String> = e.1.split_whitespace().skip(3).map(str::to_owned).collect();
+            e.0 = army.to_string();
+            e.1 = format!(
+                "{} {} {}",
+                r.round() as i64,
+                x.round() as i64,
+                y.round() as i64
+            );
+            for t in rest {
+                e.1.push(' ');
+                e.1.push_str(&t);
+            }
+        }
+        self.dirty = true;
     }
 
     fn set_targets(&mut self, t: &[TargetLine]) {
@@ -502,6 +555,11 @@ impl Menu {
         }
         e.world = world;
         e.map_px = image.as_ref().map_or((0, 0), |i| (i.width, i.height));
+        let st = crate::net_actors::first_static(&self.vfs, &format!("maps/{}", doc.map()));
+        e.runways = st.as_ref().map(|s| s.runways.clone()).unwrap_or_default();
+        e.parking = st
+            .map(|s| s.parking.iter().filter_map(|l| l.last().copied()).collect())
+            .unwrap_or_default();
         e.view = (world.0 / 2.0, world.1 / 2.0, world.0.max(world.1));
         // Start on the flights, when there are any.
         let pts: Vec<(f64, f64)> = doc
@@ -673,6 +731,7 @@ impl Menu {
                 Tab::Ground => "click: add a road point   Esc: done".to_owned(),
                 Tab::Objects => "click: place the object   Esc: done".to_owned(),
                 Tab::Targets => "click: place the objective (on a flight or column for those about one)   Esc: done".to_owned(),
+                Tab::Bases => "click: place a born place   Esc: done".to_owned(),
                 Tab::Mission => String::new(),
             }
         } else {
@@ -762,6 +821,32 @@ impl Menu {
                 gy += step;
             }
         }
+        // Runways, and parking spots when zoomed in.
+        for rw in &e.runways {
+            let pts: Vec<[f32; 2]> = rw
+                .iter()
+                .map(|p| v.to_screen(p[0] as f64, p[1] as f64))
+                .collect();
+            for s2 in pts.windows(2) {
+                if let Some((a, b)) = crate::briefing::clip(s2[0], s2[1], r) {
+                    self.hud.line(a, b, 3.0, [0.2, 0.2, 0.22, 0.9]);
+                }
+            }
+        }
+        if mpp < 20.0 {
+            for p in &e.parking {
+                let q = v.to_screen(p[0] as f64, p[1] as f64);
+                if v.inside((q[0], q[1])) {
+                    self.hud.rect(
+                        q[0] - 1.5,
+                        q[1] - 1.5,
+                        q[0] + 1.5,
+                        q[1] + 1.5,
+                        [0.2, 0.2, 0.22, 0.9],
+                    );
+                }
+            }
+        }
         self.builder_draw_items(e, &v);
         // Mouse: select, drag, pan, add.
         if self.clicked && inside && e.focus.is_some() {
@@ -779,6 +864,7 @@ impl Menu {
                         | Sel::Chief(_, Some(_))
                         | Sel::Static(_)
                         | Sel::Target(_)
+                        | Sel::Born(_)
                 )
                 .then_some(h);
                 e.tab = match h {
@@ -786,6 +872,7 @@ impl Menu {
                     Sel::Chief(..) => Tab::Ground,
                     Sel::Static(_) => Tab::Objects,
                     Sel::Target(_) => Tab::Targets,
+                    Sel::Born(_) => Tab::Bases,
                     Sel::None => e.tab,
                 };
             } else {
@@ -823,6 +910,11 @@ impl Menu {
                         }
                         e.set_targets(&t);
                     }
+                    Sel::Born(i) => {
+                        if let Some(&(army, r, _, _)) = e.born().get(i) {
+                            e.set_born(i, army, r, x, y);
+                        }
+                    }
                     _ => {}
                 }
                 e.dirty = true;
@@ -836,6 +928,21 @@ impl Menu {
         let isz = 18.0;
         let in_box = |p: [f32; 2]| p[0] >= r[0] && p[0] <= r[2] && p[1] >= r[1] && p[1] <= r[3];
         let lh = self.elh();
+        // Born places: their circle and number.
+        for (i, (army, rad, x, y)) in e.born().into_iter().enumerate() {
+            let q = v.to_screen(x, y);
+            let sel = e.sel == Sel::Born(i);
+            let c = if sel { YELLOW } else { army_color(army) };
+            let rp = (rad / v.mpp) as f32;
+            if rp > 3.0 && rp < 4000.0 {
+                self.hud.circle(q, rp, 2.0, c);
+            }
+            if in_box(q) {
+                self.hud
+                    .rect(q[0] - 4.0, q[1] - 4.0, q[0] + 4.0, q[1] + 4.0, c);
+                self.map_label(q[0] + 7.0, q[1] - lh / 2.0, &format!("Base {}", i + 1), c);
+            }
+        }
         // Objectives: their area, or a ring on what they are about.
         for (i, t) in e.targets().iter().enumerate() {
             let q = v.to_screen(t.x, t.y);
@@ -1026,6 +1133,11 @@ impl Menu {
                 return Some(Sel::Target(i));
             }
         }
+        for (i, b) in e.born().iter().enumerate().rev() {
+            if near(v.to_screen(b.2, b.3), 9.0) {
+                return Some(Sel::Born(i));
+            }
+        }
         None
     }
 
@@ -1171,6 +1283,14 @@ impl Menu {
                 e.set_targets(&all);
                 e.sel = Sel::Target(all.len() - 1);
             }
+            Tab::Bases => {
+                let s = e.doc.section_mut("BornPlace");
+                s.entries.push((
+                    e.army.to_string(),
+                    format!("1000 {} {}", x.round() as i64, y.round() as i64),
+                ));
+                e.sel = Sel::Born(s.entries.len() - 1);
+            }
             Tab::Mission => {}
         }
         e.dirty = true;
@@ -1277,6 +1397,10 @@ impl Menu {
                 }
                 e.sel = Sel::None;
             }
+            Sel::Born(i) => {
+                e.doc.remove_born_place(i);
+                e.sel = Sel::None;
+            }
             Sel::None => return,
         }
         e.dirty = true;
@@ -1342,6 +1466,7 @@ impl Menu {
             (Tab::Ground, "Ground"),
             (Tab::Objects, "Objects"),
             (Tab::Targets, "Goals"),
+            (Tab::Bases, "Bases"),
         ];
         let tw = (w - 12.0) / tabs.len() as f32;
         for (k, (t, label)) in tabs.iter().enumerate() {
@@ -1370,6 +1495,7 @@ impl Menu {
             Tab::Ground => self.builder_ground_tab(e, x0, &mut cy, iw, y + h),
             Tab::Objects => self.builder_objects_tab(e, x0, &mut cy, iw, y + h),
             Tab::Targets => self.builder_targets_tab(e, x0, &mut cy, iw, y + h),
+            Tab::Bases => self.builder_bases_tab(e, x0, &mut cy, iw),
         }
     }
 
@@ -1662,6 +1788,21 @@ impl Menu {
             q.kind = kind.to_owned();
             if matches!(kind, "TAKEOFF" | "LANDING") {
                 (q.z, q.speed) = (0.0, 0.0);
+                // Onto the nearest runway end within 3 km.
+                let near = e
+                    .runways
+                    .iter()
+                    .flat_map(|r| [r.first(), r.last()])
+                    .flatten()
+                    .map(|p| (p[0] as f64, p[1] as f64))
+                    .min_by(|a, b| {
+                        let d = |p: &(f64, f64)| (p.0 - q.x).powi(2) + (p.1 - q.y).powi(2);
+                        d(a).total_cmp(&d(b))
+                    })
+                    .filter(|p| (p.0 - q.x).hypot(p.1 - q.y) < 3000.0);
+                if let Some(p) = near {
+                    (q.x, q.y) = p;
+                }
             } else if q.z == 0.0 {
                 (q.z, q.speed) = (500.0, 300.0);
             }
@@ -1834,6 +1975,53 @@ impl Menu {
         if self.eb(x, *cy, half, if army == 2 { "Blue" } else { "Red" }) {
             e.doc.statics[i].army = 3 - army.clamp(1, 2);
             e.dirty = true;
+        }
+    }
+
+    /// Born places: where players of a dogfight start (at airfields within the radius).
+    fn builder_bases_tab(&mut self, e: &mut Editor, x: f32, cy: &mut f32, w: f32) {
+        let lh = self.elh() + 14.0;
+        self.army_toggle(e, x, cy, w);
+        let half = (w - 6.0) / 2.0;
+        let label = if e.adding { "Placing" } else { "Place" };
+        if self.eb(x, *cy, half, label) {
+            e.adding = !e.adding;
+        }
+        let born = e.born();
+        if let Sel::Born(i) = e.sel {
+            if let Some(&(army, r, bx, by)) = born.get(i) {
+                if self.eb(x + half + 6.0, *cy, half, "Delete") {
+                    self.builder_delete(e, false);
+                    return;
+                }
+                *cy += lh;
+                self.et(x, *cy + 5.0, &format!("Base {}", i + 1), BLACK);
+                *cy += lh;
+                if self.eb(x, *cy, half, if army == 2 { "Blue" } else { "Red" }) {
+                    e.set_born(i, 3 - army.clamp(1, 2), r, bx, by);
+                }
+                *cy += lh;
+                let s = self.stepper(x, *cy, w, "Radius", &format!("{r:.0} m"));
+                if s != 0 {
+                    e.set_born(
+                        i,
+                        army,
+                        (r + s as f64 * 100.0).clamp(500.0, 10_000.0),
+                        bx,
+                        by,
+                    );
+                }
+            }
+        }
+        *cy += lh * 1.5;
+        for l in [
+            "A dogfight: players choose a base and",
+            "start on its airfield's parking spots",
+            "within the radius. Dogfights have no",
+            "player flight.",
+        ] {
+            self.et(x, *cy, l, BLACK);
+            *cy += self.elh() + 2.0;
         }
     }
 

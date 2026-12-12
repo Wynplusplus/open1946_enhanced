@@ -439,6 +439,9 @@ impl MissionDoc {
                     sect(&s.name, &mut s.entries.iter().cloned());
                 }
                 Slot::Wings => {
+                    if self.wings.is_empty() {
+                        continue;
+                    }
                     sect(
                         "Wing",
                         &mut self.wings.iter().map(|w| (w.name.clone(), String::new())),
@@ -543,6 +546,45 @@ impl MissionDoc {
 
     pub fn get(&self, section: &str, key: &str) -> Option<&str> {
         get(&self.section(section)?.entries, key)
+    }
+
+    /// Removes a section (exact name), if present.
+    pub fn remove_section(&mut self, name: &str) {
+        let Some(i) = self.sections.iter().position(|s| s.name == name) else {
+            return;
+        };
+        self.sections.remove(i);
+        self.order.retain(|s| *s != Slot::Section(i));
+        for s in &mut self.order {
+            if let Slot::Section(k) = s {
+                if *k > i {
+                    *k -= 1;
+                }
+            }
+        }
+    }
+
+    /// Removes born place `i` (`[BornPlace]` line `i`) with its aircraft list
+    /// (`[BornPlace<i>]`), renumbering the later lists.
+    pub fn remove_born_place(&mut self, i: usize) {
+        let Some(s) = self.sections.iter_mut().find(|s| s.name == "BornPlace") else {
+            return;
+        };
+        if i >= s.entries.len() {
+            return;
+        }
+        s.entries.remove(i);
+        let n = s.entries.len();
+        self.remove_section(&format!("BornPlace{i}"));
+        for k in i + 1..=n {
+            if let Some(s) = self
+                .sections
+                .iter_mut()
+                .find(|s| s.name == format!("BornPlace{k}"))
+            {
+                s.name = format!("BornPlace{}", k - 1);
+            }
+        }
     }
 
     pub fn get_f64(&self, section: &str, key: &str, default: f64) -> f64 {
@@ -693,6 +735,20 @@ mod tests {
         d.remove_wing("g0111");
         assert_eq!(d.player(), None);
         assert_eq!(d.free_wing_name("g01"), "g0100");
+    }
+
+    #[test]
+    fn born_places_renumber() {
+        let mut d = MissionDoc::parse_str(
+            "[MAIN]\n  MAP a\n[BornPlace]\n  1 1000 1 1\n  2 1000 2 2\n  1 1000 3 3\n[BornPlace0]\n  A\n[BornPlace2]\n  C\n[Target]\n",
+        );
+        d.remove_born_place(0);
+        let t = d.to_text();
+        assert!(
+            t.contains("[BornPlace]\n  2 1000 2 2\n  1 1000 3 3\n[BornPlace1]\n  C\n[Target]\n"),
+            "{t}"
+        );
+        assert_eq!(MissionDoc::parse_str(&t).to_text(), t);
     }
 
     #[test]

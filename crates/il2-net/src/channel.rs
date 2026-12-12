@@ -20,7 +20,11 @@ const PACKET_SEQ: u16 = 0x3FFF;
 const DEFAULT_TIMEOUT: u32 = 131_071;
 const MIN_SEND_INTERVAL: u64 = 10;
 const MAX_GUARANTEED_PER_PACKET: usize = 128;
-const MAX_GUARANTEED_BYTES: usize = 1000;
+const MAX_GUARANTEED_BYTES: usize = 400;
+/// The largest datagram the original receives whole: its socket threads read into 512-byte
+/// buffers, and a longer packet arrives cut short and fails its check
+/// (`docs/network/channel.md`, "Packet size").
+pub const MAX_PACKET: usize = 512;
 
 /// CRC-16 (reflected polynomial 0xA001, start value given, no final XOR).
 pub fn crc16(mut state: u16, data: &[u8]) -> u16 {
@@ -650,20 +654,26 @@ impl Channel {
                 let gap = next_held.wrapping_sub(first).clamp(1, 256);
                 let mut body = first.to_be_bytes().to_vec();
                 body.push((gap - 1) as u8);
-                self.filtered_out.push(Filtered {
-                    obj: OBJ_NAK,
-                    time: None,
-                    body,
-                });
+                self.filtered_out.insert(
+                    0,
+                    Filtered {
+                        obj: OBJ_NAK,
+                        time: None,
+                        body,
+                    },
+                );
             }
         }
         if self.ack_due {
             self.ack_due = false;
-            self.filtered_out.push(Filtered {
-                obj: OBJ_ACK,
-                time: None,
-                body: self.delivered.to_be_bytes().to_vec(),
-            });
+            self.filtered_out.insert(
+                0,
+                Filtered {
+                    obj: OBJ_ACK,
+                    time: None,
+                    body: self.delivered.to_be_bytes().to_vec(),
+                },
+            );
         }
         let resend_before = now.saturating_sub(2 * self.ping.unwrap_or(0));
         let due = |m: &OutMsg| m.last_sent.is_none_or(|t| resend_before > t);
@@ -703,15 +713,25 @@ impl Channel {
                 self.history.pop_front();
             }
         }
-        let p = Packet {
+        let mut p = Packet {
             channel: self.remote_id,
             seq: self.send_seq,
             timing,
             guaranteed: block,
             filtered: std::mem::take(&mut self.filtered_out),
         };
+        // Filtered messages that do not fit wait for the next packet.
+        let mut bytes = p.encode(&self.key);
+        let mut later = Vec::new();
+        while bytes.len() > MAX_PACKET && p.filtered.len() > 1 {
+            let n = p.filtered.len();
+            later.extend(p.filtered.drain(n - (n / 4).max(1)..).rev());
+            bytes = p.encode(&self.key);
+        }
+        later.reverse();
+        self.filtered_out = later;
         self.last_send = Some(now);
-        Some(p.encode(&self.key))
+        Some(bytes)
     }
 }
 
@@ -857,6 +877,38 @@ mod tests {
         t += 20;
         assert!(a.poll(t).is_none());
         assert!(a.poll(t + 40_000).is_some());
+    }
+
+    #[test]
+    fn packets_stay_within_the_original_receive_buffer() {
+        let k = key();
+        let mut a = Channel::new(0, 1, 7, k.clone(), 0);
+        let mut b = Channel::new(1, 0, 1, k, 0);
+        for i in 0..12u8 {
+            a.send_guaranteed(0x8001, vec![i; 129]);
+        }
+        for i in 0..40u8 {
+            a.send_filtered(0x8002, None, vec![i; 60]);
+        }
+        let (mut got_g, mut got_f) = (Vec::new(), Vec::new());
+        let mut t = 0;
+        for _ in 0..50 {
+            t += 20;
+            if let Some(p) = a.poll(t) {
+                assert!(p.len() <= MAX_PACKET, "{} bytes", p.len());
+                for m in b.receive(t, &p).unwrap() {
+                    match m {
+                        Incoming::Guaranteed(m) => got_g.push(m.body[0]),
+                        Incoming::Filtered(f) => got_f.push(f.body[0]),
+                    }
+                }
+            }
+            if let Some(ack) = b.poll(t) {
+                a.receive(t, &ack).unwrap();
+            }
+        }
+        assert_eq!(got_g, (0..12).collect::<Vec<u8>>());
+        assert_eq!(got_f, (0..40).collect::<Vec<u8>>());
     }
 
     #[test]

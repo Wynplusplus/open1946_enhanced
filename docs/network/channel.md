@@ -70,6 +70,16 @@ values with bit 15 set are objects of this channel (`index & 0x7FFF`), created b
 messages. Built-in objects: `1` acknowledge, `2` negative acknowledge, `3` spawn, `4` destroy,
 `5` channel control.
 
+## Packet size
+A datagram holds at most 512 bytes. The original's socket threads receive into buffers of the
+socket's maximum data size, 512 bytes, so a longer datagram arrives cut short, fails its check
+and is dropped; its resends fail the same way until the channel times out. The original's
+sender sizes packets from the measured speed and ping, between 256 and 512 bytes of data.
+OpenIL2 puts at most 400 bytes of guaranteed messages in a packet and leaves filtered messages
+that do not fit for the next one, acknowledgements first. Seen with a mission of 431 actors:
+the seven 129-byte actor-list messages went out in one 940-byte packet and the original client
+never started loading.
+
 ## Receiving
 - A packet whose number equals the last one received is a duplicate and dropped.
 - A newer packet (within half the window) advances the last-received number; a 32-bit mask

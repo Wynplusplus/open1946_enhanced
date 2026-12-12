@@ -99,5 +99,7 @@ the same after OpenIL2 writes it back (`il2_formats::mission_doc`, test
   spawn 1.0 skin markings` (`null` for no skin), ships `timeout sleep skill slowfire`, artillery
   `timeout hideRadius skill spotter`, the rest `timeout`. New objects are named `<n>_Static`,
   columns `<n>_Chief`.
+- `[BornPlace]` (dogfights): `army radius x y`, whole numbers, one line per base; the optional
+  `[BornPlace<n>]` lists the aircraft (`air.ini` keys) allowed at line `n`'s base.
 - The briefing is the mission's `.properties` file: `Name`, `Short`, `Description`, with
   `.properties` escapes (`\n`, `\uXXXX`).

@@ -26,6 +26,9 @@ first waypoint, and a thin white line from a waypoint to its target; columns as 
 objects as squares with a tick along their heading; objectives as their icons, with the radius
 of area objectives. The selection is magenta.
 
+Also drawn: the map's runways (from its first static file) and, zoomed in to under 20 m per
+pixel, its parking spots.
+
 ## Tabs
 - **Mission**: the name (also the file name, letters and digits kept), time of day in quarter
   hours, year, month and day (`[SEASON]`), weather (`CloudType` 0–6: clear, good, hazy, poor,
@@ -36,6 +39,7 @@ of area objectives. The selection is magenta.
   flight; `[MAIN] army` follows its side), Delete flight; for the selected flight its aircraft,
   number (1–4), skill, fuel (10–100 %), loadout and start delay (`StartTime`, minutes); for the
   selected waypoint its kind, altitude (50–15,000 m) and speed (100–1000 km/h) and its target.
+  Switching a waypoint to TAKEOFF or LANDING moves it onto the nearest runway end within 3 km.
   New waypoints go after the selected one with its altitude and speed (500 m and 300 km/h for
   the first). Adding a waypoint on another flight's waypoint makes that its target (escort,
   intercept); on a column or an object it becomes a ground attack on it.
@@ -49,9 +53,17 @@ of area objectives. The selection is magenta.
   the others (destroy, escort, cover, bridges) need a click on a flight's waypoint or a column.
   For the selected objective: importance, radius, share (destroy ground: 50 %; recon: landing
   instead), time limit.
+- **Bases**: born places for dogfights (`[BornPlace]`): the side, Place (a 1000 m radius where
+  clicked), and for the selected one its side, radius (500–10,000 m) and Delete. Deleting
+  renumbers the aircraft lists `[BornPlace<n>]` of the later ones. Players start on the parking
+  spots of the airfield inside the radius, so place bases on airfields.
 
 ## Saving and flying
 Save writes `Missions/Builder/<name>.mis` and its briefing `<name>.properties` (`Name`,
 `Short` with the briefing's first line, `Description`, in `.properties` escapes). A mission
 opened from elsewhere in the install is saved as a new file in `Missions/Builder/`; the
-original's files are not changed. Fly saves and starts the mission as from the single missions.
+original's files are not changed. Fly saves and starts the mission as from the single
+missions. A mission with born places and no player flight is a dogfight: serve or host it
+(`network/original-server.md`). Checked: a dogfight made in the editor on Kiev, served by
+OpenIL2, loads in the original client, whose pilot starts on the parking spot of the base
+placed in the editor.

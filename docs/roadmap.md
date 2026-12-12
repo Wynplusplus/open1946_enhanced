@@ -61,9 +61,10 @@ and their routes with targets, ground and naval columns, static objects, objecti
 date, weather and the briefing, on the map's picture. It opens every mission of the install and
 writes `.mis` files the way the original builder does (`formats/mission.md`, "Writing
 missions"); the original lists, briefs and flies them. Not yet: columns following the map's
-roads (they drive straight between their points), triggers, the multiplayer sections (born
-places, `[RespawnTime]`, front markers) and the static camera, which are kept when a mission is
-opened and saved but cannot be edited.
+roads (they drive straight between their points), triggers, aircraft lists of born places,
+`[RespawnTime]`, front markers and the static camera, which are kept when a mission is opened
+and saved but cannot be edited. Born places are edited, so dogfights for multiplayer are made
+in it.
 
 ## Open: fidelity to the original
 What works today through OpenIL2's own designs, and would be replaced by ports of the runtime:
