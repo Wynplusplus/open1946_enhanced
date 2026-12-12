@@ -390,6 +390,9 @@ pub fn bullet(
         (af.random() * 2.0 - 1.0) * k,
     );
     sim.w += kick;
+    if af.invulnerable {
+        return;
+    }
     let n = if shot.power_type == 1 {
         parts.len().min(2)
     } else {

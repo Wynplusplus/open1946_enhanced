@@ -54,6 +54,9 @@ struct Wreck {
 }
 
 pub struct Airframe {
+    /// The difficulty's invulnerability ("Vulnerability" off, the player's aircraft only): hits,
+    /// blasts and collisions do no damage.
+    pub invulnerable: bool,
     names: Vec<String>,
     parents: Vec<Option<usize>>,
     visible: Vec<bool>,
@@ -95,6 +98,7 @@ impl Airframe {
     ) -> Self {
         let n = names.len();
         Airframe {
+            invulnerable: false,
             visible: (0..n)
                 .map(|i| !hidden.get(i).copied().unwrap_or(false))
                 .collect(),
@@ -206,6 +210,9 @@ impl Airframe {
     /// A bullet or a direct blast delivering `tnt` kg TNT into `node` (the runtime's generic chunk
     /// damage): the level count is the TNT over the part's toughness, with remainders carried.
     pub fn shot(&mut self, sim: &mut Sim, node: usize, tnt: f64, toughness: &[f64; 44]) {
+        if self.invulnerable {
+            return;
+        }
         if tnt <= 5.0e-7 {
             return;
         }
@@ -229,6 +236,9 @@ impl Airframe {
 
     /// The runtime's `hitChunk`: `tnt` kg TNT into chunk `chunk` (`Name_Dn`).
     pub fn hit_chunk(&mut self, sim: &mut Sim, chunk: &str, tnt: f64, toughness: &[f64; 44]) {
+        if self.invulnerable {
+            return;
+        }
         if tnt <= 5.0e-7 {
             return;
         }
@@ -257,10 +267,16 @@ impl Airframe {
     /// The chunk was struck hard (the runtime's `msgCollision`): four damage levels at once,
     /// which takes off anything that has fewer.
     pub fn collision(&mut self, sim: &mut Sim, chunk: &str) {
+        if self.invulnerable {
+            return;
+        }
         self.next_dmg_levels(sim, 4, chunk);
     }
 
     pub fn next_dmg_levels(&mut self, sim: &mut Sim, n: usize, chunk: &str) {
+        if self.invulnerable {
+            return;
+        }
         if n > 0 {
             self.log.push((chunk.to_owned(), n));
         }
@@ -271,6 +287,9 @@ impl Airframe {
 
     /// Tears part `part` (the runtime's part index) off, as its owner reports over the network.
     pub fn cut_part(&mut self, sim: &mut Sim, part: usize) {
+        if self.invulnerable {
+            return;
+        }
         if let Some(name) = damage::PART_NAMES.get(part) {
             self.cut(sim, &format!("{name}_D0"));
         }

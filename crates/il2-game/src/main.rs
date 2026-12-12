@@ -12,6 +12,7 @@ mod deck;
 mod defence_table;
 mod devicelink;
 mod dgen;
+mod difficulty;
 mod effects;
 mod flak;
 mod forest;
@@ -206,6 +207,10 @@ struct Args {
     /// off screen), and the enemy flights know where the player is from the start.
     #[arg(long)]
     mark_enemies: bool,
+    /// Difficulty settings: the original's `DifficultySettings` bit mask
+    /// (docs/behavior/difficulty.md); without it, Normal.
+    #[arg(long)]
+    difficulty: Option<u64>,
     /// Run in a window instead of full screen (the menus pass it on to their flights).
     #[arg(long)]
     windowed: bool,
@@ -1245,6 +1250,10 @@ struct Game {
     resume: bool,
     /// Start in a window instead of full screen (`--windowed`).
     windowed: bool,
+    /// The difficulty settings (`--difficulty`).
+    difficulty: difficulty::Difficulty,
+    /// Fuel, rounds per gun and stores per rack at the start (for endless fuel and ammunition).
+    full: (f64, Vec<i32>, Vec<i32>),
     time_scale: f64,
     /// Pending `--capture-at` times, ascending.
     captures: Vec<f64>,
@@ -1383,6 +1392,37 @@ impl Game {
         self.grab_cursor(on);
     }
 
+    /// Whether the difficulty settings allow the outside view key `code` (F2/F3: own aircraft
+    /// outside, F8: other aircraft).
+    fn view_allowed(&self, code: KeyCode) -> bool {
+        use difficulty::Flag::*;
+        let d = self.difficulty;
+        if d.has(NoOutsideViews) {
+            return false;
+        }
+        match code {
+            KeyCode::F8 => !d.has(NoAircraftViews),
+            _ => !d.has(NoOwnPlayerViews),
+        }
+    }
+
+    /// The difficulty's endless fuel and ammunition (`Limited_Fuel`, `Limited_Ammo` off): what
+    /// was used is put back each step.
+    fn refill(&mut self) {
+        use difficulty::Flag::*;
+        if !self.difficulty.has(LimitedFuel) {
+            self.sim.fuel = self.sim.fuel.max(self.full.0);
+        }
+        if !self.difficulty.has(LimitedAmmo) {
+            for (g, &n) in self.combat.guns.iter_mut().zip(&self.full.1) {
+                g.ammo = g.ammo.max(n);
+            }
+            for (st, &n) in self.combat.stores.iter_mut().zip(&self.full.2) {
+                st.count = st.count.max(n);
+            }
+        }
+    }
+
     /// Opens or closes the Esc menu (the cursor is set free for it under mouse aim).
     fn set_paused(&mut self, on: bool) {
         self.paused = on;
@@ -1416,6 +1456,10 @@ impl Game {
                 self.orbit = None;
                 self.in_cockpit = true;
                 self.head = (0.0, 0.0);
+            }
+            KeyCode::F2 | KeyCode::F3 | KeyCode::F8 if !self.view_allowed(code) => {
+                self.hud
+                    .message("View not allowed by the difficulty settings");
             }
             KeyCode::F2 => {
                 self.orbit = Some(self.orbit.unwrap_or((std::f64::consts::PI, 0.25, 25.0)))
@@ -2314,6 +2358,7 @@ impl Game {
         };
         self.last = now;
         self.update_inputs(dt);
+        self.refill();
         self.device_link();
         self.net_step();
         self.acc += dt;
@@ -2760,31 +2805,32 @@ impl Game {
         }
         let (w, h) = (r.size().0 as f32, r.size().1 as f32);
         let aim_hud = self.mouse_aim && self.view_target == 0;
-        let lines = if aim_hud && fg_vp.is_none() {
-            Vec::new()
-        } else {
-            let mut l = hud_lines(s, field);
-            if let Some(last) = l.last_mut() {
-                let n = self.weapon.ammo(&self.combat);
-                if n > 0 {
-                    last.push_str(&format!("   Weapon: {} ({n})", self.weapon.name()));
+        let lines =
+            if (aim_hud && fg_vp.is_none()) || self.difficulty.has(difficulty::Flag::NoSpeedBar) {
+                Vec::new()
+            } else {
+                let mut l = hud_lines(s, field);
+                if let Some(last) = l.last_mut() {
+                    let n = self.weapon.ammo(&self.combat);
+                    if n > 0 {
+                        last.push_str(&format!("   Weapon: {} ({n})", self.weapon.name()));
+                    }
                 }
-            }
-            if let Some(last) = l.last_mut().filter(|_| self.assist.on) {
-                last.push_str(if self.assist.rudder {
-                    "   Assist+rudder"
-                } else {
-                    "   Assist"
-                });
-                if self.assist.limiting && !self.mouse_aim {
-                    last.push_str(" (limit)");
+                if let Some(last) = l.last_mut().filter(|_| self.assist.on) {
+                    last.push_str(if self.assist.rudder {
+                        "   Assist+rudder"
+                    } else {
+                        "   Assist"
+                    });
+                    if self.assist.limiting && !self.mouse_aim {
+                        last.push_str(" (limit)");
+                    }
+                    if self.assist.engine_hot {
+                        last.push_str(" (engine hot)");
+                    }
                 }
-                if self.assist.engine_hot {
-                    last.push_str(" (engine hot)");
-                }
-            }
-            l
-        };
+                l
+            };
         self.hud.build(
             w,
             h,
@@ -3880,6 +3926,10 @@ fn main() {
         println!("{}", circuit_test(assets.fm));
         return;
     }
+    let diff = difficulty::Difficulty(
+        args.difficulty
+            .unwrap_or(difficulty::Difficulty::normal().0),
+    );
     let mut start = Start::Default;
     let mut fuel = 1.0;
     let mission = args.mission.as_ref().map(|path| {
@@ -3888,7 +3938,11 @@ fn main() {
         } else {
             vfs.read(path).unwrap_or_else(|e| fail(e))
         };
-        il2_formats::mission::Mission::parse(&data)
+        let mut m = il2_formats::mission::Mission::parse(&data);
+        if !diff.has(difficulty::Flag::TakeoffLanding) {
+            difficulty::air_start(&mut m);
+        }
+        m
     });
     let dogfight_start = match (&args.mission, &mission) {
         (Some(_), Some(m)) if m.player().is_none() => {
@@ -4203,8 +4257,10 @@ fn main() {
         sim.pos.z = sim.pos.z.max(ground + assets.parked.0);
     }
     sim.structure.twin_fin = assets.twin_fin;
-    // Full realism: the pilot sets the mixture (`--easy-engine` leaves it to the engine).
-    sim.complex_engine = !args.easy_engine;
+    // Full realism: the pilot sets the mixture (`--easy-engine`, or the difficulty without
+    // complex engine management, leaves it to the engine).
+    sim.complex_engine = !args.easy_engine && diff.has(difficulty::Flag::ComplexEManagement);
+    sim.engine_overheat = diff.has(difficulty::Flag::EngineOverheat);
     if let Some(class) = &args.enemy {
         let fwd = sim.ori * DVec3::X;
         let pos = sim.pos + fwd * 150.0;
@@ -4698,7 +4754,8 @@ fn main() {
         mouse_aim: false,
         aim: mouse_aim::Aim::new(DQuat::IDENTITY),
         assist: assist::Assist::new(!args.no_assist),
-        mark_enemies: args.mark_enemies,
+        // Icons over aircraft unless the difficulty forbids them; the dogfight always marks.
+        mark_enemies: args.mark_enemies || !diff.has(difficulty::Flag::NoIcons),
         aim_pilot: mouse_aim::AimPilot::new(
             mouse_aim::Params::default()
                 .with_overrides(&std::env::var("IL2_AIM").unwrap_or_default()),
@@ -4719,7 +4776,15 @@ fn main() {
         quit: false,
         resume: false,
         windowed: args.windowed,
+        difficulty: diff,
+        full: (0.0, Vec::new(), Vec::new()),
     };
+    game.full = (
+        game.sim.fuel,
+        game.combat.guns.iter().map(|g| g.ammo).collect(),
+        game.combat.stores.iter().map(|s| s.count).collect(),
+    );
+    game.airframe.invulnerable = !diff.has(difficulty::Flag::Vulnerability);
     game.hud.add_images(&gui::dialog_art(&game.vfs));
     game.pause_labels = Some(pause::Labels::load(&game.vfs));
     game.pad_mode = args.joy_map.is_none()

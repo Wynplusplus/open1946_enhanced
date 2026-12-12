@@ -2,6 +2,8 @@
 //! Quick Mission Builder. Labels come from the install's `i18n/gui.properties`; a flight runs as a
 //! child process of the menu (`openil2 --mission …`).
 
+#[path = "menu_difficulty.rs"]
+mod difficulty_screen;
 #[path = "editor.rs"]
 mod editor;
 
@@ -213,6 +215,8 @@ enum Screen {
     Roster,
     /// The mission editor (`editor.rs`).
     Builder,
+    /// `GUIDifficulty` (`menu_difficulty.rs`).
+    Difficulty,
 }
 
 /// The dynamic campaign's choices and progress.
@@ -806,6 +810,10 @@ pub struct Menu {
     editor: Option<editor::Editor>,
     /// Print a flight's arguments instead of starting it (`--menu-shot write-dogfight`).
     dry_run: bool,
+    /// The difficulty the menus' flights fly with, the screen's page and where it returns.
+    difficulty: crate::difficulty::Difficulty,
+    diff_page: usize,
+    diff_back: Screen,
     /// Windows instead of full screen, for the menus and their flights (`--windowed`).
     windowed: bool,
     /// The flight assist for flights started here (saved in `assist.txt`).
@@ -881,6 +889,9 @@ impl Menu {
             awards_cache: None,
             editor: None,
             dry_run: false,
+            difficulty: crate::difficulty::Difficulty::load(&data_dir()),
+            diff_page: 0,
+            diff_back: Screen::Main,
             windowed: false,
             assist: Assist::load(),
             keys: Vec::new(),
@@ -907,6 +918,10 @@ impl Menu {
         }
         if self.windowed {
             args.push("--windowed".into());
+        }
+        if !args.iter().any(|a| a == "--play" || a == "--difficulty") {
+            args.push("--difficulty".into());
+            args.push(self.difficulty.0.to_string());
         }
         let args = &args[..];
         if self.dry_run {
@@ -1086,6 +1101,13 @@ impl Menu {
             self.draw_builder(w, h);
             return;
         }
+        if self.screen == Screen::Difficulty {
+            if self.classic() {
+                self.draw_difficulty(w, h);
+                return;
+            }
+            self.screen = self.diff_back;
+        }
         if self.screen == Screen::Single && self.classic() {
             self.draw_single_classic(w, h);
             return;
@@ -1166,6 +1188,7 @@ impl Menu {
             Screen::Stats => self.s("singleStat.info", "Statistics"),
             Screen::Roster => self.s("dgenroster.info", "Roster"),
             Screen::Builder => self.s("main.Builder", "Full Mission Builder"),
+            Screen::Difficulty => self.s("diff.info", "Difficulty"),
         };
         self.hud.text(
             24.0,
@@ -1183,7 +1206,8 @@ impl Menu {
             | Screen::Briefing
             | Screen::Stats
             | Screen::Roster
-            | Screen::Builder => {}
+            | Screen::Builder
+            | Screen::Difficulty => {}
             Screen::Tracks => self.draw_tracks(w, h),
             Screen::Dynamic => self.draw_dynamic(w, h),
         }
@@ -2109,7 +2133,7 @@ impl Menu {
         }
         let size = 48.0 * h / 768.0;
         let back = self.lamp(px + x1024(85.0), py + y1024(689.0), size, 96.0, true);
-        let second = self.lamp(px + x1024(298.0), py + y1024(689.0), size, 48.0, dgen);
+        let second = self.lamp(px + x1024(298.0), py + y1024(689.0), size, 48.0, true);
         let fly = self.lamp(px + x1024(512.0), py + y1024(689.0), size, 192.0, true);
         self.lamp(px + x1024(768.0), py + y1024(689.0), size, 48.0, false);
         // The map.
@@ -2240,6 +2264,8 @@ impl Menu {
         }
         if second && dgen {
             self.screen = Screen::Roster;
+        } else if second {
+            self.open_difficulty(Screen::Briefing);
         }
         if fly {
             self.launch_with(&["--mission".into(), mission], career);
@@ -4148,7 +4174,9 @@ impl Menu {
         let (bx, by) = at(512.0, 689.0);
         let fly = self.lamp(bx, by, size, 192.0, true);
         let (bx, by) = at(654.0, 689.0);
-        self.lamp(bx, by, size, 48.0, false);
+        if self.lamp(bx, by, size, 48.0, true) {
+            self.open_difficulty(Screen::Quick);
+        }
         let mut reset = false;
         let mut next = false;
         if page2 {
@@ -4715,7 +4743,9 @@ impl ApplicationHandler for Menu {
                 self.request();
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                if event.state == ElementState::Pressed && self.screen == Screen::Builder {
+                if event.state == ElementState::Pressed
+                    && matches!(self.screen, Screen::Builder | Screen::Difficulty)
+                {
                     if let PhysicalKey::Code(k) = event.physical_key {
                         self.keys.push(k);
                     }
@@ -5000,6 +5030,7 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
         "career-new" => Screen::CareerNew,
         "career-stats" => Screen::CareerStats,
         "tracks" => Screen::Tracks,
+        "difficulty" => Screen::Difficulty,
         "dynamic" => Screen::Dynamic,
         "roster" => Screen::Roster,
         "dgen-brief" => {

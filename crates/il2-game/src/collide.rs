@@ -111,6 +111,9 @@ pub fn struck(
     name: &str,
     at: DVec3,
 ) {
+    if af.invulnerable {
+        return;
+    }
     if std::env::var_os("IL2_TRACE").is_some() {
         eprintln!("collision: {name} at {:.0?}", sim.pos);
     }
