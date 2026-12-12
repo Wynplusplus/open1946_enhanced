@@ -52,7 +52,26 @@ enum Role {
     Client {
         server: SocketAddr,
     },
+    /// Hosting a dogfight mission over the original game's protocol (`net_server`).
+    Original(Box<Original>),
 }
+
+/// Our side of an original-protocol game.
+struct Original {
+    server: crate::net_server::Server,
+    army: u8,
+    /// Our aircraft's class (`air.A_20C`) and loadout.
+    key: String,
+    loadout: String,
+    spawned: bool,
+    /// Sending period and the next send time for the original's updates.
+    next_update: f64,
+    /// Triggers held since the last update (from the rounds we fired).
+    firing: bool,
+}
+
+/// Seconds between our updates over the original protocol (its pilots send about 60 a second).
+const ORIGINAL_STEP: f64 = 1.0 / 30.0;
 
 /// What arrived for the game to act on.
 pub enum Event {
@@ -64,7 +83,7 @@ pub enum Event {
 }
 
 pub struct Net {
-    socket: UdpSocket,
+    socket: Option<UdpSocket>,
     role: Role,
     pub id: u32,
     pub name: String,
@@ -89,7 +108,7 @@ impl Net {
         socket.set_nonblocking(true)?;
         eprintln!("net: hosting on port {port}");
         Ok(Net {
-            socket,
+            socket: Some(socket),
             role: Role::Host {
                 clients: Vec::new(),
                 options,
@@ -141,7 +160,7 @@ impl Net {
                     socket.set_nonblocking(true).map_err(|e| e.to_string())?;
                     eprintln!("net: joined {server} as pilot {id}");
                     let net = Net {
-                        socket,
+                        socket: Some(socket),
                         role: Role::Client { server },
                         id,
                         name: name.to_owned(),
@@ -159,23 +178,75 @@ impl Net {
         Err(format!("no answer from {server}"))
     }
 
+    /// Hosts the dogfight mission `mission` (under `Missions/`) over the original game's
+    /// protocol: original clients and OpenIL2 pilots join it alike.
+    #[allow(clippy::too_many_arguments)]
+    pub fn host_original(
+        vfs: &Vfs,
+        fms: &il2_data::FlightModels,
+        port: u16,
+        mission: &str,
+        name: &str,
+        army: u8,
+        key: &str,
+        loadout: &str,
+    ) -> Result<Net, String> {
+        let mut server = crate::net_server::Server::open(vfs, fms, port, mission, name)?;
+        server.log = std::env::var_os("IL2_NET_LOG").is_some();
+        eprintln!("net: hosting {mission} on port {port} (original protocol)");
+        Ok(Net {
+            socket: None,
+            role: Role::Original(Box::new(Original {
+                server,
+                army,
+                key: key.to_owned(),
+                loadout: loadout.to_owned(),
+                spawned: false,
+                next_update: 0.0,
+                firing: false,
+            })),
+            id: 0,
+            name: name.to_owned(),
+            remotes: Vec::new(),
+            start: Instant::now(),
+            next_send: 0.0,
+            last_bullet: 0,
+            pending_fire: Vec::new(),
+            peers_info: HashMap::new(),
+        })
+    }
+
+    /// Where our pilot starts in an original-protocol dogfight: a parking spot at our army's
+    /// born place (x, y, heading).
+    pub fn own_start(&mut self, vfs: &Vfs, born: Option<usize>) -> Option<(f64, f64, f64)> {
+        match &mut self.role {
+            Role::Original(o) => {
+                let army = o.army;
+                o.server.own_start(vfs, army, born)
+            }
+            _ => None,
+        }
+    }
+
     fn now(&self) -> f64 {
         self.start.elapsed().as_secs_f64()
     }
 
     /// Sends to the host, or (as host) to every client except `except`.
     fn send(&self, data: &[u8], except: Option<SocketAddr>) {
+        let Some(socket) = &self.socket else { return };
         match &self.role {
             Role::Client { server } => {
-                let _ = self.socket.send_to(data, server);
+                let _ = socket.send_to(data, server);
             }
             Role::Host { clients, .. } => {
                 for (_, a) in clients {
                     if Some(*a) != except {
-                        let _ = self.socket.send_to(data, a);
+                        let _ = socket.send_to(data, a);
                     }
                 }
             }
+            Role::Original(_) => {}
         }
     }
 
@@ -189,7 +260,8 @@ impl Net {
         let mut events = Vec::new();
         let mut buf = [0u8; 65536];
         let now = self.now();
-        while let Ok((n, from)) = self.socket.recv_from(&mut buf) {
+        self.poll_original(vfs, fms, field, now, &mut events);
+        while let Some(Ok((n, from))) = self.socket.as_ref().map(|s| s.recv_from(&mut buf)) {
             let data = buf[..n].to_vec();
             if data.is_empty() {
                 continue;
@@ -231,7 +303,9 @@ impl Net {
                             w.str(o);
                         }
                     });
-                    let _ = self.socket.send_to(&welcome, from);
+                    if let Some(s) = &self.socket {
+                        let _ = s.send_to(&welcome, from);
+                    }
                     events.push(Event::Message(format!("{name} joined")));
                     self.peers_info
                         .insert(id, (name.clone(), class.clone(), army));
@@ -357,6 +431,89 @@ impl Net {
         events
     }
 
+    /// Original protocol: the server's news become remote aircraft, their states and messages.
+    fn poll_original(
+        &mut self,
+        vfs: &Vfs,
+        fms: &il2_data::FlightModels,
+        field: &il2_formats::map::HeightField,
+        now: f64,
+        events: &mut Vec<Event>,
+    ) {
+        let Role::Original(o) = &mut self.role else {
+            return;
+        };
+        o.server.poll();
+        let news = std::mem::take(&mut o.server.events);
+        use crate::net_server::GameEvent;
+        for e in news {
+            match e {
+                GameEvent::Added {
+                    gid,
+                    pilot,
+                    key,
+                    spawn,
+                } => {
+                    let plane = key.strip_prefix("air.").unwrap_or(&key);
+                    events.push(Event::Message(format!("{pilot} flies a {plane}")));
+                    self.add_remote(vfs, fms, field, gid as u32, &pilot, &key, spawn.army);
+                }
+                GameEvent::Update { gid, update } => {
+                    if let Some(rm) = self.remotes.iter_mut().find(|r| r.id == gid as u32) {
+                        rm.states.push_back((now, state_of(gid as u32, &update)));
+                        while rm.states.len() > 60 {
+                            rm.states.pop_front();
+                        }
+                    }
+                }
+                GameEvent::Gone { gid } => {
+                    if let Some(i) = self.remotes.iter().position(|r| r.id == gid as u32) {
+                        self.remotes.remove(i);
+                    }
+                }
+                GameEvent::ToOwn(_) => {}
+                GameEvent::Message(m) => events.push(Event::Message(m)),
+            }
+        }
+    }
+
+    /// Original protocol: our aircraft appears on the clients, then sends its state.
+    fn send_original(&mut self, sim: &Sim, fired: bool) {
+        let now = self.now();
+        let Role::Original(o) = &mut self.role else {
+            return;
+        };
+        o.firing |= fired;
+        if !o.spawned {
+            let Some(class) = o.server.class_of(&o.key) else {
+                return;
+            };
+            let [yaw, pitch, roll] = ypr_deg(sim.ori);
+            // The aircraft's network name: regiment, squadron, wing, two-digit number (the
+            // generic red and blue regiments).
+            let net_name = format!("{}0001", if o.army == 2 { "g01" } else { "r01" });
+            let spawn = il2_net::aircraft::AircraftSpawn::fresh(
+                o.army,
+                &net_name,
+                &o.loadout,
+                1.0,
+                sim.pos.as_vec3().to_array(),
+                [(360.0 - yaw).rem_euclid(360.0), -pitch, roll],
+                sim.vel.as_vec3().to_array(),
+                0,
+            );
+            o.server.fly_own(class, spawn);
+            o.spawned = true;
+        }
+        if now < o.next_update {
+            return;
+        }
+        o.next_update = now + ORIGINAL_STEP;
+        let u = update_of(sim, o.firing);
+        o.firing = false;
+        o.server.own_update(&u.encode());
+    }
+
     /// The host announces its own aircraft to the pilots who join.
     pub fn set_own(&mut self, class: &str, army: u8) {
         if matches!(self.role, Role::Host { .. }) {
@@ -407,6 +564,19 @@ impl Net {
 
     /// Sends our state, the rounds we fired and the damage we dealt.
     pub fn send_own(&mut self, sim: &Sim, bullets: &[crate::weapons::Bullet]) {
+        if matches!(self.role, Role::Original(_)) {
+            let last = self.last_bullet;
+            let fired = bullets.iter().any(|b| b.id > last && b.owner == 0);
+            self.last_bullet = bullets
+                .iter()
+                .filter(|b| b.owner == 0)
+                .map(|b| b.id)
+                .max()
+                .unwrap_or(last)
+                .max(last);
+            self.send_original(sim, fired);
+            return;
+        }
         let now = self.now();
         let last = self.last_bullet;
         for b in bullets.iter().filter(|b| b.id > last && b.owner == 0) {
@@ -471,7 +641,11 @@ impl Net {
         }
     }
 
-    pub fn chat(&self, text: &str) {
+    pub fn chat(&mut self, text: &str) {
+        if let Role::Original(o) = &mut self.role {
+            o.server.say(text);
+            return;
+        }
         let p = packet(CHAT, |w| {
             w.u32(self.id);
             w.str(text);
@@ -479,7 +653,12 @@ impl Net {
         self.send(&p, None);
     }
 
-    pub fn bye(&self) {
+    pub fn bye(&mut self) {
+        if let Role::Original(o) = &mut self.role {
+            o.server.land_own();
+            o.server.poll();
+            return;
+        }
         let p = packet(BYE, |w| w.u32(self.id));
         self.send(&p, None);
     }
@@ -560,4 +739,74 @@ fn apply(sim: &mut Sim, a: &AircraftState, b: &AircraftState, k: f32) {
     sim.ct.throttle = c[5] as f64;
     sim.airbrake = c[6] as f64;
     sim.structure.destroyed = b.destroyed;
+}
+
+/// Yaw, pitch, roll (degrees) of an orientation, as `Rz(yaw)·Ry(pitch)·Rx(roll)`: the
+/// runtime's internal `Orient` angles.
+fn ypr_deg(q: glam::DQuat) -> [f32; 3] {
+    let (z, y, x) = q.to_euler(glam::EulerRot::ZYX);
+    [
+        z.to_degrees() as f32,
+        y.to_degrees() as f32,
+        x.to_degrees() as f32,
+    ]
+}
+
+/// A remote aircraft's state from an original-protocol update.
+fn state_of(id: u32, u: &il2_formats::ntrk_play::NetUpdate) -> AircraftState {
+    let [y, p, r] = u.ypr.map(|a| (a as f64).to_radians());
+    let ori = glam::DQuat::from_rotation_z(y)
+        * glam::DQuat::from_rotation_y(p)
+        * glam::DQuat::from_rotation_x(r);
+    let [a, e, rud] = u.controls.unwrap_or_default();
+    AircraftState {
+        id,
+        pos: DVec3::from_array(u.pos),
+        ori: ori.as_quat(),
+        vel: glam::Vec3::from_array(u.vel),
+        ct: [
+            a,
+            e,
+            rud,
+            u.flaps(),
+            if u.ctl & 1 != 0 { 1.0 } else { 0.0 },
+            u.engines.first().map_or(0.5, |e| (e.0 / 300.0).min(1.1)),
+            if u.ctl & 64 != 0 { 1.0 } else { 0.0 },
+        ],
+        destroyed: false,
+        triggers: u.wct,
+    }
+}
+
+/// Our state as an original-protocol update.
+fn update_of(sim: &Sim, firing: bool) -> il2_formats::ntrk_play::NetUpdate {
+    use il2_formats::ntrk_play::{update_flags, NetUpdate};
+    let flaps = match sim.ct.flaps {
+        f if f < 0.1 => 0,
+        f if f < 0.27 => 2,
+        f if f < 0.6 => 4,
+        _ => 6,
+    };
+    let ctl = (sim.ct.gear > 0.5) as u8 | flaps | ((sim.airbrake > 0.5) as u8) << 6;
+    let w = sim
+        .engines
+        .first()
+        .map_or(0.0, |e| e.rpm() * std::f64::consts::PI / 30.0) as f32;
+    NetUpdate {
+        flags: if sim.on_ground {
+            update_flags::ON_GROUND
+        } else {
+            0
+        } | 1,
+        lag_ms: 0,
+        ctl,
+        wct: if firing { 3 } else { 0 },
+        pos: sim.pos.to_array(),
+        ypr: ypr_deg(sim.ori),
+        rot: sim.w.as_vec3().to_array(),
+        vel: sim.vel.as_vec3().to_array(),
+        accel: [0.0; 3],
+        engines: vec![(w, 0.8)],
+        controls: Some([sim.ct.aileron, sim.ct.elevator, sim.ct.rudder].map(|v| v as f32)),
+    }
 }

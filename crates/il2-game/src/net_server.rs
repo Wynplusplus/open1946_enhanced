@@ -48,7 +48,8 @@ impl Client {
 }
 
 /// The aircraft classes' network ids (fingerprints of their Java class names, from `air.ini`).
-pub fn aircraft_classes(vfs: &il2_vfs::Vfs) -> HashMap<i32, String> {
+/// Values: the Java class name and the class as missions name it (`air.A_20C`).
+pub fn aircraft_classes(vfs: &il2_vfs::Vfs) -> HashMap<i32, (String, String)> {
     let Ok(d) = vfs.read("com/maddox/il2/objects/air.ini") else {
         return HashMap::new();
     };
@@ -58,11 +59,48 @@ pub fn aircraft_classes(vfs: &il2_vfs::Vfs) -> HashMap<i32, String> {
         for (_, v) in &sec.entries {
             if let Some(c) = v.split_whitespace().next() {
                 let name = format!("com.maddox.il2.objects.{c}");
-                out.insert(class_id(&name), name);
+                out.insert(class_id(&name), (name, c.to_owned()));
             }
         }
     }
     out
+}
+
+/// What the server tells the game it runs in (`--host` with a dogfight mission).
+#[derive(Clone, Debug)]
+pub enum GameEvent {
+    /// A client's aircraft appeared: our id for it, its class (`air.A_20C`), its spawn data.
+    Added {
+        gid: u16,
+        /// The pilot's name.
+        pilot: String,
+        key: String,
+        spawn: il2_net::aircraft::AircraftSpawn,
+    },
+    /// Its latest state.
+    Update {
+        gid: u16,
+        update: il2_formats::ntrk_play::NetUpdate,
+    },
+    Gone {
+        gid: u16,
+    },
+    /// A guaranteed message to our own aircraft (hits and the like).
+    ToOwn(Vec<u8>),
+    /// A line for the player: chat or a notice.
+    Message(String),
+}
+
+/// The owner of the game's own objects in the relay.
+const OWN: ClientId = 0;
+/// The game's own aircraft's id in the relay's owner numbering.
+const OWN_AIRCRAFT: u16 = 1;
+
+/// Whether a mission is a dogfight: it has born places.
+pub fn is_dogfight(text: &str) -> bool {
+    SectFile::parse(text)
+        .section("BornPlace")
+        .is_some_and(|l| !l.is_empty())
 }
 
 /// A dogfight born place (`[BornPlace]`): army, radius (m) and position.
@@ -124,7 +162,14 @@ pub struct Server {
     /// The map's parking spots: the last point of each parking polyline.
     spots: Vec<[f32; 2]>,
     relay: Relay,
-    aircraft: HashMap<i32, String>,
+    aircraft: HashMap<i32, (String, String)>,
+    /// For the game: what happened since it last looked.
+    pub events: Vec<GameEvent>,
+    /// The aircraft the game has been told about.
+    known: Vec<u16>,
+    /// The parking spot our own pilot holds.
+    own_stay: i32,
+    own_flying: bool,
     next_client: ClientId,
     /// Log filtered messages nobody takes.
     pub log_filtered: bool,
@@ -198,6 +243,10 @@ impl Server {
             spots,
             relay: Relay::new(ID_RELAY),
             aircraft: aircraft_classes(vfs),
+            events: Vec::new(),
+            known: Vec::new(),
+            own_stay: -1,
+            own_flying: false,
             next_client: 0,
             log_filtered: false,
             name: name.to_owned(),
@@ -261,6 +310,12 @@ impl Server {
                 let _ = self.sock.send_to(&p, c.addr);
             }
         }
+        let relay = &self.relay;
+        let (stay, gone): (Vec<u16>, Vec<u16>) =
+            self.known.iter().partition(|&&g| relay.get(g).is_some());
+        self.known = stay;
+        self.events
+            .extend(gone.into_iter().map(|gid| GameEvent::Gone { gid }));
     }
 
     fn index(&self, id: ClientId) -> Option<usize> {
@@ -273,6 +328,10 @@ impl Server {
 
     fn send(&mut self, out: Vec<Out>) {
         for o in out {
+            if let Out::Guaranteed { to: OWN, body, .. } = &o {
+                self.events.push(GameEvent::ToOwn(body.clone()));
+                continue;
+            }
             let (to, f) = match &o {
                 Out::Guaranteed { to, .. } => (*to, false),
                 Out::Filtered { to, .. } => (*to, true),
@@ -304,6 +363,12 @@ impl Server {
     /// A chat line from our side to every approved client (`ChatMsg::notice`).
     fn notice(&mut self, key: &str, names: &[&str]) {
         say!(self, "chat: --- {key} {names:?}");
+        let text = match key {
+            "user_joins" => format!("{} joins the game", names.join(" ")),
+            "user_leaves" => format!("{} leaves the game", names.join(" ")),
+            _ => format!("{key} {}", names.join(" ")),
+        };
+        self.events.push(GameEvent::Message(text));
         let body = ChatMsg::notice(key, names);
         for c in self.clients.iter_mut().filter(|c| c.approved) {
             c.ch.send_guaranteed(ID_CHAT | 0x8000, body.clone());
@@ -317,13 +382,12 @@ impl Server {
             return;
         };
         let from = self.index(cid).and_then(|i| self.clients[i].user.as_ref());
-        say!(
-            self,
-            "chat: {}: {} {:?}",
-            from.map_or("?", |u| u.1.as_str()),
-            m.text,
-            m.strings
-        );
+        let who = from.map_or("?".to_owned(), |u| u.1.clone());
+        say!(self, "chat: {who}: {} {:?}", m.text, m.strings);
+        if m.flags & 14 == 0 {
+            self.events
+                .push(GameEvent::Message(format!("{who}: {}", m.text)));
+        }
         let g = il2_net::relay::remap(body, m.refs, |r| self.relay.global(cid, r));
         let out = self
             .clients
@@ -424,6 +488,16 @@ impl Server {
                 }
             }
             Incoming::Filtered(f) => {
+                if f.obj & 0x8000 != 0 {
+                    if let Some(o) = self.relay.find(cid, f.obj & 0x7fff) {
+                        if o.kind == Kind::Aircraft {
+                            if let Some(update) = il2_formats::ntrk_play::NetUpdate::parse(&f.body)
+                            {
+                                self.events.push(GameEvent::Update { gid: o.gid, update });
+                            }
+                        }
+                    }
+                }
                 let out = self.relay.filtered(cid, f.obj, &f.body);
                 if out.is_empty() && self.log_filtered {
                     say!(
@@ -469,12 +543,33 @@ impl Server {
                     &peers,
                 );
                 self.send(out);
-            } else if let Some(name) = self.aircraft.get(&s.class) {
-                say!(self, "client {cid} flies {name} as {}", s.id);
+            } else if let Some((name, key)) = self.aircraft.get(&s.class).cloned() {
+                say!(
+                    self,
+                    "client {cid} flies {name} as {}: {}",
+                    s.id,
+                    hex(&s.data)
+                );
                 let out = self
                     .relay
                     .spawn(cid, s.id, s.class, Kind::Aircraft, &s.data, 1, &peers);
                 self.send(out);
+                if let (Some(o), Some(spawn)) = (
+                    self.relay.find(cid, s.id),
+                    il2_net::aircraft::AircraftSpawn::parse(&s.data),
+                ) {
+                    let pilot = self.clients.iter().find(|c| c.id == cid);
+                    let pilot = pilot
+                        .and_then(|c| c.user.as_ref())
+                        .map_or_else(|| spawn.name.clone(), |u| u.1.clone());
+                    self.events.push(GameEvent::Added {
+                        gid: o.gid,
+                        pilot,
+                        key,
+                        spawn,
+                    });
+                    self.known.push(o.gid);
+                }
             } else {
                 say!(
                     self,
@@ -610,7 +705,8 @@ impl Server {
         let Some(place) = born.and_then(|b| self.born.get(b as usize)) else {
             return;
         };
-        let taken: Vec<i32> = self.clients.iter().map(|c| c.stay).collect();
+        let mut taken: Vec<i32> = self.clients.iter().map(|c| c.stay).collect();
+        taken.push(self.own_stay);
         let stay = pick_stay(place, &self.spots, &taken);
         let c = &mut self.clients[i];
         c.stay = stay;
@@ -623,6 +719,120 @@ impl Server {
             "client {} born place {b}: parking spot {stay}",
             self.clients[i].id
         );
+    }
+}
+
+/// The game's own pilot (`--host` with a dogfight mission): its start, aircraft and chat.
+impl Server {
+    /// Where our pilot starts: the nearest free parking spot of born place `born` (its index
+    /// in the mission), or else of the first born place of `army` (x, y, heading in radians
+    /// from +x), facing along the spot's polyline.
+    pub fn own_start(
+        &mut self,
+        vfs: &il2_vfs::Vfs,
+        army: u8,
+        born: Option<usize>,
+    ) -> Option<(f64, f64, f64)> {
+        let b = match born {
+            Some(i) => *self.born.get(i)?,
+            None => *self.born.iter().find(|b| b.army == army)?,
+        };
+        let taken: Vec<i32> = self.clients.iter().map(|c| c.stay).collect();
+        let stay = pick_stay(&b, &self.spots, &taken);
+        let st = crate::net_actors::first_static(vfs, &format!("{}/load.ini", self.map()))?;
+        let line = st.parking.get(usize::try_from(stay).ok()?)?;
+        self.own_stay = stay;
+        let last = *line.last()?;
+        let prev = if line.len() >= 2 {
+            line[line.len() - 2]
+        } else {
+            [last[0] + 1.0, last[1]]
+        };
+        let heading = ((prev[1] - last[1]) as f64).atan2((prev[0] - last[0]) as f64);
+        Some((last[0] as f64, last[1] as f64, heading))
+    }
+
+    /// The network class id of an aircraft class (`air.A_20C`).
+    pub fn class_of(&self, key: &str) -> Option<i32> {
+        self.aircraft
+            .iter()
+            .find(|(_, (_, k))| k == key)
+            .map(|(id, _)| *id)
+    }
+
+    /// Our pilot's aircraft appears on the clients (`spawn.user` is filled in).
+    pub fn fly_own(&mut self, class: i32, mut spawn: il2_net::aircraft::AircraftSpawn) {
+        self.land_own();
+        spawn.user = ID_USER;
+        let peers = self.peers();
+        let out = self.relay.spawn_global(
+            OWN,
+            OWN_AIRCRAFT,
+            class,
+            Kind::Aircraft,
+            spawn.encode(),
+            1,
+            &peers,
+        );
+        self.send(out);
+        self.own_flying = true;
+        say!(self, "our aircraft flies as {}", self.own_gid());
+    }
+
+    /// Our aircraft's state update (filtered, `NetUpdate`).
+    pub fn own_update(&mut self, body: &[u8]) {
+        if self.own_flying {
+            let out = self.relay.filtered(OWN, OWN_AIRCRAFT | 0x8000, body);
+            self.send(out);
+        }
+    }
+
+    /// A guaranteed message from our aircraft to the clients.
+    pub fn own_message(&mut self, body: &[u8]) {
+        if self.own_flying {
+            let out = self.relay.from_owner(OWN, OWN_AIRCRAFT, body);
+            self.send(out);
+        }
+    }
+
+    /// Our aircraft is gone (refly, quit).
+    pub fn land_own(&mut self) {
+        if self.own_flying {
+            let peers = self.peers();
+            let out = self.relay.destroy(OWN, OWN_AIRCRAFT, &peers);
+            self.send(out);
+            self.own_flying = false;
+        }
+    }
+
+    /// The id the clients know our aircraft by (`0`: not flying).
+    pub fn own_gid(&self) -> u16 {
+        self.relay.find(OWN, OWN_AIRCRAFT).map_or(0, |o| o.gid)
+    }
+
+    /// A chat line from our pilot to everyone.
+    pub fn say(&mut self, text: &str) {
+        let mut body = vec![0u8];
+        let t = &text.as_bytes()[..text.len().min(80)];
+        body.push(t.len() as u8);
+        body.extend_from_slice(t);
+        body.extend_from_slice(&(ID_USER | 0x8000).to_be_bytes());
+        for c in self.clients.iter_mut().filter(|c| c.approved) {
+            c.ch.send_guaranteed(ID_CHAT | 0x8000, body.clone());
+        }
+    }
+
+    /// The mission's map directory (`maps/...`, without `load.ini`).
+    pub fn map(&self) -> String {
+        let m = self
+            .mission
+            .file
+            .section("MAIN")
+            .and_then(|l| l.iter().find(|(k, _)| k == "MAP"))
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        let dir = m.rsplit_once('/').map_or("", |(d, _)| d);
+        format!("maps/{dir}")
     }
 }
 

@@ -40,6 +40,32 @@ clients at once: both join, download `Net/dogfight/4/01_DF_mount.mis` (172 stati
 on a map with 11 bridges and 12 airfields), load it with the actor list of `mission.md`, pick a
 born place, get parking spots, fly, see each other's aircraft and chat.
 
+## Flying in it
+`openil2 --host <port> --mission <dogfight mission> --aircraft air.A_20C [--army 1|2]
+[--born N]` runs the same server inside the game, and the player flies in it like one more
+pilot. A mission is a dogfight when it has a `[BornPlace]` section; other missions keep
+OpenIL2's own multiplayer protocol.
+
+- The player starts at the nearest free parking spot of born place `N` (its index in the
+  mission's list) or of the first born place of the army. The spot is the last point of a
+  parking polyline, and the aircraft faces back along the line. The server counts the spot as
+  taken, so clients choosing that born place get other spots. `--at` starts airborne instead.
+- The player's aircraft belongs to the server's own side of the relay: its spawn goes to every
+  client (and to late joiners from the object's history), and the client knows its pilot as
+  the server's user object. The spawn is a fresh one (`objects.md`): no aircraft-specific tail
+  and operate −1. Its network name must parse like a mission aircraft's: a regiment that
+  exists, then squadron and wing digits and a two-digit number (`r010001` for red, `g010001`
+  for blue). A name that does not parse throws in the client's spawn handler, and the aircraft
+  never appears.
+- About 30 times a second its state goes out as a filtered update (the `.ntrk` update layout).
+- Clients' aircraft become remote aircraft in the game, named after their pilots, and their
+  updates drive the same interpolation as OpenIL2's own multiplayer.
+- Chat lines and join/leave notices show on the player's screen, and the player's chat goes to
+  every client from the server's user.
+
+Verified with an original client on the same born place: each sees the other's aircraft
+parked, and the client follows the host's aircraft in flight with its external view.
+
 ## Driving original clients in tests
 Synthetic input to the user's desktop needs its permission, so tests run the clients on their
 own X servers instead: a headless compositor (`kwin_wayland --virtual`) hosting a rootful

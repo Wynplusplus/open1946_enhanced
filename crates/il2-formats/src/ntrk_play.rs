@@ -118,6 +118,54 @@ impl NetUpdate {
         })
     }
 
+    /// Encodes the update the way `Master.netUpdate` writes it (`parse` reads it back; the
+    /// turret block is not written, the controls trailer is when present; view angles 0).
+    pub fn encode(&self) -> Vec<u8> {
+        let flags = self.flags & !update_flags::TURRET & !update_flags::ENGINES
+            | (self.engines.len().min(15) as u8);
+        let mut b = vec![flags, self.lag_ms, self.ctl, self.wct];
+        for v in self.pos {
+            b.extend_from_slice(&(v as f32).to_be_bytes());
+        }
+        let sh = |b: &mut Vec<u8>, v: f32, scale: f32| {
+            let i = (v * 32000.0 / scale).clamp(-32768.0, 32767.0) as i16;
+            b.extend_from_slice(&i.to_be_bytes());
+        };
+        let deck = flags & update_flags::UNDER_DECK != 0;
+        sh(&mut b, self.ypr[0], 180.0);
+        sh(&mut b, -self.ypr[1], 90.0);
+        sh(&mut b, self.ypr[2], 180.0);
+        if deck {
+            sh(&mut b, self.rot[0], 180.0);
+            sh(&mut b, self.rot[1], 90.0);
+            sh(&mut b, self.rot[2], 180.0);
+        } else {
+            for v in self.rot {
+                sh(&mut b, v, 50.0);
+            }
+        }
+        for v in self.vel {
+            sh(&mut b, v, 400.0);
+        }
+        let accel_scale = if deck { 200.0 } else { 2000.0 };
+        for v in self.accel {
+            sh(&mut b, v, accel_scale);
+        }
+        for &(w, phi) in self.engines.iter().take(15) {
+            b.push((w / 640.0 * 255.0).clamp(0.0, 255.0) as u8);
+            b.push((phi / 1.6 * 255.0).clamp(0.0, 255.0) as u8);
+        }
+        if let Some([a, e, r]) = self.controls {
+            let pack = |v: f32| (((v + 1.0) / 0.095_248_1) as u32).min(20);
+            let view_az = ((0.0f32 + 107.0) / 3.101_459_3) as u32;
+            let view_tan = ((0.0f32 + 22.0) / 3.038_471_5) as u32;
+            let v = (((pack(a) * 21 + pack(e)) * 21 + pack(r)) * 69 + view_az) * 26 + view_tan;
+            b.extend_from_slice(&((v >> 8) as u16).to_be_bytes());
+            b.push(v as u8);
+        }
+        b
+    }
+
     /// The update's size for these flags: 40 + engines + turret, + 3 with the trailer.
     pub fn expected_len(flags: u8) -> usize {
         40 + 2 * (flags & update_flags::ENGINES) as usize
@@ -795,6 +843,46 @@ mod align_tests {
         assert_eq!(
             align(&exp, &act),
             vec![Some(0), Some(1), Some(2), Some(5), Some(6), None]
+        );
+    }
+}
+
+#[cfg(test)]
+mod encode_tests {
+    use super::*;
+
+    #[test]
+    fn updates_survive_encoding() {
+        let u = NetUpdate {
+            flags: update_flags::ON_GROUND | 1,
+            lag_ms: 3,
+            ctl: 1,
+            wct: 2,
+            pos: [12000.5, 34000.25, 150.0],
+            ypr: [119.0, -5.0, 10.0],
+            rot: [0.5, -0.25, 1.0],
+            vel: [50.0, -20.0, 3.0],
+            accel: [1.0, 2.0, -9.0],
+            engines: vec![(200.0, 0.8)],
+            controls: Some([0.0, 0.5, -0.5]),
+        };
+        let b = u.encode();
+        assert_eq!(b.len(), NetUpdate::expected_len(u.flags) + 3);
+        let v = NetUpdate::parse(&b).unwrap();
+        assert_eq!(v.flags, u.flags);
+        assert_eq!(v.pos, u.pos);
+        for i in 0..3 {
+            assert!((v.ypr[i] - u.ypr[i]).abs() < 0.01, "{:?}", v.ypr);
+            assert!((v.vel[i] - u.vel[i]).abs() < 0.02);
+            assert!((v.rot[i] - u.rot[i]).abs() < 0.01);
+        }
+        assert!((v.engines[0].0 - 200.0).abs() < 3.0);
+        let c = v.controls.unwrap();
+        assert!(
+            c.iter()
+                .zip([0.0, 0.5, -0.5])
+                .all(|(a, b)| (a - b).abs() < 0.1),
+            "{c:?}"
         );
     }
 }

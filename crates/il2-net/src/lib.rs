@@ -3,6 +3,7 @@
 //! So far: the out-of-band ("ext") messages, the join handshake and the channel key derivation.
 //! [`Listener`] is a socket-free server-side state machine for the handshake.
 
+pub mod aircraft;
 pub mod channel;
 pub mod control;
 pub mod mission;

@@ -106,6 +106,13 @@ struct Args {
     /// Pilot name in multiplayer.
     #[arg(long)]
     name: Option<String>,
+    /// Side in a multiplayer dogfight: 1 red, 2 blue (picks the born place).
+    #[arg(long, default_value_t = 1)]
+    army: u8,
+    /// Start at this born place of a multiplayer dogfight (its place in the mission's list,
+    /// from 0); by default the first of `--army`.
+    #[arg(long)]
+    born: Option<usize>,
     /// Start this far (x,y metres) from the usual start (given to multiplayer pilots).
     #[arg(long, value_delimiter = ',', allow_hyphen_values = true)]
     spawn_offset: Option<Vec<f64>>,
@@ -3565,7 +3572,28 @@ fn main() {
         args.result = old.result;
         net_conn = Some(n);
     }
-    if let Some(port) = args.host {
+    let dogfight = args.mission.as_ref().is_some_and(|p| {
+        vfs.read(p)
+            .map(|d| crate::net_server::is_dogfight(&String::from_utf8_lossy(&d)))
+            .unwrap_or(false)
+    });
+    if let (Some(port), true) = (args.host, dogfight) {
+        let path = args.mission.clone().unwrap_or_default();
+        let under = path.strip_prefix("Missions/").unwrap_or(&path);
+        let loadout = args.loadout.clone().unwrap_or_else(|| "default".into());
+        let n = net::Net::host_original(
+            &vfs,
+            &fms,
+            port,
+            under,
+            &pilot,
+            args.army,
+            &args.aircraft,
+            &loadout,
+        )
+        .unwrap_or_else(|e| fail(e));
+        net_conn = Some(n);
+    } else if let Some(port) = args.host {
         let options = options_without(&[
             "--record",
             "--play",
@@ -3681,7 +3709,25 @@ fn main() {
         };
         il2_formats::mission::Mission::parse(&data)
     });
-    if let (Some(path), Some(m)) = (&args.mission, &mission) {
+    let dogfight_start = match (&args.mission, &mission) {
+        (Some(_), Some(m)) if m.player().is_none() => {
+            args.map = format!("maps/{}", m.map);
+            Some(
+                net_conn
+                    .as_mut()
+                    .and_then(|n| n.own_start(&vfs, args.born))
+                    .unwrap_or_else(|| fail("mission has no player flight")),
+            )
+        }
+        _ => None,
+    };
+    if let Some((x, y, heading)) = dogfight_start {
+        eprintln!(
+            "mission: dogfight from a born place at {x:.0} {y:.0}, heading {:.0}",
+            heading.to_degrees()
+        );
+        start = Start::Takeoff { x, y, heading };
+    } else if let (Some(path), Some(m)) = (&args.mission, &mission) {
         let wing = m
             .player()
             .unwrap_or_else(|| fail("mission has no player flight"));
@@ -4491,7 +4537,7 @@ fn main() {
     if let Some(r) = game.recorder.as_mut() {
         r.flush();
     }
-    if let Some(n) = &game.net {
+    if let Some(n) = &mut game.net {
         if std::env::var_os("IL2_TRACE").is_some() {
             for r in &n.remotes {
                 eprintln!("remote pilot {} ({}): {:.0?}", r.name, r.id, r.sim.pos);

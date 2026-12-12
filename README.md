@@ -78,6 +78,8 @@ target/release/openil2 --play "$IL2_ROOT/records/P40vsBf109.ntrk" --orbit 160,10
     --time-scale 4 --capture-at 30,90 --capture-prefix shot --quit-after 91   # frames as PNGs
 target/release/openil2 --host 27015 --aircraft air.BF_109G6 --map maps/Slovakia/load.ini --at 214500,86500 --agl 1000
 target/release/openil2 --join 192.168.1.10:27015 --aircraft air.LAGG_3SERIES4
+# a dogfight mission is hosted over the original game's protocol: its clients can join too
+target/release/openil2 --host 21000 --mission Missions/Net/dogfight/4/01_DF_mount.mis --aircraft air.A_20C --army 1
 target/release/openil2 --devicelink 10000          # or [DeviceLink] port=10000 in conf.ini
 
 # Joystick or gamepad (Linux /dev/input/js*): picked up automatically, a gamepad or stick before other
