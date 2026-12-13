@@ -1224,6 +1224,9 @@ struct Game {
     /// Misc Settings' HUD Log and Kill Info.
     hud_log_on: bool,
     kill_info: bool,
+    /// Misc Settings' Mission Info HUD, and when targets were last checked for it (s).
+    mission_info: bool,
+    mission_info_at: f64,
     devicelink: Option<devicelink::DeviceLink>,
     recorder: Option<track::Recorder>,
     net: Option<net::Net>,
@@ -1650,7 +1653,15 @@ impl Game {
         }
         self.bind = bindings::Bindings::load(&pilots::pilot_dir());
         self.curves = curves::Curves::load(&pilots::pilot_dir());
-        self.audio.volume = setup::Setup::load(&menu::data_dir()).volume();
+        let setup = setup::Setup::load(&menu::data_dir());
+        self.audio.volume = setup.volume();
+        // Misc Settings changed in flight take effect at once.
+        self.radio.on = setup.misc[0];
+        self.map_pad.wp_labels = setup.misc[setup::MAP_WP_LABELS];
+        self.hud.log_low = setup.misc[setup::LOW_INFO];
+        self.hud_log_on = setup.misc[setup::HUD_LOG];
+        self.kill_info = setup.misc[setup::KILL_INFO];
+        self.mission_info = setup.misc[setup::MISSION_INFO];
     }
 
     /// `Selector.look`: the enemy aircraft within 3 km nearest to the view's direction and
@@ -3066,6 +3077,18 @@ impl Game {
                         "EnemyAircraftDestroyed"
                     });
                 }
+            }
+        }
+        // Mission Info HUD: targets completed or failed, checked once a second.
+        if self.mission_info && self.clock >= self.mission_info_at + 1.0 {
+            self.mission_info_at = self.clock;
+            let met = self.objectives.judge(
+                self.traffic.as_ref(),
+                self.ground.as_ref(),
+                &self.view.objects,
+            );
+            for key in self.objectives.news(&met) {
+                self.log(key);
             }
         }
         if self.padlock.is_some() {
@@ -5744,6 +5767,8 @@ fn main() {
         hud_log: menu::properties_vfs(&vfs, "i18n/hud_log", &menu::language()),
         hud_log_on: video_setup.misc[setup::HUD_LOG],
         kill_info: video_setup.misc[setup::KILL_INFO],
+        mission_info: video_setup.misc[setup::MISSION_INFO],
+        mission_info_at: 0.0,
         orders_menu: None,
         radio: radio::Radio::new(video_setup.misc[0]),
         hud_order: menu::properties_vfs(&vfs, "i18n/hud_order", &menu::language()),

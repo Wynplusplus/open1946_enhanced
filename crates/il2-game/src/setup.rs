@@ -53,6 +53,7 @@ pub const MAP_WP_LABELS: usize = 1;
 pub const SAVE_TRACKS: usize = 2;
 pub const SUBTITLES: usize = 3;
 pub const HUD_LOG: usize = 4;
+pub const MISSION_INFO: usize = 5;
 pub const KILL_INFO: usize = 6;
 pub const LOW_INFO: usize = 7;
 

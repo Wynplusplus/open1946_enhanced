@@ -294,7 +294,13 @@ info, kill info and the low-info HUD (the control log in the lower right corner,
 They go to `setup.ini` `[misc]`. OpenIL2 acts on the waypoint labels, recording (flights from the
 menus are recorded unless it is off), subtitles (training), the control log and its low place, and kill info
 (the player's aircraft victories logged as "EnemyAircraftDestroyed", or "EnemyAircraftKillAssisted" when
-shared, as `ScoreCounter.enemyDestroyed`); chatter and mission info are kept for later. The original's other pages (online statistics, server,
+shared, as `ScoreCounter.enemyDestroyed`), radio chatter (docs/behavior/sound.md "Radio chatter")
+and mission info (the control log's "PrimaryTargetComplete", "SecondaryTargetComplete",
+"SecretTargetComplete", "PrimaryTargetFailed", "SecondaryTargetFailed" as each target's outcome is
+settled: an attack, bridge or inspection target complete when met, failed when its time runs out first;
+an escort or defence target failed when lost, complete when its time runs out with it held; hidden
+targets announced only when complete; OpenIL2 checks once a second). Changes made from the Esc menu
+take effect at once. The original's other pages (online statistics, server,
 6DoF, user interface, icons) are not ported.
 
 ## Input (Setup)

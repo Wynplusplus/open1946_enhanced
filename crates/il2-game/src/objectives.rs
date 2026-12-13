@@ -16,6 +16,8 @@ pub struct Tracker {
     pub time: f64,
     /// The player has flown (inspections count only after that).
     flown: bool,
+    /// Objectives whose outcome has been announced (Mission Info HUD).
+    announced: Vec<bool>,
 }
 
 impl Tracker {
@@ -26,6 +28,7 @@ impl Tracker {
             .collect();
         Tracker {
             inspected: vec![false; objectives.len()],
+            announced: vec![false; objectives.len()],
             objectives,
             start,
             time: 0.0,
@@ -53,6 +56,51 @@ impl Tracker {
                 self.inspected[i] = true;
             }
         }
+    }
+
+    /// The Mission Info HUD's news (`ScoreCounter`): the control-log keys of objectives whose
+    /// outcome is now settled, each announced once. An attack, bridge or inspection target is
+    /// complete once met, failed when its time runs out first; an escort or defence target is
+    /// failed once lost, complete when its time runs out with it still held. Hidden targets are
+    /// announced only when complete.
+    pub fn news(&mut self, met: &[bool]) -> Vec<&'static str> {
+        let minutes = self.time / 60.0;
+        let mut out = Vec::new();
+        for (i, o) in self.objectives.iter().enumerate() {
+            let Some(&ok) = met.get(i) else { continue };
+            if self.announced[i] {
+                continue;
+            }
+            let expired = o.timeout.is_some_and(|m| minutes >= m as f64);
+            let defend = matches!(o.kind, 4..=7);
+            let done = if defend {
+                if !ok {
+                    Some(false)
+                } else if expired {
+                    Some(true)
+                } else {
+                    None
+                }
+            } else if ok {
+                Some(true)
+            } else if expired {
+                Some(false)
+            } else {
+                None
+            };
+            let Some(done) = done else { continue };
+            self.announced[i] = true;
+            let key = match (o.importance, done) {
+                (0, true) => "PrimaryTargetComplete",
+                (1, true) => "SecondaryTargetComplete",
+                (2, true) => "SecretTargetComplete",
+                (0, false) => "PrimaryTargetFailed",
+                (1, false) => "SecondaryTargetFailed",
+                _ => continue,
+            };
+            out.push(key);
+        }
+        out
     }
 
     /// Whether each objective is met now.
@@ -152,4 +200,42 @@ pub fn report(t: &Tracker, met: &[bool], player_lost: bool, minutes: f64, instan
         s += &format!("objective {} {} {}\n", o.kind, o.importance, *m as u8);
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn obj(kind: u8, importance: u8, timeout: Option<u32>) -> Objective {
+        Objective {
+            kind,
+            importance,
+            timeout,
+            percent: 50,
+            land: false,
+            x: 0.0,
+            y: 0.0,
+            radius: 100.0,
+            object: None,
+        }
+    }
+
+    #[test]
+    fn mission_info_news() {
+        let mut t = Tracker {
+            objectives: vec![obj(1, 0, None), obj(6, 1, Some(10)), obj(1, 2, Some(5))],
+            inspected: vec![false; 3],
+            start: vec![1; 3],
+            time: 0.0,
+            flown: true,
+            announced: vec![false; 3],
+        };
+        assert!(t.news(&[false, true, false]).is_empty());
+        assert_eq!(t.news(&[true, true, false]), ["PrimaryTargetComplete"]);
+        assert!(t.news(&[true, true, false]).is_empty());
+        // The hidden target's time runs out unannounced; the defended one is held to the end.
+        t.time = 600.0;
+        assert_eq!(t.news(&[true, true, false]), ["SecondaryTargetComplete"]);
+        assert!(t.announced[2]);
+    }
 }
