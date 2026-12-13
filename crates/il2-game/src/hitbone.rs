@@ -300,6 +300,10 @@ impl Host for HitHost<'_> {
             "astateCockpitState" => s.cockpit as f64,
             "Skill" => 2.0,
             "fuel" => self.sim.fuel,
+            // `World.cur().diffCur.<flag>`.
+            _ if crate::difficulty::world_field(base).is_some() => {
+                crate::difficulty::world_field(base).map_or(0.0, |b| b as u8 as f64)
+            }
             "z" if path.contains("Vwld") => self.sim.vel.z,
             _ => {
                 self.missing.insert(path.to_owned());

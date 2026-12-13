@@ -91,8 +91,14 @@ What the runtime does with each flag, and what OpenIL2 does so far:
   the nearest class in its chain, 1 without one. AI aircraft get 20 % more room (minimum ×0.8,
   maximum and speed ×1.2). (The player's "broken"/"failed entry" messages are not shown yet.)
   Done.
-- Not yet: Rocket
-  Spread, Realistic Bombsights, padlock, map icons, Realistic Pilot Vulnerability, No Instant
+- Realistic Pilot Vulnerability (every aircraft, read by the aircraft classes' `hitPilot`
+  and `AircraftState`): on, a crew hit can also start bleeding (a further point of injury
+  every 120/n s) and wound the pilot's arms (roll and pitch authority × 0.6) or legs (yaw
+  × 0.2); off, hits only injure. The aircraft class code OpenIL2 interprets reads every
+  `diffCur` field from the flight's difficulty (`difficulty::WORLD`). Done.
+- Rocket Spread and Realistic Bombsights: no code in this version reads Rocket Spread; the
+  bombsight flag is read only by the bombers' sight code, which OpenIL2 does not run.
+- Not yet: padlock, map icons, Realistic Pilot Vulnerability, No Instant
   Success, Realistic Navigation Instruments, Shared Kills, Clouds, the per-kind view flags.
 
 ## Flight model flags (`RealFlightModel`)

@@ -56,6 +56,64 @@ pub enum Flag {
 
 use Flag::*;
 
+/// The original's `DifficultySettings` field names, in bit order (`set(long)`), for class code
+/// that reads `World.cur().diffCur.<field>`.
+const JAVA_NAMES: [&str; 44] = [
+    "Wind_N_Turbulence",
+    "Flutter_Effect",
+    "Stalls_N_Spins",
+    "Blackouts_N_Redouts",
+    "Engine_Overheat",
+    "Torque_N_Gyro_Effects",
+    "Realistic_Landings",
+    "Takeoff_N_Landing",
+    "Cockpit_Always_On",
+    "No_Outside_Views",
+    "Head_Shake",
+    "No_Icons",
+    "Realistic_Gunnery",
+    "Limited_Ammo",
+    "Limited_Fuel",
+    "Vulnerability",
+    "No_Padlock",
+    "Clouds",
+    "No_Map_Icons",
+    "SeparateEStart",
+    "NoInstantSuccess",
+    "NoMinimapPath",
+    "NoSpeedBar",
+    "ComplexEManagement",
+    "NewCloudsRender",
+    "Reliability",
+    "G_Limits",
+    "RealisticPilotVulnerability",
+    "RealisticNavigationInstruments",
+    "No_Player_Icon",
+    "No_Fog_Of_War_Icons",
+    "BombFuzes",
+    "FragileTorps",
+    "NoEnemyViews",
+    "NoFriendlyViews",
+    "NoSeaUnitViews",
+    "NoAircraftViews",
+    "NoOwnPlayerViews",
+    "RealisticRocketSpread",
+    "SharedKills",
+    "SharedKillsHistorical",
+    "No_GroundPadlock",
+    "RealisticBombSights",
+    "Use24bitSkins",
+];
+
+/// The flight's difficulty (`World.cur().diffCur`), set when the flight starts.
+pub static WORLD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A `diffCur` field of the flight's difficulty by its Java name; `None` for other names.
+pub fn world_field(name: &str) -> Option<bool> {
+    let bit = JAVA_NAMES.iter().position(|n| *n == name)?;
+    Some(WORLD.load(std::sync::atomic::Ordering::Relaxed) >> bit & 1 != 0)
+}
+
 const EASY: &[Flag] = &[Vulnerability, Clouds, NewCloudsRender, NoFogOfWarIcons];
 
 const NORMAL: &[Flag] = &[
