@@ -7,6 +7,7 @@ mod audio;
 mod bindings;
 mod blast;
 mod briefing;
+mod clouds;
 mod cockpit;
 mod collide;
 mod curves;
@@ -5031,6 +5032,12 @@ fn main() {
     let effects =
         particles::Effects::load(&vfs, particles::known_effects().iter().map(String::as_str));
     let mut view = view::WorldView::new(map_objects, forest, roads, Some(tracers), effects);
+    // Clouds (`Mission.doBegin`): only with the difficulty's Clouds.
+    if diff.has(difficulty::Flag::Clouds) {
+        if let Some(m) = mission.as_ref() {
+            view.clouds = clouds::Clouds::load(&vfs, m.cloud_type, m.cloud_height);
+        }
+    }
     let on_ground_start = matches!(start, Start::Takeoff { .. })
         || (matches!(start, Start::Deck { .. }) && sim.vel.length() < 30.0 && sim.pos.z < 100.0);
     let gear0 = if on_ground_start { 1.0 } else { 0.0 };

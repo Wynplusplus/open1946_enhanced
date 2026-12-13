@@ -114,7 +114,7 @@ What the runtime does with each flag, and what OpenIL2 does so far:
   (`useRealisticNavigationInstruments`: e.g. compass repeaters showing the course to the waypoint)
   and the map pad drops the line to the next waypoint. (The radio beacons and their keys, and the
   orders' vectors to home and target, are not ported.)
-- Not yet: Clouds (OpenIL2 draws no clouds yet).
+- Clouds: on, the mission's clouds are drawn (docs/behavior/weather.md "Clouds"); off, none.
 
 ## Flight model flags (`RealFlightModel`)
 They act on the player's aircraft only (the AI flies its own flight model).

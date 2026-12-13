@@ -38,3 +38,20 @@ air. All of it only with the difficulty's Wind & Turbulence on; off, the air is 
 The flight model works with the airflow `Vair = Vworld − Vwind`: angle of attack, sideslip,
 dynamic pressure and the indicated speed come from it, while the aircraft moves with its world
 velocity.
+
+## Clouds
+The original draws clouds in native code (`EffClouds`, a `CCloudEngine` in `il2_core.dll`) from
+`effects/clouds/cloudata.cld` (`DATA.cld` for the newer renderer) with the materials
+`effects/clouds/Cloud.mat` (puffs) and `CloBoard.mat` (distant boards); it lays the field out in
+4000 m squares. `cloudata.cld` holds a cloud field (`[Field5.clo]`: per cloud x, y, z in tens of
+metres, a direction vector and a scale) and ten clouds (`[Clou01.clo]`…: puffs x, y, z, radius in
+metres). Clouds show only with the difficulty's Clouds (`Mission.doBegin`).
+
+OpenIL2 draws its own layer from that data (the native engine's rules are not ported): every
+4000 m square around the eye (5 squares each way) repeats the field at the mission's CloudHeight
+(plus each cloud's and puff's height); which of the field's clouds form and which cloud shape each
+takes varies by square. CloudType 1–6 forms 3, 6, 9 or all 13 of the field's clouds (types 4–6
+all), darker with the type (shade 1, 0.95, 0.85, 0.75, 0.6, 0.5, brightened by 1.3 for the lit
+sprite). Each puff is a camera-facing `Cloud.mat` quad 3.2 times its radius across, so a cloud's
+puffs merge. Type 0 has none. The distant boards, cloud fog and the clouds' effect on sight and
+wind are not drawn or modelled by this layer.

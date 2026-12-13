@@ -20,6 +20,8 @@ pub struct WorldView {
     tracers_gpu: Option<GpuMesh>,
     pub effects: crate::particles::Effects,
     effects_gpu: Option<GpuMesh>,
+    /// The mission's clouds, when the difficulty shows them.
+    pub clouds: Option<crate::clouds::Clouds>,
     instances: Vec<InstanceRaw>,
 }
 
@@ -42,6 +44,7 @@ impl WorldView {
             tracers_gpu: None,
             effects,
             effects_gpu: None,
+            clouds: None,
             instances: Vec::new(),
         }
     }
@@ -56,6 +59,9 @@ impl WorldView {
         }
         if let Some(d) = self.effects.data.take() {
             self.effects_gpu = Some(r.upload(&d));
+        }
+        if let Some(c) = self.clouds.as_mut() {
+            c.upload(r);
         }
     }
 
@@ -105,6 +111,9 @@ impl WorldView {
         }
         if let Some(m) = &self.effects_gpu {
             draws.extend(self.effects.gather(m, eye, &mut self.instances));
+        }
+        if let Some(c) = &self.clouds {
+            draws.extend(c.gather(eye, &mut self.instances));
         }
         r.set_instances(&self.instances);
         let mut meshes: Vec<&GpuMesh> = extra.to_vec();
