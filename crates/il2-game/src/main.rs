@@ -1214,6 +1214,10 @@ struct Game {
     head_shake_on: bool,
     /// `i18n/hud_log`: the control log's texts.
     hud_log: std::collections::HashMap<String, String>,
+    /// The radio orders menu shown (`OrdersTree`): 0 main, 1 wingman, 2 group, 3 technical;
+    /// and the texts of `i18n/hud_order`.
+    orders_menu: Option<u8>,
+    hud_order: std::collections::HashMap<String, String>,
     /// Misc Settings' HUD Log and Kill Info.
     hud_log_on: bool,
     kill_info: bool,
@@ -1739,6 +1743,77 @@ impl Game {
         }
     }
 
+    /// The orders menu's lines (`OrdersTree`): the title, then (number, key) per item.
+    fn order_items(page: u8) -> (&'static str, Vec<(u8, &'static str)>) {
+        let attack = vec![
+            (1, "Cover_Me"),
+            (2, "Target_All"),
+            (3, "Attack_Fighters"),
+            (4, "Attack_Bombers"),
+            (5, "Attack_My_Target"),
+            (6, "Break"),
+            (7, "Rejoin"),
+            (0, "Back"),
+        ];
+        match page {
+            1 => ("Wingman", attack),
+            2 => ("Group", attack),
+            3 => ("Technical_Submenu", vec![(1, "Aborting"), (0, "Back")]),
+            _ => (
+                "MainMenu",
+                vec![
+                    (1, "Wingman"),
+                    (2, "Group"),
+                    (3, "Technical_Submenu"),
+                    (0, "Back"),
+                ],
+            ),
+        }
+    }
+
+    /// A number pressed in the orders menu: a page, an order (then the menu closes), or Back.
+    fn order_pick(&mut self, page: u8, d: u8) {
+        use traffic::RadioOrder as O;
+        let order = match (page, d) {
+            (0, 1) => return self.orders_menu = Some(1),
+            (0, 2) => return self.orders_menu = Some(2),
+            (0, 3) => return self.orders_menu = Some(3),
+            (0, 0) => return self.orders_menu = None,
+            (_, 0) => return self.orders_menu = Some(0),
+            (3, 1) => O::ReturnHome,
+            (_, 1) => O::CoverMe,
+            (_, 2) => O::AttackAll,
+            (_, 3) => O::AttackFighters,
+            (_, 4) => O::AttackBombers,
+            (_, 5) => match self.padlock_pick((false, false), None) {
+                Some(Padlocked::Air(i)) => O::AttackTarget(1 + i),
+                _ => O::AttackAll,
+            },
+            (_, 6) => O::Break,
+            (_, 7) => O::Rejoin,
+            _ => return,
+        };
+        let key = Self::order_items(page)
+            .1
+            .iter()
+            .find(|i| i.0 == d)
+            .map_or("", |i| i.1);
+        let text = self
+            .hud_order
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| key.into());
+        if let Some(t) = self.traffic.as_mut() {
+            let n = t.radio(order, page == 1);
+            self.hud.message(if n > 0 {
+                text
+            } else {
+                format!("{text}: no one to hear it")
+            });
+        }
+        self.orders_menu = None;
+    }
+
     /// The window's size in pixels (1280×720 without one).
     fn window_size(&self) -> (f64, f64) {
         self.renderer
@@ -1768,6 +1843,35 @@ impl Game {
 
     /// A key's action in flight (keyboard, or a gamepad button standing in for it). True: leave.
     fn press_key(&mut self, code: KeyCode) -> bool {
+        // The radio orders menu takes the digits and Esc while it is open.
+        if code == KeyCode::LaunchApp1 {
+            self.orders_menu = if self.orders_menu.is_some() || self.traffic.is_none() {
+                None
+            } else {
+                Some(0)
+            };
+            return false;
+        }
+        if let Some(page) = self.orders_menu {
+            let digit = match code {
+                KeyCode::Digit1 => Some(1),
+                KeyCode::Digit2 => Some(2),
+                KeyCode::Digit3 => Some(3),
+                KeyCode::Digit4 => Some(4),
+                KeyCode::Digit5 => Some(5),
+                KeyCode::Digit6 => Some(6),
+                KeyCode::Digit7 => Some(7),
+                KeyCode::Digit8 => Some(8),
+                KeyCode::Digit9 => Some(9),
+                KeyCode::Digit0 => Some(0),
+                KeyCode::Escape => Some(0),
+                _ => None,
+            };
+            if let Some(d) = digit {
+                self.order_pick(page, d);
+                return false;
+            }
+        }
         match code {
             KeyCode::Escape => self.set_paused(true),
             KeyCode::F1 => {
@@ -3426,6 +3530,31 @@ impl Game {
                     scale,
                     [1.0, 0.0, 0.0, 1.0],
                 );
+            }
+        }
+        // The radio orders menu (`HUD.renderOrder`): top left, 5 % across, the title then the
+        // numbered items.
+        if let Some(page) = self.orders_menu {
+            let (title, items) = Self::order_items(page);
+            let lh = self.hud.line_height();
+            let tr = |k: &str| {
+                self.hud_order
+                    .get(k)
+                    .cloned()
+                    .unwrap_or_else(|| k.to_owned())
+            };
+            let mut lines = vec![(tr(title), true)];
+            for (n, k) in items {
+                let sub = matches!(k, "Wingman" | "Group" | "Technical_Submenu");
+                lines.push((format!("{n}. {}", tr(k)), sub));
+            }
+            for (i, (l, bold)) in lines.into_iter().enumerate() {
+                let c = if bold {
+                    [1.0, 1.0, 0.6, 1.0]
+                } else {
+                    [1.0, 1.0, 1.0, 1.0]
+                };
+                self.hud.text(w * 0.05, 2.0 * lh + i as f32 * lh, &l, c);
             }
         }
         // The map pad.
@@ -5472,6 +5601,8 @@ fn main() {
         hud_log: menu::properties_vfs(&vfs, "i18n/hud_log", &menu::language()),
         hud_log_on: video_setup.misc[setup::HUD_LOG],
         kill_info: video_setup.misc[setup::KILL_INFO],
+        orders_menu: None,
+        hud_order: menu::properties_vfs(&vfs, "i18n/hud_order", &menu::language()),
         head_motion: head_shake::Head::default(),
         padlock: None,
         curves: curves::Curves::load(&pilots::pilot_dir()),

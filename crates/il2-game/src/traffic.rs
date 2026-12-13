@@ -21,8 +21,29 @@ struct ClassAssets {
     score: Option<(i32, f64, f64)>,
 }
 
+/// A radio order the player gave (`game.order`): what the wingman does until the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RadioOrder {
+    /// `Target_All`, `Attack_Fighters`, `Attack_Bombers`: the nearest enemy aircraft of the kind.
+    AttackAll,
+    AttackFighters,
+    AttackBombers,
+    /// `Attack_My_Target`: that aircraft (`others` id).
+    AttackTarget(usize),
+    /// `Cover_Me`: enemies near the player, else formation on the player.
+    CoverMe,
+    /// `Rejoin`: back into formation, no attacks.
+    Rejoin,
+    /// `Break`: leave formation and fight at will.
+    Break,
+    /// `Aborting` (Technical): turn for home.
+    ReturnHome,
+}
+
 pub struct AiPlane {
     pub name: String,
+    /// The player's last radio order to this aircraft.
+    pub radio: Option<RadioOrder>,
     pub army: u8,
     /// Its regiment's branch (`Regiment.branch`: `de`, `un`, `in`, …), for the debriefing's
     /// kill marks.
@@ -436,6 +457,7 @@ impl Traffic {
                     damagers: [None; 2],
                     credited: false,
                     kill_logged: false,
+                    radio: None,
                     ga_class: classes_db
                         .lineage(&wing.class)
                         .iter()
@@ -592,6 +614,7 @@ impl Traffic {
                 damagers: [None; 2],
                 credited: false,
                 kill_logged: false,
+                radio: None,
                 tokg: false,
                 bnz: false,
                 cut_seen: [false; 3],
@@ -869,6 +892,34 @@ impl Traffic {
             }
         }
         out
+    }
+
+    /// Gives the player's radio `order` to the player's flight (`CommandSet`: the other aircraft
+    /// of the player's wing, or only the next one with `wingman`); returns how many heard it.
+    pub fn radio(&mut self, order: RadioOrder, wingman: bool) -> usize {
+        let Some(w) = self.player_wing.clone() else {
+            return 0;
+        };
+        let mut n = 0;
+        let mut mates: Vec<usize> = (0..self.planes.len())
+            .filter(|&i| {
+                let p = &self.planes[i];
+                p.wing == w && !p.removed && !p.sim.structure.destroyed
+            })
+            .collect();
+        mates.sort_by_key(|&i| self.planes[i].slot);
+        if wingman {
+            mates.truncate(1);
+        }
+        for i in mates {
+            let p = &mut self.planes[i];
+            p.radio = Some(order);
+            p.man.target = None;
+            p.man.clear_stack();
+            p.man.set_task(crate::maneuver::TASK_NONE);
+            n += 1;
+        }
+        n
     }
 
     /// Whether AI aircraft `n` is on the ground (or a deck).
@@ -2412,6 +2463,9 @@ fn decide(
         return;
     }
     // Going home: out of the flight, on to the waypoint before the landing, bombs gone.
+    if p.radio == Some(RadioOrder::ReturnHome) {
+        p.man.ready_to_return = true;
+    }
     if p.man.ready_to_return
         && !p.alone
         && !matches!(p.pilot.phase, Phase::Landing { .. } | Phase::Parked)
@@ -2446,15 +2500,56 @@ fn decide(
             o.id == *t && o.ok && known.contains(&o.wing) && (o.pos - p.sim.pos).length() <= 4000.0
         })
     });
-    let pick = if !wants || ctx.hold {
+    let mut pick = if !wants || ctx.hold {
         None
     } else {
         keep.or_else(|| attack_object(p, others, &ctx.order, ctx.target_group.as_ref()))
             .map(|t| (t, true))
     };
+    // The player's radio orders (`OrdersTree`) override the flight's own choice.
+    let me = p.sim.pos;
+    let nearest = |f: &dyn Fn(&crate::maneuver::Other) -> bool, from: DVec3, reach: f64| {
+        others
+            .iter()
+            .filter(|o| o.ok && o.army != p.army && o.army != 0 && f(o))
+            .map(|o| ((o.pos - from).length(), o.id))
+            .filter(|&(d, _)| d <= reach)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, id)| id)
+    };
+    let ordered = match p.radio {
+        Some(RadioOrder::AttackAll | RadioOrder::Break) if has_guns => {
+            Some(keep.or_else(|| nearest(&|_| true, me, 10_000.0)))
+        }
+        Some(RadioOrder::AttackFighters) if has_guns => {
+            Some(keep.or_else(|| nearest(&|o| o.fighter, me, 10_000.0)))
+        }
+        Some(RadioOrder::AttackBombers) if has_guns => {
+            Some(keep.or_else(|| nearest(&|o| o.bomber || o.stormovik, me, 10_000.0)))
+        }
+        Some(RadioOrder::AttackTarget(t)) => Some(
+            others
+                .iter()
+                .find(|o| o.id == t && o.ok)
+                .map(|o| o.id)
+                .or_else(|| keep.or_else(|| nearest(&|_| true, me, 10_000.0))),
+        ),
+        Some(RadioOrder::CoverMe) => {
+            let player = others.iter().find(|o| o.id == 0).map(|o| o.pos);
+            Some(player.and_then(|pp| nearest(&|_| true, pp, 1500.0)))
+        }
+        Some(RadioOrder::Rejoin) => Some(None),
+        _ => None,
+    };
+    if let Some(o) = ordered {
+        pick = o.map(|t| (t, true));
+    }
     // Out of the route's corridor (or far off it towards a landing) the flight keeps to the
     // route.
     let pick = pick.filter(|&(t, _)| {
+        if p.radio.is_some() {
+            return true;
+        }
         let far = others
             .iter()
             .find(|o| o.id == t)
@@ -2470,7 +2565,8 @@ fn decide(
         // `AirGroup.isWingman`: an odd-numbered aircraft whose leader just ahead still flies
         // covers it while enemy fighters are about (`wingmanAttacks(1)`).
         Some((_, _))
-            if fighter
+            if p.radio.is_none()
+                && fighter
                 && has_guns
                 && p.slot % 2 == 1
                 && p.man

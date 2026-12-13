@@ -205,3 +205,24 @@ keeps one per physical axis in `[rts_joystick]`, OpenIL2's sticks are already ma
   segment, the output spread over the whole range.
 The default is straight, no dead band, unfiltered. Keyboard keys are not shaped. The gamepad scheme's
 own centre curve comes first, the setting on top.
+
+## Radio orders (`OrdersTree`)
+Tab (the `orders` group's `activate`, as the original's default) opens the orders menu, drawn at the
+top left (5 % across, from two lines down; `HUD.renderOrder`) with the texts of `i18n/hud_order`: the
+page's title, then its items numbered 1–9 and 0. While it is open the number keys and Esc go to it
+(Esc or 0 is Back; Back on the main menu closes it). OpenIL2's pages: Main Menu (1 Wingman, 2 Group,
+3 Technical), Wingman and Group (1 Cover Me, 2 Target All, 3 Attack Fighters, 4 Attack Bombers,
+5 Attack My Target, 6 Break, 7 Rejoin) and Technical (1 Aborting). An order goes to the next
+aircraft of the player's flight (Wingman) or all of it (Group; the original's sections, pairs and
+squadron are not split out), stands until the next one, and closes the menu:
+- Target All / Attack Fighters / Attack Bombers: each attacks the nearest enemy aircraft (of that
+  kind) within 10 km, keeping its target while it lives;
+- Attack My Target: the enemy the padlock would pick (nearest the view within 3 km), else as Target
+  All;
+- Cover Me: enemies within 1.5 km of the player, else formation;
+- Break: fight at will (as Target All, out of formation);
+- Rejoin: no attacks, back into formation;
+- Aborting: turn for home (`readyToReturn`).
+Ordered aircraft also leave the route corridor to fight. Ground control, frequency, formation
+changes, drop tanks and the voice replies are not ported. OpenIL2's weapon-group cycling moves from
+Tab to Backslash for the keyboard (the gamepad keeps it on L1).

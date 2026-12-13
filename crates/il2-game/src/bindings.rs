@@ -50,10 +50,11 @@ macro_rules! cmd {
 }
 
 /// The key groups in screen order, with the section label keys of `i18n/controls`.
-pub const ENVS: [(&str, &str); 5] = [
+pub const ENVS: [(&str, &str); 6] = [
     ("pilot", "pilot"),
     ("aircraftView", "aircraftView"),
     ("misc", "misc"),
+    ("orders", "orders"),
     ("timeCompression", "timeCompression"),
     ("openil2", "OpenIL2"),
 ];
@@ -143,10 +144,18 @@ pub const CMDS: &[Cmd] = &[
     cmd!("aircraftView", "PadlockViewGround", F34, [F5]),
     cmd!("aircraftView", "PadlockViewFriendGround", F35, []),
     cmd!("misc", "pad", KeyM),
+    cmd!("orders", "activate", LaunchApp1, [Tab]),
     cmd!("misc", "chat", Backquote),
     cmd!("openil2", "MouseAim", F4, "Mouse aim on/off"),
     cmd!("openil2", "FlightAssist", F7, "Flight assist"),
-    cmd!("openil2", "WeaponCycle", Tab, "Next weapon group"),
+    // Tab opens the radio orders, as the original; weapon groups move to Backslash.
+    Cmd {
+        env: "openil2",
+        name: "WeaponCycle",
+        canon: KeyCode::Tab,
+        defaults: &[KeyCode::Backslash],
+        label: "Next weapon group",
+    },
     cmd!("openil2", "FreeLook", KeyC, "Free look (mouse aim)"),
     cmd!("openil2", "Refly", Backspace, "Fly again (after a crash)"),
 ];
