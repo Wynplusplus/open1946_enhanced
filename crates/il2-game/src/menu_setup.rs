@@ -94,7 +94,7 @@ impl Menu {
                 160.0,
                 Some(Screen::SetupSound),
             ),
-            ("setup.Input", "Input", 208.0, None),
+            ("setup.Input", "Input", 208.0, Some(Screen::SetupInput)),
             ("setup.Network", "Network", 256.0, None),
             ("setup.Misc", "Misc", 304.0, None),
         ];
@@ -135,6 +135,9 @@ impl Menu {
         if let Some(s) = go {
             self.setup_edit = self.setup;
             self.screen = s;
+            if s == Screen::SetupInput {
+                self.open_input();
+            }
         }
         if back || self.keys.contains(&KeyCode::Escape) {
             self.screen = Screen::Main;

@@ -14,6 +14,8 @@ mod difficulty_screen;
 mod editor;
 #[path = "menu_embed.rs"]
 pub mod embed;
+#[path = "menu_input.rs"]
+mod input_screen;
 #[path = "menu_objects.rs"]
 mod objects_screen;
 #[path = "menu_pilots.rs"]
@@ -241,6 +243,8 @@ enum Screen {
     Setup,
     SetupVideo,
     SetupSound,
+    /// `GUISetupInput`.
+    SetupInput,
     /// `GUITrainingSelect`.
     Training,
     /// `GUICredits`.
@@ -791,6 +795,9 @@ pub struct Menu {
     window: Option<Arc<Window>>,
     /// Pages shown over a flight (no hangar background).
     in_flight: bool,
+    /// The Input page's response curves and the control shown.
+    curves: crate::curves::Curves,
+    curve_axis: usize,
     renderer: Option<Renderer>,
     hud: Hud,
     cursor: (f32, f32),
@@ -900,6 +907,8 @@ impl Menu {
             qmb: Qmb::default(),
             window: None,
             in_flight: false,
+            curves: Default::default(),
+            curve_axis: 0,
             renderer: None,
             cursor: (0.0, 0.0),
             clicked: false,
@@ -1194,6 +1203,7 @@ impl Menu {
             Screen::Setup => return self.draw_setup(w, h),
             Screen::SetupVideo => return self.draw_setup_video(w, h),
             Screen::SetupSound => return self.draw_setup_sound(w, h),
+            Screen::SetupInput => return self.draw_setup_input(w, h),
             Screen::Training => return self.draw_training(w, h),
             Screen::Credits => return self.draw_credits(w, h),
             Screen::Pilots => return self.draw_pilots(w, h),
@@ -1292,7 +1302,7 @@ impl Menu {
             Screen::Difficulty => self.s("diff.info", "Difficulty"),
             Screen::Arming => self.s("neta.info", "Arming"),
             Screen::Controls => self.s("ctrl.info", "Controls"),
-            Screen::Setup | Screen::SetupVideo | Screen::SetupSound => {
+            Screen::Setup | Screen::SetupVideo | Screen::SetupSound | Screen::SetupInput => {
                 self.s("setup.info", "Setup")
             }
             Screen::Training => self.s("training.infoSelect", "Training"),
@@ -1324,6 +1334,7 @@ impl Menu {
             | Screen::Setup
             | Screen::SetupVideo
             | Screen::SetupSound
+            | Screen::SetupInput
             | Screen::Training
             | Screen::Credits
             | Screen::Pilots
@@ -4980,6 +4991,8 @@ impl ApplicationHandler for Menu {
                             | Screen::Setup
                             | Screen::SetupVideo
                             | Screen::SetupSound
+                            | Screen::SetupInput
+                            | Screen::SetupInput
                             | Screen::Training
                             | Screen::Credits
                             | Screen::Pilots
@@ -5298,6 +5311,10 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
             Screen::SetupVideo
         }
         "setup-sound" => Screen::SetupSound,
+        "setup-input" => {
+            menu.open_input();
+            Screen::SetupInput
+        }
         "controls" => {
             menu.open_controls();
             menu.ctrl_sel = Some(1);

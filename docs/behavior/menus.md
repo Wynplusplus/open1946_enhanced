@@ -247,6 +247,17 @@ Network (280) and Misc (328), labels at x 112, a separator at 32,368 (306 wide) 
 - A `GUISwitch16` dial's state *n* points at 135° + 18°·frame (on screen, clockwise from the
   right); a click picks the state whose direction (±9°) it falls in, otherwise the next state.
 
+## Input (Setup)
+`GUISetupInput`: a dialog at 64,48 896×688; "setupIn.JoystickAxes" at 48,32 and the control combo at
+32,80 (224 wide): Aileron, Elevator, Rudder, Throttle (OpenIL2 lists controls where the original lists
+the joystick's bound axes); the chosen control's name at 384,80; its curve as ten vertical sliders at
+x 384 + 48·i, y 128 (176 high), each 0–100, with their values in boxes at 384 + 48·i, 320 (48×32);
+Dead Band (label right-aligned at 368,364, slider 624,364 208 wide, 0–50) and Filtering (402, 0–1 in
+tenths); Symmetrical (label 368,444, switch at 672,460); Back (lamp 56,632) saves and returns to Setup,
+Default (264,632) resets every control (docs/behavior/controls.md "Stick response"). Not ported: the
+joystick profile and Load/Save, the live stick positions, mouse sensitivity, force feedback and the
+control panel button.
+
 ## Pilots
 The right column's Pilot lamp (664,148) opens `GUIPlayerSelect`, the roster; below it the
 current pilot shows as `Name 'Callsign' Surname` in a `GUIPocket` at 424,204 264×32

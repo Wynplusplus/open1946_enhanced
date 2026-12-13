@@ -192,3 +192,16 @@ FlapsCombat at 0.2, FlapsTakeOff at 0.33, FlapsLanding), radiator (RadiatorOFF f
 RadiatorControl*n* for tenths open), automatic pitch (PropAutoPitch), magnetos
 (MagnetoSetup0–3), dive brake (DivebrakeON/OFF), tailwheel lock (TailwheelLockON/OFF) and the
 engine selection commands (EngineSelect…, EngineSelect*n*OFF, EngineToggle…).
+
+## Stick response (`Joy` sensitivity)
+Each stick control (aileron, elevator, rudder, throttle) has a response setting, made on the Setup's
+Input page and kept in the pilot's `input.ini` (`<control> dead p1 … p10 filter mode`; the original
+keeps one per physical axis in `[rts_joystick]`, OpenIL2's sticks are already mapped to controls):
+- filtering f (0–100): each update the position becomes 0.8·f % of the last plus the rest of the new;
+- mode 0 (symmetrical): the position in raw units (−125…125); below the dead band (0–50) it is 0;
+  else |raw|/12.5 picks the segment between the curve points (0 at the centre, then the outputs in
+  per cent at 10 %, 20 % … 100 % input) and the output is interpolated, sign kept;
+- mode 1 (one-sided, the throttle's default): the travel from the low end counts, 25 raw units a
+  segment, the output spread over the whole range.
+The default is straight, no dead band, unfiltered. Keyboard keys are not shaped. The gamepad scheme's
+own centre curve comes first, the setting on top.

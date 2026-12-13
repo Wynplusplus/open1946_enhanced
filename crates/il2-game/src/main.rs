@@ -9,6 +9,7 @@ mod blast;
 mod briefing;
 mod cockpit;
 mod collide;
+mod curves;
 mod damage;
 mod deck;
 mod defence_table;
@@ -1206,6 +1207,9 @@ struct Game {
     start_hour: f64,
     /// The pilot's head with Head Shake or Wind & Turbulence (`HookPilot.headRoll`).
     head_motion: head_shake::Head,
+    /// The stick response curves (Setup, Input) and their filters' last values.
+    curves: curves::Curves,
+    curve_last: [f64; 4],
     head_shake_on: bool,
     /// `i18n/hud_log`: the control log's texts.
     hud_log: std::collections::HashMap<String, String>,
@@ -1614,6 +1618,7 @@ impl Game {
     /// (key bindings, sound volume).
     fn close_settings(&mut self) {
         self.bind = bindings::Bindings::load(&pilots::pilot_dir());
+        self.curves = curves::Curves::load(&pilots::pilot_dir());
         self.audio.volume = setup::Setup::load(&menu::data_dir()).volume();
     }
 
@@ -1965,7 +1970,14 @@ impl Game {
         let mut pad_look: Option<PadLook> = None;
         if let Some((j, _)) = self.joystick.as_mut().filter(|_| self.pad_mode) {
             j.poll();
-            let (keys, look) = gamepad_input(j, i, &mut self.manual, aim, dt);
+            let (keys, look) = gamepad_input(
+                j,
+                i,
+                &mut self.manual,
+                aim,
+                dt,
+                (&self.curves, &mut self.curve_last),
+            );
             pad_keys = Some(keys);
             pad_look = Some(look);
         } else if let Some((j, map)) = self.joystick.as_mut() {
@@ -1978,7 +1990,8 @@ impl Game {
                 .enumerate()
             {
                 if let Some(v) = j.axis(axis).filter(|&v| moved(v)) {
-                    let v = dz(v);
+                    let c = &self.curves.0[n];
+                    let v = c.map(c.filtered(dz(v), &mut self.curve_last[n]));
                     match n {
                         0 => i.aileron = v,
                         1 => i.elevator = v,
@@ -1988,6 +2001,8 @@ impl Game {
                 }
             }
             if let Some(v) = j.axis(map.throttle) {
+                let c = &self.curves.0[3];
+                let v = c.map(c.filtered(v, &mut self.curve_last[3]));
                 // Full travel maps to 0..100 %; boost stays on the keyboard.
                 if !i.wep {
                     i.throttle = (v + 1.0) * 0.5;
@@ -2004,15 +2019,16 @@ impl Game {
                     dz(pad.value(Axis::LeftStickX)),
                     dz(pad.value(Axis::LeftStickY)),
                 );
+                let cv = |n: usize, v: f64| self.curves.0[n].map(v);
                 if x != 0.0 {
-                    i.aileron = x;
+                    i.aileron = cv(0, x);
                 }
                 if y != 0.0 {
-                    i.elevator = y;
+                    i.elevator = cv(1, y);
                 }
                 let r = dz(pad.value(Axis::RightStickX));
                 if r != 0.0 {
-                    i.rudder = r;
+                    i.rudder = cv(2, r);
                 }
             }
         }
@@ -3680,6 +3696,7 @@ fn gamepad_input(
     manual: &mut [bool; 3],
     aim: bool,
     dt: f64,
+    (curves, last): (&curves::Curves, &mut [f64; 4]),
 ) -> (Vec<KeyCode>, PadLook) {
     use joystick::*;
     let Some(pad) = j.info.pad() else {
@@ -3693,6 +3710,9 @@ fn gamepad_input(
     let (lx, ly) = (j.raw(pad.left.0), j.raw(pad.left.1));
     for (n, v) in [lx, ly].into_iter().enumerate() {
         let Some(v) = v.map(stick) else { continue };
+        // The Setup's response curve on top (straight by default).
+        let c = &curves.0[n];
+        let v = c.map(c.filtered(v, &mut last[n]));
         // Under mouse aim a stick only counts once it is clearly moved.
         if aim && v.abs() < 0.05 {
             continue;
@@ -3721,7 +3741,10 @@ fn gamepad_input(
         trigger(pad.triggers.1, BTN_TR2),
     );
     // Triggers (ZL/ZR): rudder left and right, in proportion.
-    let rudder = rt - lt;
+    let rudder = {
+        let c = &curves.0[2];
+        c.map(c.filtered(rt - lt, &mut last[2]))
+    };
     if rudder.abs() > 0.02 {
         i.rudder = rudder.clamp(-1.0, 1.0);
         manual[2] |= aim;
@@ -5270,6 +5293,8 @@ fn main() {
         start_hour: time_of_day,
         hud_log: menu::properties_vfs(&vfs, "i18n/hud_log", &menu::language()),
         head_motion: head_shake::Head::default(),
+        curves: curves::Curves::load(&pilots::pilot_dir()),
+        curve_last: [0.0; 4],
         head_shake_on: diff.has(difficulty::Flag::HeadShake)
             || diff.has(difficulty::Flag::WindTurbulence),
         devicelink: devicelink::DeviceLink::open(&args.root, args.devicelink),
