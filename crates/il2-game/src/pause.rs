@@ -1,6 +1,7 @@
-//! The in-flight menu Esc brings up, after the original's `GUIMission` (OpenIL2 offers only
-//! Quit Mission and Return to mission; the settings buttons are shown dimmed). Single-player
-//! flights pause while it is open, multiplayer ones run on, as in the original.
+//! The in-flight menu Esc brings up, after the original's `GUIMission`: Video Modes, Sound Setup
+//! and Controls open the menu's pages over the flight (Video Options, Misc Settings and Stop
+//! Recording are shown dimmed). Single-player flights pause while it is open, multiplayer ones
+//! run on, as in the original.
 
 use crate::gui::{panel, PX_LINE};
 use crate::hud::Hud;
@@ -11,6 +12,8 @@ pub enum Action {
     None,
     Resume,
     Quit,
+    /// A settings page (Video Modes, Sound Setup, Controls).
+    Page(crate::menu::embed::Page),
 }
 
 /// The menu's labels from the install's `i18n/gui` strings.
@@ -76,10 +79,25 @@ pub fn draw(
     let scale = (h / 768.0).max(0.75) * 0.62;
     // (y, picture row, label, action)
     let rows = [
-        (56.0, 48.0, 0, None),
+        (
+            56.0,
+            48.0,
+            0,
+            Some(Action::Page(crate::menu::embed::Page::Video)),
+        ),
         (120.0, 48.0, 1, None),
-        (184.0, 48.0, 2, None),
-        (248.0, 48.0, 3, None),
+        (
+            184.0,
+            48.0,
+            2,
+            Some(Action::Page(crate::menu::embed::Page::Sound)),
+        ),
+        (
+            248.0,
+            48.0,
+            3,
+            Some(Action::Page(crate::menu::embed::Page::Controls)),
+        ),
         (312.0, 48.0, 4, None),
         (424.0, 96.0, 5, Some(Action::Quit)),
         (536.0, 192.0, 6, Some(Action::Resume)),

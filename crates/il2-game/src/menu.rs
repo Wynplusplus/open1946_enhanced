@@ -12,6 +12,8 @@ mod credits_screen;
 mod difficulty_screen;
 #[path = "editor.rs"]
 mod editor;
+#[path = "menu_embed.rs"]
+pub mod embed;
 #[path = "menu_objects.rs"]
 mod objects_screen;
 #[path = "menu_pilots.rs"]
@@ -787,6 +789,8 @@ pub struct Menu {
     scroll: [usize; 3],
     qmb: Qmb,
     window: Option<Arc<Window>>,
+    /// Pages shown over a flight (no hangar background).
+    in_flight: bool,
     renderer: Option<Renderer>,
     hud: Hud,
     cursor: (f32, f32),
@@ -895,6 +899,7 @@ impl Menu {
             scroll: [0; 3],
             qmb: Qmb::default(),
             window: None,
+            in_flight: false,
             renderer: None,
             cursor: (0.0, 0.0),
             clicked: false,
@@ -1665,6 +1670,10 @@ impl Menu {
 
     /// The background picture, stretched over the window (the wide one above 1.5:1).
     fn background(&mut self, w: f32, h: f32) {
+        // Over the flight the dialogs stand on the frozen view (`GUIMission`).
+        if self.in_flight {
+            return;
+        }
         let bg = if w / h > 1.5 && self.hud.has_image("bg_wide") {
             "bg_wide"
         } else {

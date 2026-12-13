@@ -1262,6 +1262,14 @@ struct Game {
     joystick: Option<(joystick::Joystick, joystick::AxisMap)>,
     /// The joystick is a gamepad and no axis mapping was given: the gamepad scheme applies.
     pad_mode: bool,
+    /// The install, and a settings page from the Esc menu with its input for the next frame.
+    install: PathBuf,
+    settings: Option<Box<menu::Menu>>,
+    settings_open: bool,
+    settings_input: menu::embed::Input,
+    settings_atlas: bool,
+    pending_page: Option<menu::embed::Page>,
+    settings_closed: bool,
     /// The map pad (`GUIPad`, M), and the right mouse button.
     map_pad: pad::Pad,
     right_down: bool,
@@ -1576,6 +1584,37 @@ impl Game {
         if self.mouse_aim {
             self.grab_cursor(!on && self.focused);
         }
+    }
+
+    /// Opens a settings page over the paused flight (the menu is made the first time).
+    fn open_settings(&mut self, page: menu::embed::Page) {
+        if self.settings.is_none() {
+            let Ok(vfs) = il2_vfs::Vfs::open_install(&self.install) else {
+                return;
+            };
+            let window = self.renderer.as_ref().and_then(|r| r.window.clone());
+            self.settings = Some(Box::new(menu::Menu::for_flight(
+                self.install.clone(),
+                vfs,
+                window,
+            )));
+        }
+        if let Some(m) = self.settings.as_mut() {
+            m.open_page(page);
+            self.settings_open = true;
+            self.settings_atlas = false;
+            self.settings_input = Default::default();
+            self.settings_input.cursor = self
+                .cursor
+                .map_or((-1.0, -1.0), |(x, y)| (x as f32, y as f32));
+        }
+    }
+
+    /// Back from a settings page: the flight's overlay again, and what the page changed
+    /// (key bindings, sound volume).
+    fn close_settings(&mut self) {
+        self.bind = bindings::Bindings::load(&pilots::pilot_dir());
+        self.audio.volume = setup::Setup::load(&menu::data_dir()).volume();
     }
 
     /// The window's size in pixels (1280×720 without one).
@@ -2612,6 +2651,12 @@ impl Game {
     }
 
     fn frame(&mut self) {
+        if let Some(p) = self.pending_page.take() {
+            self.open_settings(p);
+        }
+        if std::mem::take(&mut self.settings_closed) {
+            self.close_settings();
+        }
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f64().min(0.25) * self.time_scale;
         // The Esc menu stops single-player time (`GUI.activate`: not in multiplayer).
@@ -2634,6 +2679,14 @@ impl Game {
         {
             if !self.paused && self.clock >= t && self.clock - dt < t {
                 self.set_paused(true);
+                // And a settings page: `IL2_PAGE=video|sound|controls`.
+                use menu::embed::Page;
+                self.pending_page = match std::env::var("IL2_PAGE").as_deref() {
+                    Ok("video") => Some(Page::Video),
+                    Ok("sound") => Some(Page::Sound),
+                    Ok("controls") => Some(Page::Controls),
+                    _ => None,
+                };
             }
         }
         // Tests: press keys at given flight times, `IL2_KEYS_AT="2:KeyG,3.5:F15"` (winit names).
@@ -3266,14 +3319,52 @@ impl Game {
                 .map_or((-1.0, -1.0), |(x, y)| (x as f32, y as f32));
             let click = std::mem::take(&mut self.pause_click);
             if let Some(labels) = self.pause_labels.as_ref() {
-                match pause::draw(&mut self.hud, labels, w, h, c, click) {
-                    pause::Action::Quit => self.quit = true,
-                    pause::Action::Resume => self.resume = true,
-                    pause::Action::None => {}
+                if !self.settings_open {
+                    match pause::draw(&mut self.hud, labels, w, h, c, click) {
+                        pause::Action::Quit => self.quit = true,
+                        pause::Action::Resume => self.resume = true,
+                        pause::Action::Page(p) => self.pending_page = Some(p),
+                        pause::Action::None => {}
+                    }
                 }
             }
         }
-        r.set_overlay(self.hud.finish());
+        // A settings page: the menu draws the screen instead of the flight's overlay.
+        let mut page_shown = false;
+        if self.settings_open {
+            if let Some(m) = self.settings.as_mut() {
+                let input = std::mem::take(&mut self.settings_input);
+                let still = m.page_frame(
+                    w,
+                    h,
+                    menu::embed::Input {
+                        held: self.dragging,
+                        ..input
+                    },
+                );
+                let (verts, atlas) = m.overlay();
+                if !self.settings_atlas {
+                    if let Some(a) = atlas {
+                        r.set_overlay_atlas(a);
+                    }
+                    self.settings_atlas = true;
+                }
+                r.set_overlay(verts);
+                page_shown = true;
+                if !still {
+                    // Back to the flight's overlay; the rest at the next frame.
+                    self.settings_open = false;
+                    self.settings_atlas = false;
+                    if let Some(a) = &self.hud.atlas {
+                        r.set_overlay_atlas(a);
+                    }
+                    self.settings_closed = true;
+                }
+            }
+        }
+        if !page_shown {
+            r.set_overlay(self.hud.finish());
+        }
         let cockpit: Vec<&GpuMesh> = self.cockpit.iter().collect();
         if let Some(g) = self.ground.as_mut() {
             // Arrestor wires held by hooks: the player's and the AI's.
@@ -3439,6 +3530,16 @@ impl ApplicationHandler for Game {
                     }
                 }
             }
+            WindowEvent::KeyboardInput { event, .. } if self.settings_open => {
+                if event.state == ElementState::Pressed {
+                    if let PhysicalKey::Code(c) = event.physical_key {
+                        self.settings_input.keys.push(c);
+                    }
+                    if let Some(t) = &event.text {
+                        self.settings_input.typed.push_str(t);
+                    }
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } if self.paused => {
                 // The Esc menu: Esc returns to the mission.
                 if event.state == ElementState::Pressed
@@ -3484,7 +3585,10 @@ impl ApplicationHandler for Game {
                 button: winit::event::MouseButton::Left,
                 ..
             } => {
-                if self.paused {
+                if self.settings_open {
+                    self.settings_input.clicked |= state == ElementState::Pressed;
+                    self.dragging = state == ElementState::Pressed;
+                } else if self.paused {
                     self.pause_click |= state == ElementState::Pressed;
                 } else {
                     self.dragging = state == ElementState::Pressed;
@@ -3524,12 +3628,17 @@ impl ApplicationHandler for Game {
                     }
                 }
                 self.cursor = Some((position.x, position.y));
+                self.settings_input.cursor = (position.x as f32, position.y as f32);
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let steps = match delta {
                     winit::event::MouseScrollDelta::LineDelta(_, y) => y as f64,
                     winit::event::MouseScrollDelta::PixelDelta(p) => p.y / 40.0,
                 };
+                if self.settings_open {
+                    self.settings_input.wheel += steps as f32;
+                    return;
+                }
                 let (pw, ph) = self.window_size();
                 let pad_took = self
                     .cursor
@@ -5274,6 +5383,13 @@ fn main() {
             })
         },
         pad_mode: false,
+        install: args.root.clone(),
+        settings: None,
+        settings_open: false,
+        settings_input: Default::default(),
+        settings_atlas: false,
+        pending_page: None,
+        settings_closed: false,
         map_pad: pad::Pad::new((1.0, 1.0), (0, 0), Vec::new()),
         right_down: false,
         pad_held: Vec::new(),
