@@ -4610,6 +4610,10 @@ fn main() {
             .unwrap_or(difficulty::Difficulty::normal().0),
     );
     difficulty::WORLD.store(diff.0, std::sync::atomic::Ordering::Relaxed);
+    cockpit::REALISTIC_NAV.store(
+        diff.has(difficulty::Flag::RealisticNavInstruments),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     let mut start = Start::Default;
     let mut fuel = 1.0;
     let mission = args.mission.as_ref().map(|path| {

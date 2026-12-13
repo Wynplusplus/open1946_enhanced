@@ -435,14 +435,18 @@ fn world_table(
     t.insert("World.cur().Atm.T0".into(), 288.15);
     t.insert("World.cur().Atm.P0".into(), 101_325.0);
     t.insert("World.cur().Atm.g".into(), 9.81);
+    // The difficulty's Realistic Navigation Instruments (the cockpits' compasses and beacons).
     t.insert(
         "World.cur().diffCur.RealisticNavigationInstruments".into(),
-        0.0,
+        REALISTIC_NAV.load(std::sync::atomic::Ordering::Relaxed) as u8 as f64,
     );
     t.insert("World.rnd().nextFloat()".into(), 0.5);
     t.insert("Geom.DEG2RAD()".into(), std::f64::consts::PI / 180.0);
     t
 }
+
+/// The difficulty's Realistic Navigation Instruments, set when the flight starts.
+pub static REALISTIC_NAV: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(test)]
 mod mirror_tests {
