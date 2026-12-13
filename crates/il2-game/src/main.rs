@@ -45,6 +45,7 @@ mod particles;
 mod pause;
 mod pilots;
 mod quick;
+mod radio;
 mod roads;
 mod roster;
 mod score;
@@ -1217,6 +1218,8 @@ struct Game {
     /// The radio orders menu shown (`OrdersTree`): 0 main, 1 wingman, 2 group, 3 technical;
     /// and the texts of `i18n/hud_order`.
     orders_menu: Option<u8>,
+    /// Radio chatter of the player's flight.
+    radio: radio::Radio,
     hud_order: std::collections::HashMap<String, String>,
     /// Misc Settings' HUD Log and Kill Info.
     hud_log_on: bool,
@@ -1858,6 +1861,43 @@ impl Game {
             .get(key)
             .cloned()
             .unwrap_or_else(|| key.into());
+        // The flight acknowledges (`speakCoverMe`, `speakTargetAll`, …).
+        let ack: &[&[&str]] = match order {
+            O::CoverMe => &[
+                &["Roger_I_ve_got_you_covered"],
+                &["Roger_I_m_right_with_you"],
+                &["Copy_I_ll_cover_you"],
+            ],
+            O::AttackAll | O::AttackTarget(_) => &[
+                &["Roger_we_re_targeting_freely"],
+                &["Roger_targeting_freely"],
+                &["Copy_targeting_all"],
+            ],
+            O::AttackFighters => &[
+                &["Roger_we_re_engaging"],
+                &["Roger_here_we_go_Attacking_bandits_now"],
+                &["Copy_engaging_bandits"],
+            ],
+            O::AttackBombers => &[
+                &["Roger_here_we_go_Attacking_bombers_now"],
+                &["Copy_attacking_now"],
+            ],
+            O::Break => &[
+                &["Roger_disengaging_now"],
+                &["Roger"],
+                &["Copy_disengaging"],
+            ],
+            O::Rejoin => &[
+                &["Roger_rejoining_formation"],
+                &["Roger_regrouping"],
+                &["Copy_rejoining"],
+            ],
+            O::ReturnHome => &[&["We_are_heading_home"], &["Everyone_let_s_go_home"]],
+        };
+        if let Some((branch, army, actor)) = self.traffic.as_ref().and_then(|t| t.wingman_voice()) {
+            let c = radio::speech_country(&branch, army);
+            self.radio.say(self.clock, "ack", 1.0, c, actor, ack);
+        }
         if let Some(t) = self.traffic.as_mut() {
             let n = t.radio(order, page == 1);
             self.hud.message(if n > 0 {
@@ -2965,6 +3005,54 @@ impl Game {
         }
         if std::mem::take(&mut self.settings_closed) {
             self.close_settings();
+        }
+        // Radio chatter: what the flight says now (bail-outs, enemies sighted), then the next
+        // phrase when the radio is free.
+        if let Some(t) = self.traffic.as_mut() {
+            let now = self.clock;
+            for (branch, army, actor) in t.new_flight_bailouts() {
+                let c = radio::speech_country(&branch, army);
+                self.radio.say(
+                    now,
+                    "bailout",
+                    5.0,
+                    c,
+                    actor,
+                    &[
+                        &["I_m_bailing_out"],
+                        &["I_m_on_fire_bailing_out"],
+                        &["I_ve_had_it_I_m_bailing_out"],
+                    ],
+                );
+            }
+            // `speakEnemyDetected`: the flight's first aircraft calls enemies within 3 km of
+            // the player, at most every 40 s.
+            if let (Some((branch, army)), Some((at, fighter, bomber))) =
+                (t.ai_leader_voice(), t.nearest_enemy(self.sim.pos, 3000.0))
+            {
+                let f = self.sim.ori * DVec3::X;
+                let heading = (90.0 - f.y.atan2(f.x).to_degrees()).rem_euclid(360.0);
+                let clock = radio::clock_word(self.sim.pos, heading, at);
+                let kind = if fighter {
+                    "Fighters"
+                } else if bomber {
+                    "Bombers"
+                } else {
+                    "bandits"
+                };
+                let c = radio::speech_country(&branch, army);
+                self.radio.say(
+                    now,
+                    "enemy",
+                    40.0,
+                    c,
+                    1,
+                    &[&["Attention", kind, clock.as_str()]],
+                );
+            }
+        }
+        if let Some(text) = self.radio.update(self.clock, &mut self.audio, &self.vfs) {
+            self.hud.message(text);
         }
         // Kill Info: the player's victories in the control log.
         if let Some(t) = self.traffic.as_mut() {
@@ -5657,6 +5745,7 @@ fn main() {
         hud_log_on: video_setup.misc[setup::HUD_LOG],
         kill_info: video_setup.misc[setup::KILL_INFO],
         orders_menu: None,
+        radio: radio::Radio::new(video_setup.misc[0]),
         hud_order: menu::properties_vfs(&vfs, "i18n/hud_order", &menu::language()),
         head_motion: head_shake::Head::default(),
         padlock: None,

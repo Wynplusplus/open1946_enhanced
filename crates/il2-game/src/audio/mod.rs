@@ -368,6 +368,41 @@ impl Audio {
         }
     }
 
+    /// Speaks a radio phrase (`VoiceFX.playVoice`): the words' samples of `samples/<dir>/`, one
+    /// after the other, as one voice. Returns how long it lasts (s), 0 when nothing played.
+    pub fn speak(&mut self, vfs: &Vfs, dir: &str, words: &[&str], level: f32) -> f64 {
+        let clips: Vec<Clip> = words
+            .iter()
+            .filter_map(|w| self.clip(vfs, &format!("{dir}/{w}.wav")))
+            .collect();
+        let Some(first) = clips.first() else {
+            return 0.0;
+        };
+        let rate = first.rate;
+        let mut data: Vec<f32> = Vec::new();
+        for c in &clips {
+            // Words recorded at another rate are stretched to the first one's.
+            let k = c.rate / rate;
+            let n = (c.data.len() as f32 / k) as usize;
+            data.extend((0..n).map(|i| c.data[((i as f32 * k) as usize).min(c.data.len() - 1)]));
+        }
+        let secs = data.len() as f64 / rate as f64;
+        if let Some(m) = self.mixer.clone() {
+            m.lock().unwrap().voices.push(Voice {
+                key: u64::MAX,
+                clip: Clip {
+                    data: Arc::new(data),
+                    rate,
+                },
+                pos: 0.0,
+                pitch: 1.0,
+                gain: level * self.volume,
+                looping: false,
+            });
+        }
+        secs
+    }
+
     /// Plays one random sample of a preset once.
     pub fn play(&mut self, vfs: &Vfs, preset: &Preset, level: f32) {
         let level = level * self.volume;

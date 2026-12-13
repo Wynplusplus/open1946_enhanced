@@ -94,8 +94,9 @@ pub struct AiPlane {
     /// its death has been credited.
     damagers: [Option<usize>; 2],
     credited: bool,
-    /// Its loss has been reported to the player (Kill Info).
+    /// Its loss has been reported to the player (Kill Info), and its bail-out on the radio.
     kill_logged: bool,
+    bail_said: bool,
     /// The class can angle its torpedoes' gyros (`TypeHasToKG`).
     tokg: bool,
     /// A boom-and-zoom fighter (`TypeBNZFighter`).
@@ -465,6 +466,7 @@ impl Traffic {
                     credited: false,
                     kill_logged: false,
                     radio: None,
+                    bail_said: false,
                     lineage: Vec::new(),
                     formation: (0, 0.0),
                     ga_class: classes_db
@@ -626,6 +628,7 @@ impl Traffic {
                 credited: false,
                 kill_logged: false,
                 radio: None,
+                bail_said: false,
                 lineage: Vec::new(),
                 formation: (0, 0.0),
                 tokg: false,
@@ -933,6 +936,86 @@ impl Traffic {
             n += 1;
         }
         n
+    }
+
+    /// Who speaks for the player's flight on the radio: the first living aircraft of the
+    /// player's wing (its branch, side and place, `actorVoice`).
+    pub fn wingman_voice(&self) -> Option<(String, u8, usize)> {
+        let w = self.player_wing.as_deref()?;
+        let wing = Self::wing_index(w);
+        self.planes
+            .iter()
+            .filter(|p| p.wing == w && !p.removed && !p.sim.structure.destroyed)
+            .min_by_key(|p| p.slot)
+            .map(|p| {
+                (
+                    p.branch.clone(),
+                    p.army,
+                    crate::radio::pilot_actor(wing, p.slot),
+                )
+            })
+    }
+
+    /// Whether the player's flight is led by the AI (its first aircraft alive and not the
+    /// player): then the leader's voice (actor 1) calls enemies (`actorVoice`, mode 3).
+    pub fn ai_leader_voice(&self) -> Option<(String, u8)> {
+        let w = self.player_wing.as_deref()?;
+        self.planes
+            .iter()
+            .find(|p| p.wing == w && p.slot == 0 && !p.removed && !p.sim.structure.destroyed)
+            .map(|p| (p.branch.clone(), p.army))
+    }
+
+    /// A wing's place in its squadron: the last digit of its name (`r0102` → 2).
+    fn wing_index(w: &str) -> usize {
+        w.chars()
+            .last()
+            .and_then(|c| c.to_digit(10))
+            .map_or(0, |d| d as usize)
+    }
+
+    /// Aircraft of the player's flight that have just begun to bail out: (branch, side, place).
+    pub fn new_flight_bailouts(&mut self) -> Vec<(String, u8, usize)> {
+        let Some(w) = self.player_wing.clone() else {
+            return Vec::new();
+        };
+        let wing = Self::wing_index(&w);
+        let mut out = Vec::new();
+        for p in self
+            .planes
+            .iter_mut()
+            .filter(|p| p.wing == w && !p.bail_said)
+        {
+            if p.sim.systems.bailing_out {
+                p.bail_said = true;
+                out.push((
+                    p.branch.clone(),
+                    p.army,
+                    crate::radio::pilot_actor(wing, p.slot),
+                ));
+            }
+        }
+        out
+    }
+
+    /// The nearest enemy aircraft within `reach` of `at`: position and whether a fighter, a
+    /// bomber (else other).
+    pub fn nearest_enemy(&self, at: DVec3, reach: f64) -> Option<(DVec3, bool, bool)> {
+        self.planes
+            .iter()
+            .filter(|p| {
+                !p.removed
+                    && !p.sim.structure.destroyed
+                    && p.army != self.player_army
+                    && p.army != 0
+                    && (p.sim.pos - at).length() <= reach
+            })
+            .min_by(|a, b| {
+                (a.sim.pos - at)
+                    .length()
+                    .total_cmp(&(b.sim.pos - at).length())
+            })
+            .map(|p| (p.sim.pos, p.man.fighter, !p.man.fighter && !p.man.stormovik))
     }
 
     /// The player's formation orders (`OrderChange_Formation_To_n`, `OrderTighten_Formation`,
