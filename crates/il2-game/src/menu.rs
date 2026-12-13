@@ -408,19 +408,7 @@ fn gui_art(vfs: &Vfs, root: &Path) -> Vec<(String, il2_render::Image)> {
         },
     ));
     for name in crate::briefing::ICONS {
-        let tex = vfs.read(&format!("icons/{name}.mat")).ok().and_then(|d| {
-            SectFile::parse(&d)
-                .sections
-                .iter()
-                .find_map(|s| s.get_ci("TextureName").map(|t| t.trim().to_owned()))
-        });
-        let Some(tex) = tex else { continue };
-        let path = format!("icons/{tex}");
-        if let Some(img) = vfs
-            .read(&path)
-            .ok()
-            .and_then(|d| il2_render::scene::decode_image(&d, &path).ok())
-        {
+        if let Some(img) = crate::briefing::icon_image(vfs, name) {
             out.push((format!("i_{name}"), img));
         }
     }

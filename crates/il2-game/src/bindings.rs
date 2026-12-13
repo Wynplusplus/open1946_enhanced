@@ -114,7 +114,8 @@ pub const CMDS: &[Cmd] = &[
     cmd!("pilot", "StepMinus5", KeyQ),
     cmd!("pilot", "MixPlus20", KeyH),
     cmd!("pilot", "MixMinus20", KeyJ),
-    cmd!("pilot", "MagnetoPlus", KeyM),
+    // Unbound in the original's defaults, where M opens the map pad.
+    cmd!("pilot", "MagnetoPlus", F30, []),
     cmd!("pilot", "AIRCRAFT_FLAPS_NOTCH_UP", KeyV),
     cmd!("pilot", "AIRCRAFT_FLAPS_NOTCH_DOWN", KeyF),
     cmd!("pilot", "Gear", KeyG),
@@ -135,6 +136,7 @@ pub const CMDS: &[Cmd] = &[
     cmd!("aircraftView", "OutsideView", F2),
     cmd!("aircraftView", "OutsideViewFollow", F3),
     cmd!("aircraftView", "NextView", F8),
+    cmd!("misc", "pad", KeyM),
     cmd!("misc", "chat", Backquote),
     cmd!("openil2", "MouseAim", F4, "Mouse aim on/off"),
     cmd!("openil2", "FlightAssist", F7, "Flight assist"),

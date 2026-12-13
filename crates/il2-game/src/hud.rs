@@ -376,6 +376,55 @@ impl Hud {
         self.quad(x0, y0, x1, y1, [u0, v0, u1, v1], color);
     }
 
+    /// A whole picture `size` pixels square, centred on (x, y).
+    pub fn icon(&mut self, name: &str, x: f32, y: f32, size: f32, color: [f32; 4]) {
+        let h = size / 2.0;
+        self.image(
+            name,
+            [0.0, 0.0, 1e4, 1e4],
+            x - h,
+            y - h,
+            x + h,
+            y + h,
+            color,
+        );
+    }
+
+    /// A whole picture `size` pixels square centred on `at`, turned clockwise by `heading`
+    /// degrees (its top pointing that way, 0 up).
+    pub fn rotated_image(
+        &mut self,
+        name: &str,
+        at: [f32; 2],
+        size: f32,
+        heading: f64,
+        color: [f32; 4],
+    ) {
+        let (Some(r), Some(a)) = (self.images.get(name).copied(), self.atlas.as_ref()) else {
+            return;
+        };
+        let (w, h) = (a.width as f32, a.height as f32);
+        let (u0, v0) = (r[0] as f32 / w, r[1] as f32 / h);
+        let (u1, v1) = ((r[0] + r[2]) as f32 / w, (r[1] + r[3]) as f32 / h);
+        let (s, c) = (heading.to_radians() as f32).sin_cos();
+        let hs = size / 2.0;
+        let p = |dx: f32, dy: f32| [at[0] + dx * c - dy * s, at[1] + dx * s + dy * c];
+        let v = |q: [f32; 2], u: f32, t: f32| OverlayVertex {
+            pos: q,
+            uv: [u, t],
+            color,
+        };
+        let (a0, b0, c0, d0) = (p(-hs, -hs), p(hs, -hs), p(hs, hs), p(-hs, hs));
+        self.verts.extend([
+            v(a0, u0, v0),
+            v(b0, u1, v0),
+            v(c0, u1, v1),
+            v(a0, u0, v0),
+            v(c0, u1, v1),
+            v(d0, u0, v1),
+        ]);
+    }
+
     /// Text at `scale` times the normal size, without a shadow.
     pub fn text_sized(&mut self, x: f32, y: f32, s: &str, scale: f32, color: [f32; 4]) {
         let mut pen = x;

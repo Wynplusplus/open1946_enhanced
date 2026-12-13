@@ -213,6 +213,17 @@ pub fn map_picture(vfs: &Vfs, map: &str, fit: u32) -> ((f64, f64), Option<il2_re
     (world, image)
 }
 
+/// The picture of map icon `name` (`icons/<name>.mat`'s texture).
+pub fn icon_image(vfs: &Vfs, name: &str) -> Option<il2_render::Image> {
+    let mat = SectFile::parse(&vfs.read(&format!("icons/{name}.mat")).ok()?);
+    let tex = mat
+        .sections
+        .iter()
+        .find_map(|s| s.get_ci("TextureName").map(|t| t.trim().to_owned()))?;
+    let path = format!("icons/{tex}");
+    il2_render::scene::decode_image(&vfs.read(&path).ok()?, &path).ok()
+}
+
 /// Scales a picture down to fit a `fit`×`fit` square (box filter), keeping its aspect.
 pub fn scale_to_fit(img: &il2_render::Image, fit: u32) -> il2_render::Image {
     let k = (img.width.max(img.height) as f64 / fit as f64).max(1.0);

@@ -38,6 +38,7 @@ mod net_server;
 mod ntrk_play;
 mod objectives;
 mod objects;
+mod pad;
 mod particles;
 mod pause;
 mod pilots;
@@ -1261,6 +1262,9 @@ struct Game {
     joystick: Option<(joystick::Joystick, joystick::AxisMap)>,
     /// The joystick is a gamepad and no axis mapping was given: the gamepad scheme applies.
     pad_mode: bool,
+    /// The map pad (`GUIPad`, M), and the right mouse button.
+    map_pad: pad::Pad,
+    right_down: bool,
     /// Keys the gamepad's buttons hold down.
     pad_held: Vec<KeyCode>,
     /// The gamepad's fire button (R) is held: fires `weapon`.
@@ -1574,6 +1578,18 @@ impl Game {
         }
     }
 
+    /// The window's size in pixels (1280×720 without one).
+    fn window_size(&self) -> (f64, f64) {
+        self.renderer
+            .as_ref()
+            .and_then(|r| r.window.as_ref())
+            .map(|w| {
+                let s = w.inner_size();
+                (s.width as f64, s.height as f64)
+            })
+            .unwrap_or((1280.0, 720.0))
+    }
+
     fn grab_cursor(&self, grab: bool) {
         let Some(w) = self.renderer.as_ref().and_then(|r| r.window.as_ref()) else {
             return;
@@ -1771,6 +1787,15 @@ impl Game {
             KeyCode::KeyJ => self.sim.change_mix(-0.05),
             KeyCode::KeyH => self.sim.change_mix(0.05),
             KeyCode::KeyM => {
+                let show = !self.difficulty.has(difficulty::Flag::NoPlayerIcon);
+                let at = show.then_some((self.sim.pos.x, self.sim.pos.y));
+                let (w, h) = self.window_size();
+                self.map_pad.toggle(at, w, h);
+                if self.mouse_aim {
+                    self.grab_cursor(!self.map_pad.open && self.focused);
+                }
+            }
+            KeyCode::F30 => {
                 self.sim.cycle_magneto();
                 if let Some(m) = self.sim.first_selected().map(|e| e.magneto) {
                     self.log(&format!("MagnetoSetup{m}"));
@@ -2714,6 +2739,8 @@ impl Game {
             };
             self.sim
                 .tick(&fed, &ground::Surface(field, self.ground.as_ref()));
+            let agl = self.sim.pos.z - field.height_at(self.sim.pos.x, self.sim.pos.y);
+            self.map_pad.track(self.sim.pos, agl);
             let targets = build_targets(
                 &self.sim,
                 &self.assets,
@@ -3180,6 +3207,49 @@ impl Game {
                 );
             }
         }
+        // The map pad.
+        if self.map_pad.open {
+            use difficulty::Flag::*;
+            let d = self.difficulty;
+            let shows = pad::Shows {
+                icons: !d.has(NoMapIcons),
+                path: !d.has(NoMinimapPath),
+                player: !d.has(NoPlayerIcon),
+                to_next: !d.has(NoPlayerIcon) && !d.has(RealisticNavInstruments),
+            };
+            let heading = |o: DQuat| {
+                let f = o * DVec3::X;
+                (90.0 - f.y.atan2(f.x).to_degrees()).rem_euclid(360.0)
+            };
+            let others: Vec<(DVec3, f64, [f32; 4])> = self
+                .traffic
+                .as_ref()
+                .map(|t| {
+                    t.planes
+                        .iter()
+                        .filter(|p| !p.removed && !p.sim.structure.destroyed)
+                        .map(|p| {
+                            let c = if p.army == 1 {
+                                [1.0, 0.0, 0.0, 1.0]
+                            } else {
+                                [0.0, 0.0, 1.0, 1.0]
+                            };
+                            (p.sim.pos, heading(p.sim.ori), c)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let field = &self.field;
+            self.map_pad.draw(
+                &mut self.hud,
+                w as f64,
+                h as f64,
+                shows,
+                (self.sim.pos, heading(self.sim.ori)),
+                &others,
+                |x, y| field.height_at(x, y),
+            );
+        }
         if self.sim.realism.blackouts && self.playback.is_none() {
             let crew = self.sim.systems.crew.first().copied().unwrap_or(0) as f32;
             let hurt = if self.sim.structure.destroyed {
@@ -3420,8 +3490,29 @@ impl ApplicationHandler for Game {
                     self.dragging = state == ElementState::Pressed;
                 }
             }
+            WindowEvent::MouseInput {
+                state,
+                button: winit::event::MouseButton::Right,
+                ..
+            } => {
+                self.right_down = state == ElementState::Pressed;
+                if self.right_down && !self.dragging {
+                    if let Some(c) = self.cursor {
+                        let (w, h) = self.window_size();
+                        self.map_pad.right_click(w, h, c);
+                    }
+                }
+            }
             WindowEvent::CursorMoved { position, .. } => {
-                if let (Some((x, y)), true) = (self.cursor, self.dragging) {
+                let (pw, ph) = self.window_size();
+                let on_pad = self.map_pad.drag(
+                    pw,
+                    ph,
+                    (position.x, position.y),
+                    self.dragging,
+                    self.right_down,
+                );
+                if let (Some((x, y)), true) = (self.cursor, self.dragging && !on_pad) {
                     let (dx, dy) = ((position.x - x) * 0.008, (position.y - y) * 0.008);
                     if let Some(o) = self.orbit.as_mut() {
                         o.0 -= dx;
@@ -3439,7 +3530,12 @@ impl ApplicationHandler for Game {
                     winit::event::MouseScrollDelta::LineDelta(_, y) => y as f64,
                     winit::event::MouseScrollDelta::PixelDelta(p) => p.y / 40.0,
                 };
-                if let Some(o) = self.orbit.as_mut() {
+                let (pw, ph) = self.window_size();
+                let pad_took = self
+                    .cursor
+                    .is_some_and(|c| self.map_pad.wheel(pw, ph, c, steps));
+                if pad_took {
+                } else if let Some(o) = self.orbit.as_mut() {
                     o.2 = (o.2 * 0.9f64.powf(steps)).clamp(3.0, 5000.0);
                 } else if self.mouse_aim {
                     self.aim_dist = (self.aim_dist * 0.9f64.powf(steps)).clamp(8.0, 80.0);
@@ -5178,6 +5274,8 @@ fn main() {
             })
         },
         pad_mode: false,
+        map_pad: pad::Pad::new((1.0, 1.0), (0, 0), Vec::new()),
+        right_down: false,
         pad_held: Vec::new(),
         pad_fire: false,
         weapon: WeaponGroup::AllGuns,
@@ -5225,6 +5323,35 @@ fn main() {
     );
     game.airframe.invulnerable = !diff.has(difficulty::Flag::Vulnerability);
     game.hud.add_images(&gui::dialog_art(&game.vfs));
+    // The map pad: the map's picture, the route's icons and the aircraft icon.
+    {
+        let rel = args
+            .map
+            .strip_prefix("maps/")
+            .or_else(|| args.map.strip_prefix("Maps/"))
+            .unwrap_or(&args.map);
+        let (world, img) = briefing::map_picture(&game.vfs, rel, 2048);
+        let mut art: Vec<(String, il2_render::Image)> = Vec::new();
+        let px = img.as_ref().map_or((0, 0), |i| (i.width, i.height));
+        if let Some(i) = img {
+            art.push(("map2d".into(), i));
+        }
+        for n in ["normfly", "takeoff", "landing", "gattack", "plane"] {
+            if let Some(i) = briefing::icon_image(&game.vfs, n) {
+                art.push((format!("i_{n}"), i));
+            }
+        }
+        game.hud.add_images(&art);
+        let route = mission
+            .as_ref()
+            .and_then(|m| {
+                let w = m.player_wing.as_ref()?;
+                m.wings.iter().find(|x| &x.name == w)
+            })
+            .map(|w| w.waypoints.clone())
+            .unwrap_or_default();
+        game.map_pad = pad::Pad::new(world, px, route);
+    }
     game.pause_labels = Some(pause::Labels::load(&game.vfs));
     game.pad_mode = args.joy_map.is_none()
         && game

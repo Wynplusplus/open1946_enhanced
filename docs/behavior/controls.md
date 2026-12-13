@@ -160,7 +160,7 @@ fire their groups as before, whatever is selected.
 - OpenIL2's defaults (not the original's): arrows stick, Z/X rudder, `,`/`.` elevator trim,
   `[`/`]` aileron trim, `;`/`'` rudder trim, I engine, PageUp/= and PageDown/− throttle, W
   boost, 1 throttle 0 %, 2…9 throttle 20…90 %, 0 throttle 100 % (`Power10` unbound), O prop
-  pitch auto, E/Q prop pitch ±, H/J mixture ±, M magnetos, F/V flaps down/up, G gear, R
+  pitch auto, E/Q prop pitch ±, H/J mixture ±, M map pad (magnetos unbound, as the original), F/V flaps down/up, G gear, R
   radiator, N air brake, B brakes, L tail wheel lock, Space guns 1+2, Enter guns 2, U weapon 3,
   K weapon 4, T wing fold, Y hook, P canopy, D bomb bay, F1 cockpit, F2 outside, F3 chase, F8
   next aircraft, \` chat; OpenIL2's own commands: F4 mouse aim, F7 flight assist, Tab next
