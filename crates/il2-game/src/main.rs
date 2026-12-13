@@ -1252,7 +1252,7 @@ struct Game {
     head: (f64, f64),
     /// Padlock (`HookPilot`): the AI aircraft the head follows, and how long (s) it has been
     /// out of the head's reach or gone.
-    padlock: Option<(usize, f64)>,
+    padlock: Option<(Padlocked, f64)>,
     view: view::WorldView,
     env: il2_render::Environment,
     combat: Combat,
@@ -1333,6 +1333,20 @@ struct Game {
     /// Pending `--capture-at` times, ascending.
     captures: Vec<f64>,
     capture_prefix: String,
+}
+
+/// What the padlock follows: an AI aircraft or a ground unit (by index).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Padlocked {
+    Air(usize),
+    Ground(usize),
+}
+
+impl Padlocked {
+    /// The (friend, ground) kind to look in for "next" (enemies of the same kind).
+    fn kind(self) -> (bool, bool) {
+        (false, matches!(self, Padlocked::Ground(_)))
+    }
 }
 
 /// The speed bar: flight and engine readouts.
@@ -1634,25 +1648,50 @@ impl Game {
 
     /// `Selector.look`: the enemy aircraft within 3 km nearest to the view's direction and
     /// within half the field of view (45°); after `skip` when looking for the next.
-    fn padlock_pick(&self, skip: Option<usize>) -> Option<usize> {
-        let t = self.traffic.as_ref()?;
+    fn padlock_pick(
+        &self,
+        (friend, ground): (bool, bool),
+        skip: Option<Padlocked>,
+    ) -> Option<Padlocked> {
         let eye = self.sim.pos;
         let view = self.sim.ori
             * DQuat::from_rotation_z(self.head.0)
             * DQuat::from_rotation_y(-self.head.1)
             * DVec3::X;
-        let mut c: Vec<(f64, usize)> = t
-            .planes
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| {
-                !p.removed
-                    && !p.sim.structure.destroyed
-                    && p.army != 0
-                    && p.army != self.player_army
-                    && p.sim.pos.distance(eye) <= 3000.0
-            })
-            .map(|(i, p)| (1.0 - view.dot((p.sim.pos - eye).normalize_or_zero()), i))
+        // `Selector.isUse`: of the wanted side, within 3 km (ground units 5 km).
+        let side_ok = |a: u8| a != 0 && (a == self.player_army) == friend;
+        let cands: Vec<(Padlocked, DVec3)> = if ground {
+            self.ground
+                .as_ref()
+                .map(|g| {
+                    g.living()
+                        .into_iter()
+                        .filter(|&(_, p, a)| side_ok(a) && p.distance(eye) <= 5000.0)
+                        .map(|(i, p, _)| (Padlocked::Ground(i), p))
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            self.traffic
+                .as_ref()
+                .map(|t| {
+                    t.planes
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, p)| {
+                            !p.removed
+                                && !p.sim.structure.destroyed
+                                && side_ok(p.army)
+                                && p.sim.pos.distance(eye) <= 3000.0
+                        })
+                        .map(|(i, p)| (Padlocked::Air(i), p.sim.pos))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut c: Vec<(f64, Padlocked)> = cands
+            .into_iter()
+            .map(|(t, p)| (1.0 - view.dot((p - eye).normalize_or_zero()), t))
             .filter(|(k, _)| *k <= 1.0 - 45f64.to_radians().cos())
             .collect();
         c.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1671,12 +1710,18 @@ impl Game {
         let Some((i, mut out)) = self.padlock else {
             return;
         };
-        let target = self
-            .traffic
-            .as_ref()
-            .and_then(|t| t.planes.get(i))
-            .filter(|p| !p.removed && !p.sim.structure.destroyed)
-            .map(|p| p.sim.pos);
+        let target = match i {
+            Padlocked::Air(n) => self
+                .traffic
+                .as_ref()
+                .and_then(|t| t.planes.get(n))
+                .filter(|p| !p.removed && !p.sim.structure.destroyed)
+                .map(|p| p.sim.pos),
+            Padlocked::Ground(n) => self
+                .ground
+                .as_ref()
+                .and_then(|g| g.living().into_iter().find(|u| u.0 == n).map(|u| u.1)),
+        };
         let mut lost = target.is_none() || !self.in_cockpit;
         if let Some(p) = target {
             let d = self.sim.ori.inverse() * (p - self.sim.pos).normalize_or_zero();
@@ -1824,16 +1869,20 @@ impl Game {
                 self.sim.toggle_engines(at_airfield);
             }
             // Padlock on the enemy aircraft nearest the view (again: off), or the next one.
-            KeyCode::F31 | KeyCode::F32 => {
-                if code == KeyCode::F31 && self.padlock.take().is_some() {
+            KeyCode::F31 | KeyCode::F32 | KeyCode::F33 | KeyCode::F34 | KeyCode::F35 => {
+                if code != KeyCode::F32 && self.padlock.take().is_some() {
                     self.head = (0.0, 0.0);
                 } else if !self.difficulty.has(difficulty::Flag::NoPadlock) && self.in_cockpit {
-                    let skip = if code == KeyCode::F32 {
-                        self.padlock.map(|p| p.0)
-                    } else {
-                        None
+                    // (friend, ground): F31 enemy aircraft, F33 friend aircraft, F34 enemy
+                    // ground, F35 friend ground; F32 the next of the same kind.
+                    let (skip, kind) = match (code, self.padlock) {
+                        (KeyCode::F32, Some((t, _))) => (Some(t), t.kind()),
+                        (KeyCode::F33, _) => (None, (true, false)),
+                        (KeyCode::F34, _) => (None, (false, true)),
+                        (KeyCode::F35, _) => (None, (true, true)),
+                        _ => (None, (false, false)),
                     };
-                    self.padlock = self.padlock_pick(skip).map(|i| (i, 0.0));
+                    self.padlock = self.padlock_pick(kind, skip).map(|t| (t, 0.0));
                 }
             }
             // Engine selection (`EngineSelect…`, `EngineToggle…`), for multi-engined aircraft.

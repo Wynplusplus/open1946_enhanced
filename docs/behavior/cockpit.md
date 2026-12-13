@@ -169,4 +169,7 @@ head looks ahead. PadlockViewNext moves to the next such aircraft by angle. Whil
 to the aircraft as far as it can (±150° around, −35°…+80° up and down); out of that reach, or once the
 aircraft is gone, for 4 s in all, the lock ends. Not with the difficulty's No Padlock. OpenIL2 puts
 PadlockView on F6 (the original's F4 is OpenIL2's mouse aim) and leaves PadlockViewNext unbound (U fires
-a weapon group); friend and ground padlocks are not ported, nor the original's easing of the head.
+a weapon group). PadlockViewFriend locks onto own-side aircraft; PadlockViewGround (F5, as the
+original) and PadlockViewFriendGround onto ground units within 5 km (`MAXGDIST`); the friend
+padlocks have no default key (the original's are Shift F4/F5). The original's easing of the head and
+its line-of-sight test are not ported.

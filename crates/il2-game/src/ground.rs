@@ -1298,6 +1298,21 @@ impl Ground {
         out
     }
 
+    /// The living units: index (in `targets` order), position, side.
+    pub fn living(&self) -> Vec<(usize, DVec3, u8)> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        for col in &self.columns {
+            for u in &col.units {
+                if u.alive {
+                    out.push((i, u.pos, col.army));
+                }
+                i += 1;
+            }
+        }
+        out
+    }
+
     /// Hit targets for the living units.
     pub fn targets(&self, out: &mut Vec<crate::hitbox::Target>) {
         let mut id = ID_BASE;
