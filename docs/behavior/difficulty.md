@@ -65,6 +65,9 @@ What the runtime does with each flag, and what OpenIL2 does so far:
   mixture and pitch handling. Done (`Sim.engine_overheat`, `Sim.complex_engine`).
 - No Outside Views, No Own Player Views: no outside view of the own aircraft (F2, F3); No
   Aircraft Views: no view of other aircraft (F8). Done.
+- No Enemy Views, No Friendly Views (`isValidViewActor`): F8 passes over the AI aircraft of
+  the other side, resp. of the own side (and over aircraft already gone). Remote players are
+  not filtered yet; No Sea Unit Views has nothing to act on, as OpenIL2 has no ship views.
 - No Speed Bar: the speed bar text is not drawn. Done.
 - No Icons off: aircraft get icons. OpenIL2 marks the enemy aircraft (the dogfight's markers),
   always with `--mark-enemies`. Done.
@@ -99,7 +102,7 @@ What the runtime does with each flag, and what OpenIL2 does so far:
 - Rocket Spread and Realistic Bombsights: no code in this version reads Rocket Spread; the
   bombsight flag is read only by the bombers' sight code, which OpenIL2 does not run.
 - Not yet: padlock, map icons, No Instant
-  Success, Realistic Navigation Instruments, Shared Kills, Clouds, the per-kind view flags.
+  Success, Realistic Navigation Instruments, Shared Kills, Clouds.
 
 ## Flight model flags (`RealFlightModel`)
 They act on the player's aircraft only (the AI flies its own flight model).

@@ -1650,7 +1650,13 @@ impl Game {
             KeyCode::F8 => {
                 let n = self.traffic.as_ref().map_or(0, |t| t.planes.len())
                     + self.net.as_ref().map_or(0, |n| n.remotes.len());
-                self.view_target = (self.view_target + 1) % (n + 1);
+                // The next aircraft the difficulty lets us look at (`isValidViewActor`).
+                loop {
+                    self.view_target = (self.view_target + 1) % (n + 1);
+                    if self.view_target == 0 || self.may_view(self.view_target - 1) {
+                        break;
+                    }
+                }
                 if self.view_target != 0 {
                     self.in_cockpit = false;
                 }
@@ -2534,6 +2540,24 @@ impl Game {
 
     /// The aircraft the external view follows instead of ours (F8): AI aircraft, then other
     /// pilots' aircraft; with its name.
+    /// Whether aircraft `i` (AI aircraft first, then remote players) may be viewed: not with No
+    /// Enemy Views if it's an enemy, nor No Friendly Views if a friend; never once removed.
+    fn may_view(&self, i: usize) -> bool {
+        use difficulty::Flag::*;
+        let planes = self.traffic.as_ref().map_or(&[][..], |t| &t.planes[..]);
+        let army = match planes.get(i) {
+            Some(p) if p.removed => return false,
+            Some(p) => Some(p.army),
+            None => None,
+        };
+        let Some(army) = army else {
+            return true;
+        };
+        let enemy = army != self.player_army;
+        !(enemy && self.difficulty.has(NoEnemyViews)
+            || !enemy && self.difficulty.has(NoFriendlyViews))
+    }
+
     fn view_focus(&self) -> Option<(&Sim, String)> {
         let i = self.view_target.checked_sub(1)?;
         let planes = self.traffic.as_ref().map_or(&[][..], |t| &t.planes[..]);
