@@ -84,7 +84,11 @@ They act on the player's aircraft only (the AI flies its own flight model).
   20 m/s forward airflow the yaw rate gains the sideslip angle (degrees) times the step.
 - Torque & Gyro Effects off: the propeller swirl's side component (`addVside`) is left out of
   the wing halves' and the tail's flow, and the engines' gyroscopic moment is not added.
-  (OpenIL2 has no gyroscopic moment yet.)
+  On, the player's aircraft feels each piston engine's propeller as a gyroscope
+  (`Motor.getEngineGyro`): the moment is the body rotation rate crossed with (I·ω·reduction,
+  0, 0), I = PropMass·diameter²·0.083, the sign flipped for right-hand propellers, scaled in a
+  stall by (1 − 0.2·(α − α_crit), at least 0.2) over the turbulence factor. AI aircraft never
+  feel it.
 - Flutter: on, beyond the allowed speed parts flutter off and above 310 m/s indicated, or with
   an excessive aerodynamic force, the airframe fails ("CF"); off, none of it.
 - G Limits: on, the limit load follows the mass (`ReferenceForce` over the full mass, less the
