@@ -98,7 +98,7 @@ What the runtime does with each flag, and what OpenIL2 does so far:
   `diffCur` field from the flight's difficulty (`difficulty::WORLD`). Done.
 - Rocket Spread and Realistic Bombsights: no code in this version reads Rocket Spread; the
   bombsight flag is read only by the bombers' sight code, which OpenIL2 does not run.
-- Not yet: padlock, map icons, Realistic Pilot Vulnerability, No Instant
+- Not yet: padlock, map icons, No Instant
   Success, Realistic Navigation Instruments, Shared Kills, Clouds, the per-kind view flags.
 
 ## Flight model flags (`RealFlightModel`)
