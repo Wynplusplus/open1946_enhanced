@@ -165,3 +165,30 @@ fire their groups as before, whatever is selected.
   K weapon 4, T wing fold, Y hook, P canopy, D bomb bay, F1 cockpit, F2 outside, F3 chase, F8
   next aircraft, \` chat; OpenIL2's own commands: F4 mouse aim, F7 flight assist, Tab next
   weapon group, C free look, Backspace fly again.
+
+## Engine selection
+Multi-engined aircraft (`[Aircraft] Type`, the FM's `Scheme`, above 1) have a selection of the
+engines the pilot's engine controls act on (`EnginesInterface.bCurControl`), all at first. The
+throttle, propeller pitch, mixture, magnetos, radiator and the engine start/stop key reach the
+selected engines only; an unselected engine keeps its last setting (its throttle stays where it
+was when it was deselected). The levers' current state, for the keys that step them, is the first
+selected engine's.
+
+Commands (`AircraftHotKeys` 90–110, none bound by default; OpenIL2 gives them the spare
+canonical keys F15–F29): EngineSelectAll, EngineSelectNone, EngineSelectLeft, EngineSelectRight
+(only that side's engines), EngineSelect1–4 (only that engine), EngineToggleAll,
+EngineToggleLeft, EngineToggleRight (flip each engine's selection), EngineToggle1–4. The sides
+(`getSublist`): layouts 2 and 3 left 0, right 1; 4 left 0–1, right 2–3; 5 left 0–1, right 3–4;
+6 left 0, right 2; 7 left 0–2, right 3–5. Single-engined aircraft ignore them; a numbered
+command for an engine the aircraft lacks does nothing.
+
+## Control log (`HUD.log`)
+Controls report their new state in a three-line log: the text of `i18n/hud_log` under the
+control's key, right-aligned at 95 % of the screen's width, the newest line lowest, the three
+slots counting down from 55 % of the height (fewer lines sit lower). A line lives 10 s and fades
+from white to blue over its first 5 s; a fourth pushes out the oldest. Nothing is logged while a
+track plays. OpenIL2 logs: gear (GearUp/GearDown, retractable gear only), flaps (FlapsRaised,
+FlapsCombat at 0.2, FlapsTakeOff at 0.33, FlapsLanding), radiator (RadiatorOFF for automatic,
+RadiatorControl*n* for tenths open), automatic pitch (PropAutoPitch), magnetos
+(MagnetoSetup0–3), dive brake (DivebrakeON/OFF), tailwheel lock (TailwheelLockON/OFF) and the
+engine selection commands (EngineSelect…, EngineSelect*n*OFF, EngineToggle…).

@@ -69,7 +69,10 @@ What the runtime does with each flag, and what OpenIL2 does so far:
 - No Icons off: aircraft get icons. OpenIL2 marks the enemy aircraft (the dogfight's markers),
   always with `--mark-enemies`. Done.
 - The flight model's flags: see "Flight model flags".
-- Not yet: Separate Engine Start, Realistic Gunnery, Bomb Fuzes, Fragile Torpedoes, Rocket
+- Separate Engine Start: the engine key (`AIRCRAFT_TOGGLE_ENGINE`) does nothing when several
+  engines are selected and the first of them is stopped: each engine is started on its own
+  (docs/behavior/controls.md "Engine selection"). Done.
+- Not yet: Realistic Gunnery, Bomb Fuzes, Fragile Torpedoes, Rocket
   Spread, Realistic Bombsights, padlock, map icons, Realistic Pilot Vulnerability, No Instant
   Success, Realistic Navigation Instruments, Shared Kills, Clouds, the per-kind view flags.
 

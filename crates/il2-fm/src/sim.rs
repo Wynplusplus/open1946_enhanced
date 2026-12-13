@@ -125,6 +125,12 @@ pub struct Sim {
     /// Elevator before the high-speed neutral shift.
     ev: f64,
     pub engines: Vec<EngineState>,
+    /// The engines the pilot's engine controls act on (`EI.bCurControl`); all at first.
+    pub selected: Vec<bool>,
+    /// Each engine's throttle: it follows the lever while the engine is selected.
+    pub engine_throttle: Vec<f64>,
+    /// Difficulty Separate Engine Start: several stopped engines can't be started at once.
+    pub separate_start: bool,
     /// Control surface positions (lagged inputs).
     pub ct: Inputs,
     wing: Polar,
@@ -172,9 +178,52 @@ impl Sim {
             vmax_h: self.ac.vmax_h,
             overheat: false,
         };
-        for (p, st) in self.ac.engines.iter().zip(&mut self.engines) {
+        // `EI.toggle` acts on the selected engines; with Separate Engine Start, not on several
+        // when the first of them is stopped.
+        let first = self.selected.iter().position(|&s| s);
+        let n = self.selected.iter().filter(|&&s| s).count();
+        if self.separate_start && n > 1 && first.is_some_and(|i| self.engines[i].stage == 0) {
+            return;
+        }
+        for ((p, st), _) in self
+            .ac
+            .engines
+            .iter()
+            .zip(&mut self.engines)
+            .zip(&self.selected)
+            .filter(|(_, &s)| s)
+        {
             st.toggle(p, &env);
         }
+    }
+
+    /// The engines of one side (`EI.getSublist`): 1 left, 2 right, by the layout.
+    pub fn engine_side(&self, side: u8) -> &'static [usize] {
+        match (self.ac.scheme, side) {
+            (2 | 3, 1) | (6, 1) => &[0],
+            (2 | 3, 2) => &[1],
+            (4 | 5, 1) => &[0, 1],
+            (4, 2) => &[2, 3],
+            (5, 2) => &[3, 4],
+            (6, 2) => &[2],
+            (7, 1) => &[0, 1, 2],
+            (7, 2) => &[3, 4, 5],
+            _ => &[],
+        }
+    }
+
+    /// The first selected engine (`EI.getFirstSelected`), whose levers the controls show.
+    pub fn first_selected(&self) -> Option<&EngineState> {
+        self.engines
+            .iter()
+            .zip(&self.selected)
+            .find(|(_, &s)| s)
+            .map(|(e, _)| e)
+    }
+
+    /// Engine selection is for multi-engined aircraft only (`Scheme` above 1).
+    pub fn multi_engine(&self) -> bool {
+        self.ac.scheme > 1
     }
 
     /// Starts or stops engine `i` alone (the AI starts its engines one by one).
@@ -194,14 +243,26 @@ impl Sim {
 
     /// Sets the propeller lever (0..1), or `None` for automatic.
     pub fn set_prop(&mut self, l: Option<f64>) {
-        for st in self.engines.iter_mut().filter(|st| !st.prop_lever_cut) {
+        for (st, _) in self
+            .engines
+            .iter_mut()
+            .zip(&self.selected)
+            .filter(|(st, &s)| s && !st.prop_lever_cut)
+        {
             st.prop_manual = l;
         }
     }
 
     /// Moves every engine's mixture lever by `d` (0..1.2; 1 is normal).
     pub fn change_mix(&mut self, d: f64) {
-        for (p, st) in self.ac.engines.iter().zip(&mut self.engines) {
+        for ((p, st), _) in self
+            .ac
+            .engines
+            .iter()
+            .zip(&mut self.engines)
+            .zip(&self.selected)
+            .filter(|(_, &s)| s)
+        {
             let v = st.mix + d;
             st.set_mix(p, v);
         }
@@ -209,7 +270,14 @@ impl Sim {
 
     /// Next magneto setting (both → left → right → off → both).
     pub fn cycle_magneto(&mut self) {
-        for (p, st) in self.ac.engines.iter().zip(&mut self.engines) {
+        for ((p, st), _) in self
+            .ac
+            .engines
+            .iter()
+            .zip(&mut self.engines)
+            .zip(&self.selected)
+            .filter(|(_, &s)| s)
+        {
             let next = match st.magneto {
                 3 => 1,
                 1 => 2,
@@ -222,7 +290,12 @@ impl Sim {
 
     /// Sets the radiator flaps (0..1), or `None` for automatic.
     pub fn set_radiator(&mut self, r: Option<f64>) {
-        for st in &mut self.engines {
+        for (st, _) in self
+            .engines
+            .iter_mut()
+            .zip(&self.selected)
+            .filter(|(_, &s)| s)
+        {
             st.radiator_manual = r;
         }
     }
@@ -275,7 +348,7 @@ impl Sim {
         let structure = crate::damage::Structure::new(&ac);
         let systems = crate::systems::Systems::for_aircraft(&ac);
         // In flight, blades start at their working pitch for the airspeed (no windmilling overspeed).
-        let engines = ac
+        let engines: Vec<EngineState> = ac
             .engines
             .iter()
             .map(|p| {
@@ -289,6 +362,9 @@ impl Sim {
             })
             .collect();
         Sim {
+            selected: vec![true; engines.len()],
+            engine_throttle: vec![0.0; engines.len()],
+            separate_start: false,
             engines,
             vel: ori * DVec3::new(speed, 0.0, 0.0),
             ac,
@@ -533,8 +609,22 @@ impl Sim {
         let mut thrust = 0.0;
         let mut torque = 0.0;
         let throttle = self.ct.throttle;
+        // `EI.setThrottle`: the selected engines take the lever, the others keep theirs.
+        for (t, _) in self
+            .engine_throttle
+            .iter_mut()
+            .zip(&self.selected)
+            .filter(|(_, &s)| s)
+        {
+            *t = throttle;
+        }
         let (mut burn, mut burn_nitro) = (0.0, 0.0);
-        for (p, st) in ac.engines.iter().zip(&mut self.engines) {
+        for ((p, st), &throttle) in ac
+            .engines
+            .iter()
+            .zip(&mut self.engines)
+            .zip(&self.engine_throttle)
+        {
             // OpenIL2 control mapping: a rocket booster fires while the throttle is in the boost range.
             let (t, fuel_left) = match p.kind {
                 EngineKind::RocketBoost => {

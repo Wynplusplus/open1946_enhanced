@@ -1183,6 +1183,8 @@ struct Game {
     wind_rng: weapons::Rng,
     /// The mission's time of day at the start, hours.
     start_hour: f64,
+    /// `i18n/hud_log`: the control log's texts.
+    hud_log: std::collections::HashMap<String, String>,
     devicelink: Option<devicelink::DeviceLink>,
     recorder: Option<track::Recorder>,
     net: Option<net::Net>,
@@ -1400,6 +1402,95 @@ fn key_axis(cur: f64, neg: bool, pos: bool, dt: f64) -> f64 {
 }
 
 impl Game {
+    /// `HUD.log`: a control's message from `i18n/hud_log` (not while a track plays).
+    fn log(&mut self, key: &str) {
+        if self.playback.is_some() {
+            return;
+        }
+        let text = self
+            .hud_log
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| key.to_owned());
+        self.hud.log(0, text);
+    }
+
+    /// The engine selection commands (`AircraftHotKeys` 90–110), on F15…F29: select all,
+    /// none, left, right, engine 1–4; toggle all, left, right, engine 1–4.
+    fn engine_select(&mut self, code: KeyCode) {
+        let n = self.sim.engines.len();
+        let only = |sim: &mut Sim, list: &[usize]| {
+            sim.selected.iter_mut().for_each(|s| *s = false);
+            for &i in list {
+                if let Some(s) = sim.selected.get_mut(i) {
+                    *s = true;
+                }
+            }
+        };
+        let flip = |sim: &mut Sim, list: &[usize]| {
+            for &i in list {
+                if let Some(s) = sim.selected.get_mut(i) {
+                    *s = !*s;
+                }
+            }
+        };
+        let all: Vec<usize> = (0..n).collect();
+        let key = match code {
+            KeyCode::F15 => {
+                only(&mut self.sim, &all);
+                "EngineSelectAll".to_owned()
+            }
+            KeyCode::F16 => {
+                only(&mut self.sim, &[]);
+                "EngineSelectNone".to_owned()
+            }
+            KeyCode::F17 | KeyCode::F18 => {
+                let left = code == KeyCode::F17;
+                let list = self.sim.engine_side(if left { 1 } else { 2 });
+                only(&mut self.sim, list);
+                if left {
+                    "EngineSelectLeft"
+                } else {
+                    "EngineSelectRight"
+                }
+                .to_owned()
+            }
+            KeyCode::F19 | KeyCode::F20 | KeyCode::F21 | KeyCode::F22 => {
+                let i = code as usize - KeyCode::F19 as usize;
+                if i >= n {
+                    return;
+                }
+                only(&mut self.sim, &[i]);
+                format!("EngineSelect{}", i + 1)
+            }
+            KeyCode::F23 => {
+                flip(&mut self.sim, &all);
+                "EngineToggleAll".to_owned()
+            }
+            KeyCode::F24 | KeyCode::F25 => {
+                let left = code == KeyCode::F24;
+                let list = self.sim.engine_side(if left { 1 } else { 2 });
+                flip(&mut self.sim, list);
+                if left {
+                    "EngineToggleLeft"
+                } else {
+                    "EngineToggleRight"
+                }
+                .to_owned()
+            }
+            _ => {
+                let i = code as usize - KeyCode::F26 as usize;
+                if i >= n {
+                    return;
+                }
+                flip(&mut self.sim, &[i]);
+                let on = self.sim.selected[i];
+                format!("EngineSelect{}{}", i + 1, if on { "" } else { "OFF" })
+            }
+        };
+        self.log(&key);
+    }
+
     /// Turns mouse aim on (target where the nose points, cursor captured, outside view) or off.
     fn set_mouse_aim(&mut self, on: bool) {
         self.mouse_aim = on;
@@ -1545,8 +1636,21 @@ impl Game {
                     .map_or("own aircraft".to_owned(), |(_, name)| name);
                 self.hud.message(format!("View: {who}"));
             }
-            KeyCode::KeyF => self.inputs.flaps = self.sim.flap_step(self.inputs.flaps, true),
-            KeyCode::KeyV => self.inputs.flaps = self.sim.flap_step(self.inputs.flaps, false),
+            KeyCode::KeyF | KeyCode::KeyV => {
+                let f = self.sim.flap_step(self.inputs.flaps, code == KeyCode::KeyF);
+                if f != self.inputs.flaps {
+                    self.log(if f < 0.01 {
+                        "FlapsRaised"
+                    } else if f <= 0.21 {
+                        "FlapsCombat"
+                    } else if f <= 0.34 {
+                        "FlapsTakeOff"
+                    } else {
+                        "FlapsLanding"
+                    });
+                }
+                self.inputs.flaps = f;
+            }
             KeyCode::Comma => self.sim.trim(1, -1.0),
             KeyCode::Period => self.sim.trim(1, 1.0),
             KeyCode::BracketLeft => self.sim.trim(0, -1.0),
@@ -1558,35 +1662,69 @@ impl Game {
                 let at_airfield = s.on_ground && s.vel.length() < 1.0;
                 self.sim.toggle_engines(at_airfield);
             }
+            // Engine selection (`EngineSelect…`, `EngineToggle…`), for multi-engined aircraft.
+            KeyCode::F15
+            | KeyCode::F16
+            | KeyCode::F17
+            | KeyCode::F18
+            | KeyCode::F19
+            | KeyCode::F20
+            | KeyCode::F21
+            | KeyCode::F22
+            | KeyCode::F23
+            | KeyCode::F24
+            | KeyCode::F25
+            | KeyCode::F26
+            | KeyCode::F27
+            | KeyCode::F28
+            | KeyCode::F29
+                if self.sim.multi_engine() =>
+            {
+                self.engine_select(code);
+            }
             KeyCode::Backspace if self.refly.is_some() => self.fly_again(),
             KeyCode::KeyR => {
                 // Radiator: automatic, then 1/3, 2/3, fully open, then automatic again.
-                let next = match self.sim.engines.first().and_then(|e| e.radiator_manual) {
+                let next = match self.sim.first_selected().and_then(|e| e.radiator_manual) {
                     None => Some(1.0 / 3.0),
                     Some(r) if r < 0.9 => Some((r + 1.0 / 3.0).min(1.0)),
                     Some(_) => None,
                 };
                 self.sim.set_radiator(next);
+                self.log(&match next {
+                    None => "RadiatorOFF".to_owned(),
+                    Some(r) => format!("RadiatorControl{}", (r * 10.0) as i32),
+                });
             }
             KeyCode::KeyO => {
                 let auto = self
                     .sim
-                    .engines
-                    .first()
+                    .first_selected()
                     .is_none_or(|e| e.prop_manual.is_none());
                 self.sim.set_prop(if auto { Some(1.0) } else { None });
+                if !auto {
+                    self.log("PropAutoPitch");
+                }
             }
             KeyCode::KeyQ | KeyCode::KeyE => {
                 let cur = self
                     .sim
-                    .engines
-                    .first()
+                    .first_selected()
                     .and_then(|e| e.prop_manual)
                     .unwrap_or(1.0);
                 let d = if code == KeyCode::KeyQ { -0.05 } else { 0.05 };
                 self.sim.set_prop(Some((cur + d).clamp(0.0, 1.0)));
             }
-            KeyCode::KeyL => self.inputs.tail_lock = !self.inputs.tail_lock,
+            KeyCode::KeyL => {
+                self.inputs.tail_lock = !self.inputs.tail_lock;
+                if self.sim.ac.controls.tailwheel_lock {
+                    self.log(if self.inputs.tail_lock {
+                        "TailwheelLockON"
+                    } else {
+                        "TailwheelLockOFF"
+                    });
+                }
+            }
             KeyCode::KeyY => self.inputs.arrestor = 1.0 - self.inputs.arrestor.round(),
             KeyCode::KeyT => self.inputs.wing_fold = 1.0 - self.inputs.wing_fold.round(),
             KeyCode::KeyP if self.sim.ac.controls.canopy => {
@@ -1603,11 +1741,32 @@ impl Game {
             }
             KeyCode::KeyJ => self.sim.change_mix(-0.05),
             KeyCode::KeyH => self.sim.change_mix(0.05),
-            KeyCode::KeyM => self.sim.cycle_magneto(),
-            KeyCode::KeyN => {
-                self.inputs.airbrake = if self.inputs.airbrake > 0.5 { 0.0 } else { 1.0 }
+            KeyCode::KeyM => {
+                self.sim.cycle_magneto();
+                if let Some(m) = self.sim.first_selected().map(|e| e.magneto) {
+                    self.log(&format!("MagnetoSetup{m}"));
+                }
             }
-            KeyCode::KeyG => self.inputs.gear = if self.inputs.gear > 0.5 { 0.0 } else { 1.0 },
+            KeyCode::KeyN => {
+                self.inputs.airbrake = if self.inputs.airbrake > 0.5 { 0.0 } else { 1.0 };
+                if self.sim.ac.controls.airbrake {
+                    self.log(if self.inputs.airbrake > 0.5 {
+                        "DivebrakeON"
+                    } else {
+                        "DivebrakeOFF"
+                    });
+                }
+            }
+            KeyCode::KeyG => {
+                self.inputs.gear = if self.inputs.gear > 0.5 { 0.0 } else { 1.0 };
+                if self.sim.ac.controls.retractable {
+                    self.log(if self.inputs.gear > 0.5 {
+                        "GearDown"
+                    } else {
+                        "GearUp"
+                    });
+                }
+            }
             KeyCode::Digit0 => self.inputs.throttle = 1.0,
             // Boost: throttle to 110 % where allowed, and the WEP switch.
             KeyCode::KeyW => {
@@ -2399,6 +2558,22 @@ impl Game {
         {
             if !self.paused && self.clock >= t && self.clock - dt < t {
                 self.set_paused(true);
+            }
+        }
+        // Tests: press keys at given flight times, `IL2_KEYS_AT="2:KeyG,3.5:F15"` (winit names).
+        if let Ok(v) = std::env::var("IL2_KEYS_AT") {
+            for item in v.split(',') {
+                let Some((t, name)) = item.split_once(':') else {
+                    continue;
+                };
+                let Ok(t) = t.trim().parse::<f64>() else {
+                    continue;
+                };
+                if self.clock >= t && self.clock - dt < t {
+                    if let Some(code) = bindings::key_from_debug(name.trim()) {
+                        self.press_key(code);
+                    }
+                }
             }
         }
         if self.playback.is_some() {
@@ -4399,6 +4574,7 @@ fn main() {
     // complex engine management, leaves it to the engine).
     sim.complex_engine = !args.easy_engine && diff.has(difficulty::Flag::ComplexEManagement);
     sim.engine_overheat = diff.has(difficulty::Flag::EngineOverheat);
+    sim.separate_start = diff.has(difficulty::Flag::SeparateEStart);
     sim.realism = il2_fm::sim::Realism {
         stalls: diff.has(difficulty::Flag::StallsSpins),
         torque: diff.has(difficulty::Flag::TorqueGyro),
@@ -4812,6 +4988,7 @@ fn main() {
         wind: wind.clone(),
         wind_rng: weapons::Rng::new(0x3157),
         start_hour: time_of_day,
+        hud_log: menu::properties_vfs(&vfs, "i18n/hud_log", &menu::language()),
         devicelink: devicelink::DeviceLink::open(&args.root, args.devicelink),
         recorder: args.record.as_ref().and_then(|p| {
             let options = record_options();
@@ -5608,4 +5785,49 @@ fn survey(vfs: &il2_vfs::Vfs, fms: &il2_data::FlightModels) {
 fn fail(e: impl std::fmt::Display) -> ! {
     eprintln!("error: {e}");
     std::process::exit(1)
+}
+
+#[cfg(test)]
+mod engine_select_tests {
+    use il2_fm::sim::{Inputs, Sim};
+
+    /// A twin: only the selected engine follows the throttle, the sides follow the layout,
+    /// and Separate Engine Start refuses to start both stopped engines at once.
+    #[test]
+    fn selection_and_separate_start() {
+        let Ok(root) = std::env::var("IL2_ROOT") else {
+            return;
+        };
+        let vfs = il2_vfs::Vfs::open_install(std::path::Path::new(&root)).unwrap();
+        let fms = il2_data::FlightModels::open(&vfs).unwrap();
+        let ac = crate::world::load_aircraft_with(&vfs, &fms, "air.A_20C", false)
+            .unwrap()
+            .fm;
+        let mut sim = Sim::new(
+            ac,
+            glam::DVec3::new(0.0, 0.0, 1000.0),
+            glam::DQuat::IDENTITY,
+            100.0,
+        );
+        assert!(sim.multi_engine());
+        assert_eq!(sim.engine_side(1), &[0]);
+        assert_eq!(sim.engine_side(2), &[1]);
+        sim.selected = vec![true, false];
+        let flat = |_: f64, _: f64| 0.0;
+        let i = Inputs {
+            throttle: 0.8,
+            ..Default::default()
+        };
+        sim.tick(&i, &flat);
+        assert_eq!(sim.engine_throttle, vec![0.8, 0.0]);
+
+        sim.set_engines_cold();
+        sim.separate_start = true;
+        sim.selected = vec![true, true];
+        sim.toggle_engines(true);
+        assert!(sim.engines.iter().all(|e| e.stage == 0));
+        sim.selected = vec![true, false];
+        sim.toggle_engines(true);
+        assert!(sim.engines[0].stage > 0 && sim.engines[1].stage == 0);
+    }
 }

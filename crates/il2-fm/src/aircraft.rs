@@ -202,6 +202,9 @@ pub struct Aircraft {
     pub tank_parts: [Option<usize>; 4],
     pub engine_parts: Vec<Option<usize>>,
     pub scheme1: bool,
+    /// `[Aircraft] Type`, the engine layout (`FM.Scheme`): 0 and 1 single-engined, 2–3 two
+    /// engines, 4 four, 5 five, 6 three, 7 six.
+    pub scheme: i32,
 }
 
 fn num(f: &SectFile, s: &'static str, k: &'static str) -> Result<f64, Error> {
@@ -290,6 +293,7 @@ impl Aircraft {
             tank_parts: [None; 4],
             engine_parts: Vec::new(),
             scheme1: false,
+            scheme: 0,
         }
     }
 
@@ -477,6 +481,7 @@ impl Aircraft {
             tank_parts: [None; 4],
             engine_parts: Vec::new(),
             scheme1: false,
+            scheme,
         })
     }
 

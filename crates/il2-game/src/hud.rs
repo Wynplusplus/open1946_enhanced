@@ -24,6 +24,8 @@ pub struct Hud {
     line: f32,
     /// Timed messages (text, seconds left).
     messages: Vec<(String, f64)>,
+    /// The control log (`HUD.log`): at most 3 lines (id, text, age in seconds), oldest first.
+    log: Vec<(u32, String, f64)>,
     /// A line being typed (multiplayer chat), shown under the messages.
     pub prompt: Option<String>,
     pub atlas: Option<Image>,
@@ -38,6 +40,7 @@ impl Hud {
             solid_scale: [1.0, 1.0],
             line: PX,
             messages: Vec::new(),
+            log: Vec::new(),
             prompt: None,
             atlas: None,
             verts: Vec::new(),
@@ -121,6 +124,22 @@ impl Hud {
         if self.messages.len() > 6 {
             self.messages.remove(0);
         }
+    }
+
+    /// `HUD.log`: a control's message. A non-zero `id` replaces the newest line when that came
+    /// from the same id; with three lines the oldest goes.
+    pub fn log(&mut self, id: u32, text: impl Into<String>) {
+        let text = text.into();
+        if id != 0 {
+            if let Some(last) = self.log.last_mut().filter(|l| l.0 == id) {
+                *last = (id, text, 0.0);
+                return;
+            }
+        }
+        if self.log.len() >= 3 {
+            self.log.remove(0);
+        }
+        self.log.push((id, text, 0.0));
     }
 
     fn quad(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, uv: [f32; 4], color: [f32; 4]) {
@@ -559,6 +578,20 @@ impl Hud {
         }
         if let Some(p) = self.prompt.clone() {
             self.text(12.0, y, &format!("Say: {p}_"), [0.6, 0.9, 1.0, 1.0]);
+        }
+        // The log: right-aligned at 95 % of the width, the newest line lowest, the slots from
+        // 55 % of the height down; each lives 10 s, white fading to blue over its first 5.
+        for l in &mut self.log {
+            l.2 += dt;
+        }
+        self.log.retain(|l| l.2 < 10.0);
+        let n = self.log.len();
+        let log: Vec<(String, f64)> = self.log.iter().map(|l| (l.1.clone(), l.2)).collect();
+        for (i, (t, age)) in log.into_iter().enumerate() {
+            let y = h * 0.55 + (3 + i - n) as f32 * self.line;
+            let k = ((5.0 - age) / 5.0).clamp(0.0, 1.0) as f32;
+            let x = w * 0.95 - self.text_width(&t);
+            self.text(x, y, &t, [k, k, 1.0, 1.0]);
         }
         if sight {
             let (cx, cy) = (w * 0.5, h * 0.5);

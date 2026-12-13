@@ -74,6 +74,22 @@ pub const CMDS: &[Cmd] = &[
     cmd!("pilot", "AIRCRAFT_TRIM_R_MINUS", Semicolon),
     cmd!("pilot", "AIRCRAFT_TRIM_R_PLUS", Quote),
     cmd!("pilot", "AIRCRAFT_TOGGLE_ENGINE", KeyI),
+    // Engine selection: no keys by default (`users/default.ini` binds none).
+    cmd!("pilot", "EngineSelectAll", F15, []),
+    cmd!("pilot", "EngineSelectNone", F16, []),
+    cmd!("pilot", "EngineSelectLeft", F17, []),
+    cmd!("pilot", "EngineSelectRight", F18, []),
+    cmd!("pilot", "EngineSelect1", F19, []),
+    cmd!("pilot", "EngineSelect2", F20, []),
+    cmd!("pilot", "EngineSelect3", F21, []),
+    cmd!("pilot", "EngineSelect4", F22, []),
+    cmd!("pilot", "EngineToggleAll", F23, []),
+    cmd!("pilot", "EngineToggleLeft", F24, []),
+    cmd!("pilot", "EngineToggleRight", F25, []),
+    cmd!("pilot", "EngineToggle1", F26, []),
+    cmd!("pilot", "EngineToggle2", F27, []),
+    cmd!("pilot", "EngineToggle3", F28, []),
+    cmd!("pilot", "EngineToggle4", F29, []),
     cmd!("pilot", "AIRCRAFT_POWER_PLUS_5", PageUp, [PageUp, Equal]),
     cmd!(
         "pilot",
@@ -448,4 +464,11 @@ mod tests {
         assert_eq!(o.translate(KeyCode::Enter), Some(KeyCode::F14));
         assert_eq!(key_from_name("Underscore"), Some(KeyCode::Minus));
     }
+}
+
+/// A key by its winit name (`KeyG`, `F15`, `Digit1`), for test scripts.
+pub fn key_from_debug(name: &str) -> Option<KeyCode> {
+    CMDS.iter()
+        .flat_map(|c| std::iter::once(c.canon).chain(c.defaults.iter().copied()))
+        .find(|k| format!("{k:?}") == name)
 }
