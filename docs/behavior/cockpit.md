@@ -161,3 +161,12 @@ by 40 % per update. The head also turns: azimuth 6·Py, tangage 6·Pz − 212.5�
 azimuth), roll 60·Py − 212.5·Py·cos(head azimuth), each with jitter of ±0.31·level (roll
 ±0.54·level) — the jitter also without Head Shake when only Wind & Turbulence is on. (The
 original also shakes the head in cloud with Wind & Turbulence; OpenIL2 has no cloud fog yet.)
+
+## Padlock (`PadlockView`, `Selector.look`, `HookPilot.padlockSet`)
+In the cockpit the padlock key locks the head onto an enemy aircraft: of those within 3 km, the one
+nearest the view's direction and within half the field of view (45°); pressed again it lets go and the
+head looks ahead. PadlockViewNext moves to the next such aircraft by angle. While locked the head turns
+to the aircraft as far as it can (±150° around, −35°…+80° up and down); out of that reach, or once the
+aircraft is gone, for 4 s in all, the lock ends. Not with the difficulty's No Padlock. OpenIL2 puts
+PadlockView on F6 (the original's F4 is OpenIL2's mouse aim) and leaves PadlockViewNext unbound (U fires
+a weapon group); friend and ground padlocks are not ported, nor the original's easing of the head.

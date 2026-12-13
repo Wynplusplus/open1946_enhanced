@@ -1246,6 +1246,9 @@ struct Game {
     view_target: usize,
     exit_at_end: bool,
     head: (f64, f64),
+    /// Padlock (`HookPilot`): the AI aircraft the head follows, and how long (s) it has been
+    /// out of the head's reach or gone.
+    padlock: Option<(usize, f64)>,
     view: view::WorldView,
     env: il2_render::Environment,
     combat: Combat,
@@ -1622,6 +1625,68 @@ impl Game {
         self.audio.volume = setup::Setup::load(&menu::data_dir()).volume();
     }
 
+    /// `Selector.look`: the enemy aircraft within 3 km nearest to the view's direction and
+    /// within half the field of view (45°); after `skip` when looking for the next.
+    fn padlock_pick(&self, skip: Option<usize>) -> Option<usize> {
+        let t = self.traffic.as_ref()?;
+        let eye = self.sim.pos;
+        let view = self.sim.ori
+            * DQuat::from_rotation_z(self.head.0)
+            * DQuat::from_rotation_y(-self.head.1)
+            * DVec3::X;
+        let mut c: Vec<(f64, usize)> = t
+            .planes
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                !p.removed
+                    && !p.sim.structure.destroyed
+                    && p.army != 0
+                    && p.army != self.player_army
+                    && p.sim.pos.distance(eye) <= 3000.0
+            })
+            .map(|(i, p)| (1.0 - view.dot((p.sim.pos - eye).normalize_or_zero()), i))
+            .filter(|(k, _)| *k <= 1.0 - 45f64.to_radians().cos())
+            .collect();
+        c.sort_by(|a, b| a.0.total_cmp(&b.0));
+        match skip {
+            Some(s) => {
+                let at = c.iter().position(|x| x.1 == s)?;
+                c.get((at + 1) % c.len()).map(|x| x.1)
+            }
+            None => c.first().map(|x| x.1),
+        }
+    }
+
+    /// Turns the head to the padlocked aircraft; out of reach (or gone) for 4 s, it lets go
+    /// (`padlockSet`).
+    fn padlock_step(&mut self, dt: f64) {
+        let Some((i, mut out)) = self.padlock else {
+            return;
+        };
+        let target = self
+            .traffic
+            .as_ref()
+            .and_then(|t| t.planes.get(i))
+            .filter(|p| !p.removed && !p.sim.structure.destroyed)
+            .map(|p| p.sim.pos);
+        let mut lost = target.is_none() || !self.in_cockpit;
+        if let Some(p) = target {
+            let d = self.sim.ori.inverse() * (p - self.sim.pos).normalize_or_zero();
+            let (yaw, pitch) = (d.y.atan2(d.x), d.z.clamp(-1.0, 1.0).asin());
+            let (cy, cp) = (yaw.clamp(-2.6, 2.6), pitch.clamp(-0.6, 1.4));
+            lost |= cy != yaw || cp != pitch;
+            self.head = (cy, cp);
+        }
+        out = if lost { out + dt } else { 0.0 };
+        if out > 4.0 {
+            self.padlock = None;
+            self.head = (0.0, 0.0);
+        } else {
+            self.padlock = Some((i, out));
+        }
+    }
+
     /// The window's size in pixels (1280×720 without one).
     fn window_size(&self) -> (f64, f64) {
         self.renderer
@@ -1750,6 +1815,19 @@ impl Game {
                 let s = &self.sim;
                 let at_airfield = s.on_ground && s.vel.length() < 1.0;
                 self.sim.toggle_engines(at_airfield);
+            }
+            // Padlock on the enemy aircraft nearest the view (again: off), or the next one.
+            KeyCode::F31 | KeyCode::F32 => {
+                if code == KeyCode::F31 && self.padlock.take().is_some() {
+                    self.head = (0.0, 0.0);
+                } else if !self.difficulty.has(difficulty::Flag::NoPadlock) && self.in_cockpit {
+                    let skip = if code == KeyCode::F32 {
+                        self.padlock.map(|p| p.0)
+                    } else {
+                        None
+                    };
+                    self.padlock = self.padlock_pick(skip).map(|i| (i, 0.0));
+                }
             }
             // Engine selection (`EngineSelect…`, `EngineToggle…`), for multi-engined aircraft.
             KeyCode::F15
@@ -2672,6 +2750,10 @@ impl Game {
         }
         if std::mem::take(&mut self.settings_closed) {
             self.close_settings();
+        }
+        if self.padlock.is_some() {
+            let dt = self.last.elapsed().as_secs_f64().min(0.1);
+            self.padlock_step(dt);
         }
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f64().min(0.25) * self.time_scale;
@@ -5298,6 +5380,7 @@ fn main() {
         start_hour: time_of_day,
         hud_log: menu::properties_vfs(&vfs, "i18n/hud_log", &menu::language()),
         head_motion: head_shake::Head::default(),
+        padlock: None,
         curves: curves::Curves::load(&pilots::pilot_dir()),
         curve_last: [0.0; 4],
         head_shake_on: diff.has(difficulty::Flag::HeadShake)

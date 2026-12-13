@@ -136,6 +136,9 @@ pub const CMDS: &[Cmd] = &[
     cmd!("aircraftView", "OutsideView", F2),
     cmd!("aircraftView", "OutsideViewFollow", F3),
     cmd!("aircraftView", "NextView", F8),
+    // Padlock: F6 (the original's F4 runs OpenIL2's mouse aim); the next target unbound.
+    cmd!("aircraftView", "PadlockView", F31, [F6]),
+    cmd!("aircraftView", "PadlockViewNext", F32, []),
     cmd!("misc", "pad", KeyM),
     cmd!("misc", "chat", Backquote),
     cmd!("openil2", "MouseAim", F4, "Mouse aim on/off"),

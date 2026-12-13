@@ -109,7 +109,8 @@ What the runtime does with each flag, and what OpenIL2 does so far:
   assister or assisted gets half the kill and half its score; off, there is no assister: the
   killer's kill is whole. (Shared Kills Historical, which limits sharing to some countries'
   aircraft, is not ported.) Done.
-- Not yet: padlock, Realistic Navigation Instruments (beyond the map pad), Clouds.
+- No Padlock: the padlock key does nothing (docs/behavior/cockpit.md "Padlock"). Done.
+- Not yet: Realistic Navigation Instruments (beyond the map pad), Clouds.
 
 ## Flight model flags (`RealFlightModel`)
 They act on the player's aircraft only (the AI flies its own flight model).
