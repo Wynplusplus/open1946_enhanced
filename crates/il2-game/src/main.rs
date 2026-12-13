@@ -5023,6 +5023,8 @@ fn main() {
     }
     if let Ok(mut b) = weapons::BALLISTICS.write() {
         b.realistic = diff.has(difficulty::Flag::RealisticGunnery);
+        b.fuzes = diff.has(difficulty::Flag::BombFuzes);
+        b.fragile = diff.has(difficulty::Flag::FragileTorps);
         b.wind = wind.clone().filter(|_| b.realistic);
     }
     let mut game = Game {

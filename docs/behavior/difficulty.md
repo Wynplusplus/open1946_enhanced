@@ -80,7 +80,18 @@ What the runtime does with each flag, and what OpenIL2 does so far:
   when on). For every bomb (the world's setting, `Ballistics`): off, no air forces act on a
   falling bomb; on together with Wind & Turbulence, a bomb faster than 35 m/s meets the air
   relative to the steady wind. Done.
-- Not yet: Bomb Fuzes, Fragile Torpedoes, Rocket
+- Bomb Fuzes (the world's setting, every bomb): a bomb striking before its fuze armed is a dud
+  (`Bomb.isArmed`). The fuze (`Fuze.selectFuze` with the default fuze type): SC 50s carry the
+  El.AZ 25 (armed 1 s after release), Parafrag 8s the M120 (2.5 s), every other bomb a generic
+  fuze armed after 1 s below 75 kg, 2 s from 75 kg. Torpedoes and rockets have none. (The
+  fuze-type choice and the El.AZ mode switch of the arming screen are not ported.) Done.
+- Fragile Torpedoes (aircraft's torpedoes, not parachute torpedoes): on entering the water a
+  torpedo breaks up when faster than its `impactSpeed` (m/s), or when its entry angle is above
+  `impactAngleMax`, below `impactAngleMin` (degrees) or within 8° of vertical; each value from
+  the nearest class in its chain, 1 without one. AI aircraft get 20 % more room (minimum ×0.8,
+  maximum and speed ×1.2). (The player's "broken"/"failed entry" messages are not shown yet.)
+  Done.
+- Not yet: Rocket
   Spread, Realistic Bombsights, padlock, map icons, Realistic Pilot Vulnerability, No Instant
   Success, Realistic Navigation Instruments, Shared Kills, Clouds, the per-kind view flags.
 

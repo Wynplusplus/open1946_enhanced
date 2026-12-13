@@ -519,6 +519,8 @@ fn ground_normal(field: &HeightField, x: f64, y: f64) -> DVec3 {
 #[derive(Clone, Debug)]
 pub struct OrdnanceSpec {
     pub name: String,
+    /// Seconds after release before the fuze is armed (Bomb Fuzes).
+    pub arm_time: f64,
     pub rocket: bool,
     pub mesh: Option<String>,
     pub mass: f64,
@@ -574,6 +576,12 @@ pub struct TorpedoSpec {
     /// entering the water, how much the turn rate drops a tick and its floor, and the way
     /// they turn (−1 left of their run, +1 right).
     pub circling: Option<Circling>,
+    /// Water entry limits with Fragile Torpedoes (`impactAngleMin`, `impactAngleMax` in
+    /// degrees, `impactSpeed` in m/s; 1 when the class chain gives none), and whether it is a
+    /// parachute torpedo (never fragile).
+    pub impact_angle: (f64, f64),
+    pub impact_speed: f64,
+    pub para: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -670,11 +678,32 @@ pub fn ordnance(classes: &il2_data::Classes, gun: &str) -> Option<OrdnanceSpec> 
             drop_altitude: num(&p, "dropAltitude", 50.0),
             turn_speed: 0.1,
             circling: None,
+            impact_angle: (1.0, 1.0),
+            impact_speed: 1.0,
+            para: false,
         })
         .map(|mut t| {
             // `Torpedo.surface` and `interpolateTick`.
             let line = classes.lineage(round);
             let is = |c: &str| line.iter().any(|l| l == c);
+            // `Property` values come from the nearest class in the chain that sets them.
+            let inherited = |k: &str| {
+                line.iter().find_map(|c| {
+                    match classes
+                        .class_properties(&format!("com.maddox.il2.objects.weapons.{c}"))
+                        .get(k)
+                    {
+                        Some(Value::Num(n)) => Some(*n),
+                        _ => None,
+                    }
+                })
+            };
+            t.impact_angle = (
+                inherited("impactAngleMin").unwrap_or(1.0),
+                inherited("impactAngleMax").unwrap_or(1.0),
+            );
+            t.impact_speed = inherited("impactSpeed").unwrap_or(1.0);
+            t.para = is("BombParaTorp");
             if is("BombTorpFFF1") {
                 t.turn_speed = 0.12;
                 t.circling = Some(Circling {
@@ -694,9 +723,23 @@ pub fn ordnance(classes: &il2_data::Classes, gun: &str) -> Option<OrdnanceSpec> 
             }
             t
         });
+    let line = classes.lineage(round);
+    // The fuze's arming time (`Fuze.selectFuze` with the default fuze type): SC 50 carries
+    // the El.AZ 25 (1 s), the Parafrag 8 the M120 (2.5 s), every other bomb a generic fuze of
+    // 1 s below 75 kg and 2 s from there.
+    let arm_time = if line.iter().any(|c| c == "BombSC50") {
+        1.0
+    } else if line.iter().any(|c| c == "BombParafrag8") {
+        2.5
+    } else if mass < 75.0 {
+        1.0
+    } else {
+        2.0
+    };
     let guided = classes.lineage(round).iter().any(|c| c == "RocketBomb");
     let fritz = classes.lineage(round).iter().any(|c| c == "RocketFritzX");
     Some(OrdnanceSpec {
+        arm_time,
         guided,
         fritz,
         name: gun.to_owned(),
@@ -933,11 +976,17 @@ fn kf(v: f64) -> f64 {
 /// bomb): Realistic Gunnery, and the wind bombs drift in when Wind & Turbulence is on too.
 pub struct Ballistics {
     pub realistic: bool,
+    /// Bomb Fuzes: a bomb striking before its fuze armed does not go off.
+    pub fuzes: bool,
+    /// Fragile Torpedoes: dropped too fast or at a bad angle, an aircraft's torpedo breaks up.
+    pub fragile: bool,
     pub wind: Option<il2_fm::wind::Wind>,
 }
 
 pub static BALLISTICS: std::sync::RwLock<Ballistics> = std::sync::RwLock::new(Ballistics {
     realistic: true,
+    fuzes: false,
+    fragile: false,
     wind: None,
 });
 
@@ -953,6 +1002,8 @@ pub fn fly(
     let world = BALLISTICS.read().ok();
     let realistic = world.as_ref().is_none_or(|w| w.realistic);
     let wind = world.as_ref().and_then(|w| w.wind.clone());
+    let fuzes = world.as_ref().is_some_and(|w| w.fuzes);
+    let fragile = world.as_ref().is_some_and(|w| w.fragile);
     drop(world);
     let mut i = 0;
     while i < projectiles.len() {
@@ -1070,6 +1121,34 @@ pub fn fly(
         };
         if let (Some(at), Some(_)) = (at, &sp.torpedo) {
             // A torpedo that meets the water runs on; on land or against an object it breaks up.
+            // With Fragile Torpedoes it also breaks if it entered too fast, too steep or too
+            // flat (`Torpedo.surface`; AI drops get 20 % more room).
+            let broken = sp.torpedo.as_ref().is_some_and(|t| {
+                if !fragile || t.para || p.owner == usize::MAX {
+                    return false;
+                }
+                let ai = p.owner != 0;
+                let (lo, hi, vmax) = if ai {
+                    (
+                        t.impact_angle.0 * 0.8,
+                        t.impact_angle.1 * 1.2,
+                        t.impact_speed * 1.2,
+                    )
+                } else {
+                    (t.impact_angle.0, t.impact_angle.1, t.impact_speed)
+                };
+                let speed = p.vel.length();
+                if speed > vmax {
+                    return true;
+                }
+                let sin = if speed > 0.001 { p.vel.z / speed } else { -1.0 };
+                let angle = sin.asin().abs().to_degrees();
+                angle > hi || sin < -0.99 || angle < lo
+            });
+            if broken {
+                projectiles.swap_remove(i);
+                continue;
+            }
             if hit_obj.is_none() && field.is_water(at.x, at.y) {
                 p.pos = at;
                 p.vel.z = 0.0;
@@ -1084,6 +1163,11 @@ pub fn fly(
             } else {
                 projectiles.swap_remove(i);
             }
+            continue;
+        }
+        // A bomb whose fuze had not armed is a dud (`Bomb.isArmed`).
+        if at.is_some() && fuzes && !sp.rocket && sp.torpedo.is_none() && p.t < sp.arm_time {
+            projectiles.swap_remove(i);
             continue;
         }
         if let (Some(at), true) = (at, p.delay > 0.0) {
