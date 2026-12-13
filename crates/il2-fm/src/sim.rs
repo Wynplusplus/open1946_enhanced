@@ -670,6 +670,8 @@ impl Sim {
             self.engines.iter().map(|e| e.radiator).sum::<f64>() / self.engines.len() as f64
         };
 
+        // How much of the propellers' gyroscopic moment acts: less in a stall (`var24`).
+        let mut gyro_k = 1.0;
         let (mut af, mut am, excessive_force, wtrue) = 'aero: {
             if self.ai {
                 let out = crate::ai_fm::ai_aero(&crate::ai_fm::AiAeroIn {
@@ -762,6 +764,7 @@ impl Sim {
                 other.z += 0.02 * s * ac.spin_cy_loss;
                 stalled.z -= 0.1 * s * ac.spin_cy_loss;
                 rudder_infl = 1.0 + 0.035 * turb;
+                gyro_k = (1.0 - 0.2 * (amax - crit)).max(0.2) / turb;
             } else {
                 self.spin_coeff -= 0.2 * dt;
             }
@@ -881,6 +884,17 @@ impl Sim {
         // Engine force and torque.
         af.x += thrust;
         am.x += torque;
+        // The propellers' gyroscopic moment (`Motor.getEngineGyro`: the body rate crossed with
+        // the propeller's angular momentum I·ω·reduction along x, opposite for right-hand
+        // propellers), for the player with Torque & Gyro Effects.
+        if self.realism.torque && !self.ai {
+            for (p, st) in self.ac.engines.iter().zip(&self.engines) {
+                if p.piston {
+                    let iw = DVec3::new(p.prop_i * st.w * p.reductor * p.direction, 0.0, 0.0);
+                    am += self.w.cross(iw) * gyro_k;
+                }
+            }
+        }
 
         self.wtrue = wtrue;
         // Per-step damping and rate limit.
