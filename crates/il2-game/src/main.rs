@@ -5566,7 +5566,10 @@ fn main() {
         if let Some(i) = img {
             art.push(("map2d".into(), i));
         }
-        for n in ["normfly", "takeoff", "landing", "gattack", "plane"] {
+        for n in [
+            "normfly", "takeoff", "landing", "gattack", "plane", "runaway", "front1", "front2",
+            "front3", "front4",
+        ] {
             if let Some(i) = briefing::icon_image(&game.vfs, n) {
                 art.push((format!("i_{n}"), i));
             }
@@ -5581,6 +5584,25 @@ fn main() {
             .map(|w| w.waypoints.clone())
             .unwrap_or_default();
         game.map_pad = pad::Pad::new(world, px, route);
+        let mis_path = args.mission.as_ref().map(|m| {
+            let p = std::path::Path::new(m);
+            if p.is_absolute() {
+                m.clone()
+            } else {
+                args.root.join(p).display().to_string()
+            }
+        });
+        game.map_pad.front = front_markers(mis_path.as_deref());
+        game.map_pad.army = game.player_army;
+        // One airfield per group of runway ends within 3 km.
+        let mut fields: Vec<(f64, f64)> = Vec::new();
+        for r in world::load_runways(&game.vfs, &args.map) {
+            let (x, y) = (r.x as f64, r.y as f64);
+            if !fields.iter().any(|f| (f.0 - x).hypot(f.1 - y) < 3000.0) {
+                fields.push((x, y));
+            }
+        }
+        game.map_pad.airfields = fields;
     }
     game.pause_labels = Some(pause::Labels::load(&game.vfs));
     game.pad_mode = args.joy_map.is_none()

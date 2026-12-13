@@ -58,6 +58,11 @@ pub struct Pad {
     /// in progress (cursor, buttons).
     frame: [f64; 4],
     last_cursor: Option<(f64, f64)>,
+    /// The front markers (x, y, side) and the airfields (x, y).
+    pub front: Vec<(f64, f64, u8)>,
+    pub airfields: Vec<(f64, f64)>,
+    /// The player's side.
+    pub army: u8,
 }
 
 impl Pad {
@@ -80,6 +85,9 @@ impl Pad {
             prev_cur: 1.0e8,
             frame: [0.05, 0.1, 0.35, 0.6],
             last_cursor: None,
+            front: Vec::new(),
+            airfields: Vec::new(),
+            army: 1,
         }
     }
 
@@ -137,6 +145,13 @@ impl Pad {
             return;
         }
         self.compute_steps(w, h);
+        // Tests: start at another zoom step (`IL2_PAD_ZOOM`).
+        if let Some(z) = std::env::var("IL2_PAD_ZOOM")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+        {
+            self.zoom = z.min(self.steps.len() - 1);
+        }
         if player.is_some() || !self.started {
             self.centre = player.unwrap_or((self.world.0 / 2.0, self.world.1 / 2.0));
             self.started = true;
@@ -356,7 +371,21 @@ impl Pad {
             }
             y += step;
         }
+        self.draw_front(hud, w, h, rr);
         let isz = (32.0 * w / 1024.0 * (4.0 / 3.0) / (w / h)) as f32 * 0.75;
+        // Airfields (`drawAirports`): the own side's in its colour, the others white.
+        for &(x, y) in &self.airfields {
+            let q = to(x, y);
+            if q[0] >= rr[0] && q[0] <= rr[2] && q[1] >= rr[1] && q[1] <= rr[3] {
+                let side = self.side_at(x, y);
+                let c = if side == self.army {
+                    army_color(side)
+                } else {
+                    [1.0; 4]
+                };
+                hud.icon("i_runaway", q[0], q[1], isz, c);
+            }
+        }
         let clip = |a: [f32; 2], b: [f32; 2]| crate::briefing::clip(a, b, rr);
         let inside = |p: [f32; 2]| p[0] >= rr[0] && p[0] <= rr[2] && p[1] >= rr[1] && p[1] <= rr[3];
         let black = [0.0, 0.0, 0.0, 1.0];
@@ -420,6 +449,130 @@ impl Pad {
             let q = to(player.0.x, player.0.y);
             if inside(q) {
                 hud.rotated_image("i_plane", q, isz, player.1, [1.0; 4]);
+            }
+        }
+    }
+}
+
+/// A side's colour (`Army.color`): red 1, blue 2.
+fn army_color(a: u8) -> [f32; 4] {
+    match a {
+        1 => [1.0, 0.0, 0.0, 1.0],
+        2 => [0.0, 0.0, 1.0, 1.0],
+        _ => [1.0; 4],
+    }
+}
+
+impl Pad {
+    /// The side of the nearest front marker (`Front.army`), 0 without markers.
+    fn side_at(&self, x: f64, y: f64) -> u8 {
+        self.front
+            .iter()
+            .min_by(|a, b| {
+                let da = (a.0 - x).powi(2) + (a.1 - y).powi(2);
+                let db = (b.0 - x).powi(2) + (b.1 - y).powi(2);
+                da.total_cmp(&db)
+            })
+            .map_or(0, |m| m.2)
+    }
+
+    /// The front line (`Front.tilesUpdate`/`_render`): on a 16-pixel grid each cell takes the
+    /// side of its nearest marker; cells bordering another side draw a 32-pixel stroke tile
+    /// (`icons/front1…4`) in their side's colour, chosen by which neighbours share the side.
+    fn draw_front(&self, hud: &mut Hud, w: f64, h: f64, rr: [f32; 4]) {
+        let sides: std::collections::HashSet<u8> = self.front.iter().map(|m| m.2).collect();
+        if self.front.len() < 2 || sides.len() < 2 {
+            return;
+        }
+        let r = self.rect(w, h);
+        let s = self.scale(w);
+        let step = 16.0 / s;
+        let (nx, ny) = ((r[2] / 16.0) as usize + 5, (r[3] / 16.0) as usize + 5);
+        // The grid's origin: the bottom-left of the view, snapped to whole cells.
+        let (left, top) = self.world_at(w, h, r[0], r[1]);
+        let (_, bottom) = self.world_at(w, h, r[0], r[1] + r[3]);
+        let ox = ((left / step).floor() - 1.0) * step;
+        let oy = ((bottom / step).floor() - 1.0) * step;
+        let _ = top;
+        let mut mask = vec![0u8; nx * ny];
+        for j in 0..ny {
+            for i in 0..nx {
+                let (x, y) = (
+                    ox - 0.5 * step + i as f64 * step,
+                    oy - 0.5 * step + j as f64 * step,
+                );
+                mask[j * nx + i] = self.side_at(x, y);
+            }
+        }
+        let mut edge = vec![0u8; nx * ny];
+        for j in 1..ny - 1 {
+            for i in 1..nx - 1 {
+                let k = j * nx + i;
+                let v = mask[k];
+                edge[k] = if v == mask[k - 1]
+                    && v == mask[k + 1]
+                    && v == mask[k - nx]
+                    && v == mask[k + nx]
+                {
+                    0
+                } else {
+                    v
+                };
+            }
+        }
+        let cx = r[0] + r[2] / 2.0;
+        let cy = r[1] + r[3] / 2.0;
+        let sx = |x: f64| (cx + (x - self.centre.0) * s) as f32;
+        let sy = |y: f64| (cy - (y - self.centre.1) * s) as f32;
+        for j in 1..ny - 1 {
+            for i in 1..nx - 1 {
+                let k = j * nx + i;
+                let v = edge[k];
+                if v == 0 {
+                    continue;
+                }
+                let mut bits = 0u8;
+                if edge[k + 1] == v {
+                    if edge[k + nx] != edge[k - nx + 1] && edge[k - nx] != edge[k + nx + 1] {
+                        bits |= 1;
+                    }
+                } else if edge[k + nx + 1] == v && edge[k + nx] != v && edge[k + nx] != edge[k + 1]
+                {
+                    bits |= 2;
+                }
+                if edge[k + nx] == v {
+                    if edge[k - 1] != edge[k + nx + 1] && edge[k + nx - 1] != edge[k + 1] {
+                        bits |= 4;
+                    }
+                } else if edge[k + nx - 1] == v && edge[k - 1] != v && edge[k - 1] != edge[k + nx] {
+                    bits |= 8;
+                }
+                if bits == 0 {
+                    continue;
+                }
+                let c = army_color(v);
+                // The tile's lower-left corner, a cell below and left of the sample point.
+                let wx = ox + (i as f64 - 1.0) * step;
+                let wy = oy + (j as f64 - 1.0) * step;
+                let mut tile = |name: &str, dx: f64| {
+                    let (x0, y1) = (sx(wx + dx), sy(wy));
+                    let (x1, y0) = (sx(wx + dx + 2.0 * step), sy(wy + 2.0 * step));
+                    // Only whole tiles inside the pad (its viewport clips the original's).
+                    if x0 < rr[0] || x1 > rr[2] || y0 < rr[1] || y1 > rr[3] {
+                        return;
+                    }
+                    hud.image(name, [0.0, 0.0, 1e4, 1e4], x0, y0, x1, y1, c);
+                };
+                if bits & 1 != 0 {
+                    tile("i_front1", 0.0);
+                } else if bits & 2 != 0 {
+                    tile("i_front2", 0.0);
+                }
+                if bits & 4 != 0 {
+                    tile("i_front3", 0.0);
+                } else if bits & 8 != 0 {
+                    tile("i_front4", -step);
+                }
             }
         }
     }

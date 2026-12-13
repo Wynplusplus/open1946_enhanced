@@ -16,6 +16,13 @@ point under the cursor in place; a right click steps one way until the last step
 **Content** (`RenderMap2D.render`):
 - the map's `[MAP2D]` picture, tinted 0.9 (OpenIL2 uses one picture of at most 2048 pixels
   where the original draws the map's tiled pictures at each scale);
+- the front line (`Front`): on a 16-pixel screen grid anchored to the world, each cell takes the
+  side of its nearest `[FrontMarker]`; cells with a neighbour of another side draw 32-pixel stroke
+  tiles `icons/front1`…`front4` in their side's colour (front1 when the right neighbour shares the side
+  and the diagonals differ, front2 for the upper-right diagonal, front3/front4 likewise upwards; see
+  `tilesUpdate`); OpenIL2 leaves out tiles that would cross the pad's edge;
+- the airfields (`drawAirports`, `icons/runaway`): one per group of runway ends within 3 km, in the
+  player's side's colour when the nearest front marker is the player's side, white otherwise;
 - the grid: the largest of 100 km, 10 km, 1 km, 100 m, 10 m whose three cells fit the pad's
   shorter side; lines grey 127, every tenth 192, the lighter ones labelled with their position
   in km to one decimal (`x.y`);
