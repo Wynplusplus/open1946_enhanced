@@ -4575,6 +4575,7 @@ fn main() {
     sim.complex_engine = !args.easy_engine && diff.has(difficulty::Flag::ComplexEManagement);
     sim.engine_overheat = diff.has(difficulty::Flag::EngineOverheat);
     sim.separate_start = diff.has(difficulty::Flag::SeparateEStart);
+    sim.realistic_landings = diff.has(difficulty::Flag::RealisticLandings);
     sim.realism = il2_fm::sim::Realism {
         stalls: diff.has(difficulty::Flag::StallsSpins),
         torque: diff.has(difficulty::Flag::TorqueGyro),

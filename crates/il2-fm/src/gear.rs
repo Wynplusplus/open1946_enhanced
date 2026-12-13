@@ -128,6 +128,11 @@ impl GearState {
         a + (b - a) * ((self.rng >> 11) as f64 / (1u64 << 53) as f64)
     }
 
+    /// Sets the surface roughness directly.
+    pub fn set_roughness(&mut self, r: f64) {
+        self.roughness = r;
+    }
+
     /// Resets the roughness from the surface; the runtime does this every other tick.
     pub fn read_surface(&mut self, ground: &impl Ground, x: f64, y: f64) {
         self.roughness = ground.roughness(x, y);

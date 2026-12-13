@@ -131,6 +131,9 @@ pub struct Sim {
     pub engine_throttle: Vec<f64>,
     /// Difficulty Separate Engine Start: several stopped engines can't be started at once.
     pub separate_start: bool,
+    /// Difficulty Realistic Landings (the player's aircraft): off, ground strikes do no damage
+    /// and every surface rolls smooth.
+    pub realistic_landings: bool,
     /// Control surface positions (lagged inputs).
     pub ct: Inputs,
     wing: Polar,
@@ -365,6 +368,7 @@ impl Sim {
             selected: vec![true; engines.len()],
             engine_throttle: vec![0.0; engines.len()],
             separate_start: false,
+            realistic_landings: true,
             engines,
             vel: ori * DVec3::new(speed, 0.0, 0.0),
             ac,
@@ -927,6 +931,10 @@ impl Sim {
         self.ticks += 1;
         if self.ticks % 2 == 1 {
             self.gear.read_surface(ground, self.pos.x, self.pos.y);
+            // Without Realistic Landings every surface is smooth (`plateFriction` 0.2).
+            if !self.realistic_landings {
+                self.gear.set_roughness(0.2);
+            }
         }
         let mut gear_f = self.gear_forces(ground, mass, dt);
         let n = if gear_f.0 == DVec3::ZERO && gear_f.1 == DVec3::ZERO {

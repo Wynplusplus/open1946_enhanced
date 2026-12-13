@@ -411,6 +411,11 @@ impl Airframe {
             self.collision(sim, &chunk);
         }
         let speed = sim.vel.length();
+        // Without Realistic Landings the player's aircraft takes no harm from the ground
+        // (`Gear.landHit`, `testPropellorCollision`).
+        if !sim.realistic_landings {
+            sim.gear.hits.clear();
+        }
         for (i, severity) in std::mem::take(&mut sim.gear.hits) {
             let Some(chunk) = self.gear_chunks.get(i).cloned() else {
                 continue;

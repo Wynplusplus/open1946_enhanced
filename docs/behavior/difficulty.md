@@ -113,4 +113,9 @@ They act on the player's aircraft only (the AI flies its own flight model).
   (with the depth tripled: up to 1 the ring's brightness falls to half, up to 2 to none, then
   the centre follows); for a negative one a red tint of 1.2·|depth| (plus the pilot's wounds)
   covers it, the colour (1 − x, 0, 0) at opacity x; wounds alone tint it the same way.
-- Not yet: Realistic Landings (`Gear`), Head Shake, Reliability (engine wear).
+- Realistic Landings (`Gear`), the player's aircraft only: off, ground strikes do no harm
+  (`landHit`: belly, tail and engine points scraping, gear legs; `testPropellorCollision`:
+  propeller strikes) and every surface counts as smooth (`plateFriction` returns 0.2 instead of
+  the surface's: 0 concrete, 0.8 packed earth, 5 rough, the default grass). On, the crash of a
+  player sinking faster than 20 m/s can also end in an explosion (2 % per contact, not ported).
+- Not yet: Head Shake, Reliability (engine wear).
