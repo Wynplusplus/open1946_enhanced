@@ -16,6 +16,8 @@ mod editor;
 pub mod embed;
 #[path = "menu_input.rs"]
 mod input_screen;
+#[path = "menu_net.rs"]
+mod net_screen;
 #[path = "menu_objects.rs"]
 mod objects_screen;
 #[path = "menu_pilots.rs"]
@@ -245,6 +247,10 @@ enum Screen {
     SetupSound,
     /// `GUISetupInput`.
     SetupInput,
+    /// Multiplay: `GUINet`, `GUINetNewClient`, `GUINetNewServer`.
+    Net,
+    NetJoin,
+    NetServer,
     /// `GUITrainingSelect`.
     Training,
     /// `GUICredits`.
@@ -798,6 +804,13 @@ pub struct Menu {
     /// The Input page's response curves and the control shown.
     curves: crate::curves::Curves,
     curve_axis: usize,
+    /// Multiplay: the server address to join, the port to host on, the dogfight missions and
+    /// the one chosen, and the text field being typed in.
+    net_addr: String,
+    net_port: String,
+    net_missions: Vec<String>,
+    net_mission: usize,
+    net_focus: Option<u8>,
     renderer: Option<Renderer>,
     hud: Hud,
     cursor: (f32, f32),
@@ -909,6 +922,11 @@ impl Menu {
             in_flight: false,
             curves: Default::default(),
             curve_axis: 0,
+            net_addr: "127.0.0.1:21000".into(),
+            net_port: "21000".into(),
+            net_missions: Vec::new(),
+            net_mission: 0,
+            net_focus: None,
             renderer: None,
             cursor: (0.0, 0.0),
             clicked: false,
@@ -1204,6 +1222,9 @@ impl Menu {
             Screen::SetupVideo => return self.draw_setup_video(w, h),
             Screen::SetupSound => return self.draw_setup_sound(w, h),
             Screen::SetupInput => return self.draw_setup_input(w, h),
+            Screen::Net => return self.draw_net(w, h),
+            Screen::NetJoin => return self.draw_net_join(w, h),
+            Screen::NetServer => return self.draw_net_server(w, h),
             Screen::Training => return self.draw_training(w, h),
             Screen::Credits => return self.draw_credits(w, h),
             Screen::Pilots => return self.draw_pilots(w, h),
@@ -1302,6 +1323,7 @@ impl Menu {
             Screen::Difficulty => self.s("diff.info", "Difficulty"),
             Screen::Arming => self.s("neta.info", "Arming"),
             Screen::Controls => self.s("ctrl.info", "Controls"),
+            Screen::Net | Screen::NetJoin | Screen::NetServer => self.s("net.info", "Multiplay"),
             Screen::Setup | Screen::SetupVideo | Screen::SetupSound | Screen::SetupInput => {
                 self.s("setup.info", "Setup")
             }
@@ -1335,6 +1357,9 @@ impl Menu {
             | Screen::SetupVideo
             | Screen::SetupSound
             | Screen::SetupInput
+            | Screen::Net
+            | Screen::NetJoin
+            | Screen::NetServer
             | Screen::Training
             | Screen::Credits
             | Screen::Pilots
@@ -1367,6 +1392,7 @@ impl Menu {
             ("main.Credits", "Credits"),
             ("main.Pilot", "Pilot"),
             ("main.ViewObjects", "View Objects"),
+            ("main.Multiplay", "Multiplay"),
             ("main.Quit", "Quit"),
         ];
         let mut y = h * 0.3;
@@ -1402,6 +1428,7 @@ impl Menu {
                     11 => self.open_credits(),
                     12 => self.open_pilots(),
                     13 => self.open_view_types(),
+                    14 => self.open_net(),
                     _ => std::process::exit(0),
                 }
             }
@@ -1451,7 +1478,7 @@ impl Menu {
         let left = [
             ("main.SingleMissions", 64.0, 48.0, Some(0)),
             ("main.PilotCareer", 120.0, 48.0, Some(1)),
-            ("main.Multiplay", 176.0, 48.0, None),
+            ("main.Multiplay", 176.0, 48.0, Some(15)),
             ("main.Quick", 232.0, 48.0, Some(3)),
             ("main.Builder", 288.0, 48.0, Some(7)),
             ("main.Training", 376.0, 192.0, Some(11)),
@@ -1670,6 +1697,7 @@ impl Menu {
             Some(12) => self.open_credits(),
             Some(13) => self.open_pilots(),
             Some(14) => self.open_view_types(),
+            Some(15) => self.open_net(),
             _ => {}
         }
     }
@@ -4992,7 +5020,19 @@ impl ApplicationHandler for Menu {
                             | Screen::SetupVideo
                             | Screen::SetupSound
                             | Screen::SetupInput
+                            | Screen::Net
+                            | Screen::NetJoin
+                            | Screen::NetServer
+                            | Screen::Net
+                            | Screen::NetJoin
+                            | Screen::NetServer
                             | Screen::SetupInput
+                            | Screen::Net
+                            | Screen::NetJoin
+                            | Screen::NetServer
+                            | Screen::Net
+                            | Screen::NetJoin
+                            | Screen::NetServer
                             | Screen::Training
                             | Screen::Credits
                             | Screen::Pilots
@@ -5311,6 +5351,12 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
             Screen::SetupVideo
         }
         "setup-sound" => Screen::SetupSound,
+        "net" => Screen::Net,
+        "net-join" => Screen::NetJoin,
+        "net-server" => {
+            menu.net_missions = net_screen::missions_for_shot(&menu.root);
+            Screen::NetServer
+        }
         "setup-input" => {
             menu.open_input();
             Screen::SetupInput

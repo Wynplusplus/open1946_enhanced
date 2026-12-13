@@ -247,6 +247,22 @@ Network (280) and Misc (328), labels at x 112, a separator at 32,368 (306 wide) 
 - A `GUISwitch16` dial's state *n* points at 135° + 18°·frame (on screen, clockwise from the
   right); a click picks the state whose direction (±9°) it falls in, otherwise the next state.
 
+## Multiplay
+The left column's Multiplay lamp (56,176) opens `GUINet`: a dialog at 272,256 512×304 with Join
+Server (`net.Client`, lamp 56,56), Create new Server (`net.Server`, 56,136), a separator at 32,192
+(448 wide) and Main Menu (56,248). (The original adds GameSpy/channel entries when installed.)
+
+Join (`GUINetNewClient` without the LAN search): a dialog at 240,240 544×320, "netnc.Server" centred
+at 96,96 (352 wide) over the address field at 144,144 (256 wide; `host:port`, port 21000 when left
+out), Back (56,264) and Join (488,264, label right-aligned at 288,240). Join starts a flight with
+`--join <address> --name <pilot's callsign>` and the Quick Mission Builder's player aircraft.
+
+Create (`GUINetNewServer`, OpenIL2 keeps only what it hosts): a dialog at 80,216 864×360 with the UDP
+port and a dogfight mission from `Missions/Net/dogfight` (any depth); Main Menu (56,304) and Create
+(808,304). Create starts a flight with `--host <port> --mission <mission>`, the callsign and the
+builder's aircraft (docs/behavior/multiplayer.md). Not ported: server name, password, game type
+(co-op), player count, the LAN search and the original's lobby screens.
+
 ## Input (Setup)
 `GUISetupInput`: a dialog at 64,48 896×688; "setupIn.JoystickAxes" at 48,32 and the control combo at
 32,80 (224 wide): Aileron, Elevator, Rudder, Throttle (OpenIL2 lists controls where the original lists
