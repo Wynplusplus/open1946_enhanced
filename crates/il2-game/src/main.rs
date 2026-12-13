@@ -4606,6 +4606,7 @@ fn main() {
     sim.separate_start = diff.has(difficulty::Flag::SeparateEStart);
     sim.realistic_landings = diff.has(difficulty::Flag::RealisticLandings);
     sim.head_shake = diff.has(difficulty::Flag::HeadShake);
+    sim.reliability = diff.has(difficulty::Flag::Reliability);
     sim.realism = il2_fm::sim::Realism {
         stalls: diff.has(difficulty::Flag::StallsSpins),
         torque: diff.has(difficulty::Flag::TorqueGyro),
@@ -5863,5 +5864,35 @@ mod engine_select_tests {
         sim.selected = vec![true, false];
         sim.toggle_engines(true);
         assert!(sim.engines[0].stage > 0 && sim.engines[1].stage == 0);
+    }
+
+    /// Reliability: a running engine worked long enough fails one way or another.
+    #[test]
+    fn worn_engine_fails() {
+        let Ok(root) = std::env::var("IL2_ROOT") else {
+            return;
+        };
+        let vfs = il2_vfs::Vfs::open_install(std::path::Path::new(&root)).unwrap();
+        let fms = il2_data::FlightModels::open(&vfs).unwrap();
+        let ac = crate::world::load_aircraft_with(&vfs, &fms, "air.SPITFIRE9C", false)
+            .unwrap()
+            .fm;
+        let mut sim = Sim::new(
+            ac,
+            glam::DVec3::new(0.0, 0.0, 1000.0),
+            glam::DQuat::IDENTITY,
+            100.0,
+        );
+        sim.engine_throttle = vec![1.0];
+        let before = format!("{:?}", sim.engines[0].stage);
+        let healthy = sim.engines[0].stage == 6;
+        sim.wear(1.0e9);
+        let e = &sim.engines[0];
+        let changed = e.stage != 6
+            || e.pitch_frozen
+            || e.magnetos_ok.iter().any(|m| !m)
+            || !e.events.is_empty()
+            || sim.systems.oil.iter().any(|&o| o > 0);
+        assert!(healthy && changed, "stage before {before}");
     }
 }

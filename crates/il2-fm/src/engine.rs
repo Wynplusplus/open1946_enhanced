@@ -485,6 +485,8 @@ pub struct EngineState {
     pub pitch_slow: bool,
     pub throttle_stuck: Option<f64>,
     pub prop_lever_cut: bool,
+    /// The supercharger's manifold pressure over its threshold (`coolMult`), for wear.
+    pub cool_mult: f64,
     pub mix_lever_cut: bool,
 }
 
@@ -554,6 +556,7 @@ impl EngineState {
             pitch_slow: false,
             throttle_stuck: None,
             prop_lever_cut: false,
+            cool_mult: 1.0,
             mix_lever_cut: false,
             rng: 0x9E37_79B9_7F4A_7C15 ^ (p.horse_powers.to_bits() ^ p.thrust_max.to_bits()),
             mix: 1.0,
@@ -1221,7 +1224,11 @@ impl EngineState {
             p.compressor
         };
         let c = match compressor {
-            0 => (atmosphere::pressure(h) + 0.5 * rho * speed * speed) / atmosphere::P0,
+            0 => {
+                let c = (atmosphere::pressure(h) + 0.5 * rho * speed * speed) / atmosphere::P0;
+                self.cool_mult = c;
+                c
+            }
             2 => {
                 let pr = &p.stage_pressure;
                 let rho_term = |pc: f64| {
@@ -1253,6 +1260,7 @@ impl EngineState {
                 m *= self.second_throttle;
                 m *= (threshold / p.max_ata_rpm).min(1.0);
                 self.manifold = m;
+                self.cool_mult = m / threshold.max(1e-6);
                 k * m / threshold.max(1e-6)
             }
             _ => {
@@ -1285,6 +1293,7 @@ impl EngineState {
                 m *= self.second_throttle;
                 m *= (threshold / p.max_ata_rpm).min(1.0);
                 self.manifold = m;
+                self.cool_mult = m / threshold.max(1e-6);
                 ki * m / threshold.max(1e-6)
             }
         };

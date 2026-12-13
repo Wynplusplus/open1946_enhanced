@@ -136,6 +136,8 @@ pub struct Sim {
     pub shake_level: f64,
     pub produced_shake: f64,
     pub head_shake: bool,
+    /// Difficulty Reliability (the player's aircraft): engines may fail under load.
+    pub reliability: bool,
     /// Difficulty Realistic Landings (the player's aircraft): off, ground strikes do no damage
     /// and every surface rolls smooth.
     pub realistic_landings: bool,
@@ -377,6 +379,7 @@ impl Sim {
             shake_level: 0.0,
             produced_shake: 0.0,
             head_shake: false,
+            reliability: false,
             engines,
             vel: ori * DVec3::new(speed, 0.0, 0.0),
             ac,
@@ -438,6 +441,61 @@ impl Sim {
         self.step(TICK, input, ground);
         self.update_systems(TICK);
         self.update_shake();
+        if self.reliability {
+            self.wear(TICK);
+        }
+    }
+
+    fn systems_uniform(&mut self) -> f64 {
+        self.systems.uniform()
+    }
+
+    /// `Motor.computeReliability`: a running engine fails at random, the more likely the harder
+    /// it works — the chance per second grows with the fourth power of its load.
+    pub fn wear(&mut self, dt: f64) {
+        for i in 0..self.engines.len() {
+            let (p, st) = (&self.ac.engines[i], &self.engines[i]);
+            if st.stage != 6 {
+                continue;
+            }
+            let mut t = self
+                .engine_throttle
+                .get(i)
+                .copied()
+                .unwrap_or(self.ct.throttle);
+            if t > 1.0 {
+                t /= 1.1;
+            }
+            let piston = matches!(p.kind, EngineKind::Piston | EngineKind::PistonHelo);
+            let chance = if piston {
+                let z = st.cool_mult * t * (st.w / p.w_wep.max(1e-6));
+                z.powi(4) * dt * 1.424_813_428_473_432_1e-5
+            } else {
+                t.powi(4) * dt * 6.198_426_217_869_99e-5
+            };
+            if chance <= self.systems_uniform() {
+                continue;
+            }
+            if piston {
+                let r = (self.systems_uniform() * 20.0) as u32;
+                let (p, st) = (&self.ac.engines[i], &mut self.engines[i]);
+                match r {
+                    0..=9 => st.knock_out_cylinders(p, 1.0),
+                    10 => st.knock_out_magneto(0),
+                    11 => st.knock_out_magneto(1),
+                    12 | 13 => st.die(),
+                    14 => st.seize(),
+                    15 | 16 => self.engine_specific(i, 3),
+                    _ => self.hit_oil(i),
+                }
+            } else if self.systems_uniform() < 0.2 {
+                self.hit_engine(i, 3);
+            } else {
+                let n = (self.systems_uniform() * 4.0) as u32;
+                let (p, st) = (&self.ac.engines[i], &mut self.engines[i]);
+                st.knock_out_cylinders(p, n as f64);
+            }
+        }
     }
 
     /// How hard the airframe shakes, 0…1 (`RealFlightModel.shakeLevel`): rolling over rough

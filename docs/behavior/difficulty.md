@@ -120,4 +120,10 @@ They act on the player's aircraft only (the AI flies its own flight model).
   player sinking faster than 20 m/s can also end in an explosion (2 % per contact, not ported).
 - Head Shake: the cockpit view moves with the aircraft's motion and shakes with the airframe
   (docs/behavior/cockpit.md "Head shake"). Done.
-- Not yet: Reliability (engine wear).
+- Reliability (`Motor.computeReliability`), the player's engines: each running engine may fail
+  every tick. Piston engines: the load z = coolMult·throttle·ω/ω_WEP (throttle over 1.1 with
+  boost; coolMult the supercharger's manifold pressure over its threshold, or the ram pressure
+  ratio without one), chance z⁴·dt·1.4248·10⁻⁵; a failure is one of twenty: ten a cylinder,
+  one each magneto, two the engine dies, one it seizes, two the pitch gear jams, three an oil
+  leak. Other engines: throttle⁴·dt·6.198·10⁻⁵; two in ten smoke (engine hit 3), else 0–3
+  cylinders' worth of power lost. Done.
