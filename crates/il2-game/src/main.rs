@@ -1213,8 +1213,9 @@ struct Game {
     head_shake_on: bool,
     /// `i18n/hud_log`: the control log's texts.
     hud_log: std::collections::HashMap<String, String>,
-    /// Misc Settings' HUD Log.
+    /// Misc Settings' HUD Log and Kill Info.
     hud_log_on: bool,
+    kill_info: bool,
     devicelink: Option<devicelink::DeviceLink>,
     recorder: Option<track::Recorder>,
     net: Option<net::Net>,
@@ -2755,6 +2756,20 @@ impl Game {
         }
         if std::mem::take(&mut self.settings_closed) {
             self.close_settings();
+        }
+        // Kill Info: the player's victories in the control log.
+        if let Some(t) = self.traffic.as_mut() {
+            let shared = self.difficulty.has(difficulty::Flag::SharedKills);
+            let kills = t.new_player_kills(shared);
+            if self.kill_info {
+                for s in kills {
+                    self.log(if s {
+                        "EnemyAircraftKillAssisted"
+                    } else {
+                        "EnemyAircraftDestroyed"
+                    });
+                }
+            }
         }
         if self.padlock.is_some() {
             let dt = self.last.elapsed().as_secs_f64().min(0.1);
@@ -5389,6 +5404,7 @@ fn main() {
         start_hour: time_of_day,
         hud_log: menu::properties_vfs(&vfs, "i18n/hud_log", &menu::language()),
         hud_log_on: video_setup.misc[setup::HUD_LOG],
+        kill_info: video_setup.misc[setup::KILL_INFO],
         head_motion: head_shake::Head::default(),
         padlock: None,
         curves: curves::Curves::load(&pilots::pilot_dir()),

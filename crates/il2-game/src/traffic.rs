@@ -70,6 +70,8 @@ pub struct AiPlane {
     /// its death has been credited.
     damagers: [Option<usize>; 2],
     credited: bool,
+    /// Its loss has been reported to the player (Kill Info).
+    kill_logged: bool,
     /// The class can angle its torpedoes' gyros (`TypeHasToKG`).
     tokg: bool,
     /// A boom-and-zoom fighter (`TypeBNZFighter`).
@@ -433,6 +435,7 @@ impl Traffic {
                     f4u: classes_db.lineage(&wing.class).iter().any(|c| c == "F4U"),
                     damagers: [None; 2],
                     credited: false,
+                    kill_logged: false,
                     ga_class: classes_db
                         .lineage(&wing.class)
                         .iter()
@@ -588,6 +591,7 @@ impl Traffic {
                 ga_class: false,
                 damagers: [None; 2],
                 credited: false,
+                kill_logged: false,
                 tokg: false,
                 bnz: false,
                 cut_seen: [false; 3],
@@ -841,6 +845,27 @@ impl Traffic {
                     p.damagers[1],
                     p.branch.clone(),
                 ));
+            }
+        }
+        out
+    }
+
+    /// Enemy aircraft newly destroyed by the player, for the HUD (`ScoreCounter.enemyDestroyed`):
+    /// whether each kill is shared (with `shared` kills allowed).
+    pub fn new_player_kills(&mut self, shared: bool) -> Vec<bool> {
+        let army = self.player_army;
+        let mut out = Vec::new();
+        for p in self.planes.iter_mut() {
+            if !p.sim.structure.destroyed || p.kill_logged || p.army == army || p.army == 0 {
+                continue;
+            }
+            p.kill_logged = true;
+            let [killer, assist] = p.damagers;
+            let assist = if shared { assist } else { None };
+            if killer == Some(0) {
+                out.push(assist.is_some());
+            } else if assist == Some(0) {
+                out.push(true);
             }
         }
         out

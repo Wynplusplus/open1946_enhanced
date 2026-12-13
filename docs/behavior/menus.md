@@ -284,8 +284,9 @@ from y 54, 58 apart, labelled at 400, and Apply & Back (lamp 56,680, label 96,65
 chatter, small waypoint labels on the map pad, track recording; HUD: subtitles, the control log, mission
 info, kill info and the low-info HUD (the control log in the lower right corner, 99.5 % across, 6 % up).
 They go to `setup.ini` `[misc]`. OpenIL2 acts on the waypoint labels, recording (flights from the
-menus are recorded unless it is off), subtitles (training), the control log and its low place; chatter,
-mission and kill info are kept for later. The original's other pages (online statistics, server,
+menus are recorded unless it is off), subtitles (training), the control log and its low place, and kill info
+(the player's aircraft victories logged as "EnemyAircraftDestroyed", or "EnemyAircraftKillAssisted" when
+shared, as `ScoreCounter.enemyDestroyed`); chatter and mission info are kept for later. The original's other pages (online statistics, server,
 6DoF, user interface, icons) are not ported.
 
 ## Input (Setup)
