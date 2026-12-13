@@ -139,3 +139,25 @@ The table uses the original's units. The table below is OpenIL2's mapping from i
 
 `IL2_TRACE=1 openil2 --screenshot … --cockpit` lists the paths a cockpit read that have no value
 yet. The example `cargo run -p il2-data --example instruments -- --all` runs every cockpit.
+
+## Head shake (`HookPilot.headRoll`, `RealFlightModel.shakeLevel`)
+The airframe's shake level (0…1) is, each tick: on the ground 30·roughness·speed/mass; in the
+air above 10 m/s indicated, 0.07·(sin²|α| − 0.0004)·(IAS − 10) when sin|α| > 0.02 (buffeting),
+and above 35 m/s 0.002·(IAS − 35) per main gear leg's extension (retractable gear, legs
+intact) plus 0.004·flaps·(IAS − 35). Beyond 80 % of the allowed speed it is instead
+0.01·(IAS − 0.8·allowed). With Head Shake the produced shake is added and decays by 0.9 a tick;
+engines keep it at least at their thrust over the `Thrust` entry times 0.21 (for propeller
+engines without that entry, any thrust: 0.21), gun recoil at the recoil moment × 3.5·10⁻⁵
+(OpenIL2: the recoil force with a 1 m arm), and a hit sets it to 1. The level is capped at 1.
+
+In the cockpit with Head Shake or Wind & Turbulence, every 50 ms (the step k = 0.003 per
+millisecond, at most 200 ms): with Head Shake the head drifts with the roll and pitch
+accelerations (rate changes over k): in the air the shift moves by k towards
+(−0.7·Δpitch-rate, Δroll-rate, 0) plus 0.08 times the body-frame acceleration ×(−0.6) (its
+upward part × 0.8) less a slowly following counter-force; on the ground it relaxes to zero. Its
+x, y, z with jitter (air: ±0.15·level in x, ±0.2·level in z; ground: ±0.015·level,
+±0.6·level), each clamped to ±1, set the eye's target offset ×0.02 m, which the eye approaches
+by 40 % per update. The head also turns: azimuth 6·Py, tangage 6·Pz − 212.5·Py·sin(head
+azimuth), roll 60·Py − 212.5·Py·cos(head azimuth), each with jitter of ±0.31·level (roll
+±0.54·level) — the jitter also without Head Shake when only Wind & Turbulence is on. (The
+original also shakes the head in cloud with Wind & Turbulence; OpenIL2 has no cloud fog yet.)

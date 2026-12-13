@@ -216,6 +216,8 @@ impl Airframe {
         if tnt <= 5.0e-7 {
             return;
         }
+        // A hit shakes the pilot (`msgShot`: `producedShakeLevel` 1).
+        sim.produced_shake = 1.0;
         let mut chunk = self.name(node).to_owned();
         // Hits on outer wings, stabilizers and fins sometimes strike their control surfaces.
         let r = (self.uniform() * 100.0) as i32;

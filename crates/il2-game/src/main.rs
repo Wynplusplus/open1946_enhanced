@@ -22,6 +22,7 @@ mod ground;
 mod group_love;
 mod gui;
 mod gunners;
+mod head_shake;
 mod hitbone;
 mod hitbox;
 mod hud;
@@ -404,9 +405,16 @@ fn cockpit_camera(
     cam: glam::Vec3,
     (yaw, pitch): (f64, f64),
     aspect: f32,
+    shake: Option<&head_shake::Head>,
 ) -> (Mat4, Mat4, DVec3) {
-    let eye = s.pos + s.ori * cam.as_dvec3();
-    let head = s.ori * DQuat::from_rotation_z(yaw) * DQuat::from_rotation_y(-pitch);
+    // The shaken head (`HookPilot`): the eye moved, the head turned a little more (azimuth
+    // to the right, tangage up, roll).
+    let (off, turn) = shake.map_or((DVec3::ZERO, DVec3::ZERO), |h| (h.offset, h.turn));
+    let eye = s.pos + s.ori * (cam.as_dvec3() + off);
+    let head = s.ori
+        * DQuat::from_rotation_z(yaw - turn.x.to_radians())
+        * DQuat::from_rotation_y(-(pitch + turn.y.to_radians()))
+        * DQuat::from_rotation_x(turn.z.to_radians());
     let view = DMat4::look_at_rh(DVec3::ZERO, head * DVec3::X, head * DVec3::Z).as_mat4();
     // 90° horizontal field of view, as the original's default.
     let fovy = 2.0 * (1.0f32 / aspect).atan();
@@ -1050,6 +1058,10 @@ impl Combat {
         if recoil != DVec3::ZERO {
             // Gun recoil acts on the aircraft.
             sim.vel += sim.ori * recoil / sim.mass();
+            // And shakes it (`gunMomentum`: the recoil moment × 3.5e-5; OpenIL2 takes the
+            // recoil force with a 1 m arm).
+            let k = recoil.length() / TICK * 3.5e-5;
+            sim.produced_shake = sim.produced_shake.max(k);
         }
         let before = self.projectiles.len();
         sim.bay_lever |= weapons::release(
@@ -1183,6 +1195,9 @@ struct Game {
     wind_rng: weapons::Rng,
     /// The mission's time of day at the start, hours.
     start_hour: f64,
+    /// The pilot's head with Head Shake or Wind & Turbulence (`HookPilot.headRoll`).
+    head_motion: head_shake::Head,
+    head_shake_on: bool,
     /// `i18n/hud_log`: the control log's texts.
     hud_log: std::collections::HashMap<String, String>,
     devicelink: Option<devicelink::DeviceLink>,
@@ -2930,13 +2945,27 @@ impl Game {
             }
             _ => self.head,
         };
+        let shaking = self.head_shake_on && cam.is_some() && self.playback.is_none();
+        if shaking {
+            self.head_motion.update(
+                dt,
+                s.w,
+                s.vel,
+                s.ori,
+                s.shake_level,
+                s.on_ground,
+                -head.0.to_degrees(),
+                s.head_shake,
+            );
+        }
+        let shaken = shaking.then_some(&self.head_motion);
         let (vp, eye, fg_vp) = match (self.orbit, cam) {
             (Some(o), _) => {
                 let (vp, eye) = orbit_camera(focus, field, r.aspect(), o);
                 (vp, eye, None)
             }
             (None, Some(c)) => {
-                let (vp, near, eye) = cockpit_camera(s, c, head, r.aspect());
+                let (vp, near, eye) = cockpit_camera(s, c, head, r.aspect(), shaken);
                 (vp, eye, Some(near))
             }
             (None, None) if aim_view.is_some() => {
@@ -4576,6 +4605,7 @@ fn main() {
     sim.engine_overheat = diff.has(difficulty::Flag::EngineOverheat);
     sim.separate_start = diff.has(difficulty::Flag::SeparateEStart);
     sim.realistic_landings = diff.has(difficulty::Flag::RealisticLandings);
+    sim.head_shake = diff.has(difficulty::Flag::HeadShake);
     sim.realism = il2_fm::sim::Realism {
         stalls: diff.has(difficulty::Flag::StallsSpins),
         torque: diff.has(difficulty::Flag::TorqueGyro),
@@ -4876,7 +4906,7 @@ fn main() {
             (Some(head), Some(cp)) => {
                 let g = |i: usize| head.get(i).copied().unwrap_or(0.0).to_radians();
                 let (world, near, e) =
-                    cockpit_camera(&sim, cp.eye, (g(0), g(1)), w as f32 / h as f32);
+                    cockpit_camera(&sim, cp.eye, (g(0), g(1)), w as f32 / h as f32, None);
                 (vp, eye, fg_vp) = (world, e, Some(near));
                 let c = r.upload(&cp.mesh.take().unwrap_or_default());
                 r.set_transform(
@@ -4990,6 +5020,9 @@ fn main() {
         wind_rng: weapons::Rng::new(0x3157),
         start_hour: time_of_day,
         hud_log: menu::properties_vfs(&vfs, "i18n/hud_log", &menu::language()),
+        head_motion: head_shake::Head::default(),
+        head_shake_on: diff.has(difficulty::Flag::HeadShake)
+            || diff.has(difficulty::Flag::WindTurbulence),
         devicelink: devicelink::DeviceLink::open(&args.root, args.devicelink),
         recorder: args.record.as_ref().and_then(|p| {
             let options = record_options();

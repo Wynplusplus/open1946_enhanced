@@ -131,6 +131,11 @@ pub struct Sim {
     pub engine_throttle: Vec<f64>,
     /// Difficulty Separate Engine Start: several stopped engines can't be started at once.
     pub separate_start: bool,
+    /// How hard the airframe shakes (0…1), and the shake that guns, hits and engines add
+    /// (`producedShakeLevel`, decaying by 0.9 a tick) with Head Shake on.
+    pub shake_level: f64,
+    pub produced_shake: f64,
+    pub head_shake: bool,
     /// Difficulty Realistic Landings (the player's aircraft): off, ground strikes do no damage
     /// and every surface rolls smooth.
     pub realistic_landings: bool,
@@ -369,6 +374,9 @@ impl Sim {
             engine_throttle: vec![0.0; engines.len()],
             separate_start: false,
             realistic_landings: true,
+            shake_level: 0.0,
+            produced_shake: 0.0,
+            head_shake: false,
             engines,
             vel: ori * DVec3::new(speed, 0.0, 0.0),
             ac,
@@ -429,6 +437,52 @@ impl Sim {
     pub fn tick(&mut self, input: &Inputs, ground: &impl Ground) {
         self.step(TICK, input, ground);
         self.update_systems(TICK);
+        self.update_shake();
+    }
+
+    /// How hard the airframe shakes, 0…1 (`RealFlightModel.shakeLevel`): rolling over rough
+    /// ground, buffeting at high angles of attack, gear and flaps in the airflow, overspeed, and
+    /// with Head Shake the decaying shake of engines, guns and hits (`producedShakeLevel`).
+    fn update_shake(&mut self) {
+        let ias = self.ias;
+        let mut l = 0.0;
+        if self.on_ground {
+            l += 30.0 * self.gear.roughness() * self.vel.length() / self.mass().max(1.0);
+        } else {
+            if ias > 10.0 {
+                let s = self.aoa.abs().to_radians().sin();
+                if s > 0.02 {
+                    l += 0.07 * (s * s - 4.0e-4) * (ias - 10.0);
+                }
+            }
+            if ias > 35.0 {
+                let mains = self
+                    .ac
+                    .gear
+                    .iter()
+                    .any(|g| g.kind == crate::aircraft::ContactKind::Wheel);
+                if self.ac.controls.retractable && mains && self.ct.gear > 0.0 {
+                    l += 2.0 * 0.002 * self.ct.gear * (ias - 35.0);
+                }
+                if self.ct.flaps > 0.0 {
+                    l += 0.004 * self.ct.flaps * (ias - 35.0);
+                }
+            }
+        }
+        let vmax = self.structure.vmax_allowed;
+        if ias > vmax * 0.8 {
+            l = 0.01 * (ias - vmax * 0.8);
+        }
+        if self.head_shake {
+            // Running engines (`Motor`: the thrust over `Thrust`, at most 0.21).
+            for (p, st) in self.ac.engines.iter().zip(&self.engines) {
+                let e = (st.thrust / p.thrust_max.max(1e-9)).clamp(0.0, 1.0) * 0.21;
+                self.produced_shake = self.produced_shake.max(e);
+            }
+            l += self.produced_shake;
+            self.produced_shake *= 0.9;
+        }
+        self.shake_level = l.min(1.0);
     }
 
     fn step(&mut self, dt: f64, input: &Inputs, ground: &impl Ground) {

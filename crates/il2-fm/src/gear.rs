@@ -128,6 +128,11 @@ impl GearState {
         a + (b - a) * ((self.rng >> 11) as f64 / (1u64 << 53) as f64)
     }
 
+    /// The surface roughness under the wheels now.
+    pub fn roughness(&self) -> f64 {
+        self.roughness
+    }
+
     /// Sets the surface roughness directly.
     pub fn set_roughness(&mut self, r: f64) {
         self.roughness = r;

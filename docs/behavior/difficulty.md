@@ -118,4 +118,6 @@ They act on the player's aircraft only (the AI flies its own flight model).
   propeller strikes) and every surface counts as smooth (`plateFriction` returns 0.2 instead of
   the surface's: 0 concrete, 0.8 packed earth, 5 rough, the default grass). On, the crash of a
   player sinking faster than 20 m/s can also end in an explosion (2 % per contact, not ported).
-- Not yet: Head Shake, Reliability (engine wear).
+- Head Shake: the cockpit view moves with the aircraft's motion and shakes with the airframe
+  (docs/behavior/cockpit.md "Head shake"). Done.
+- Not yet: Reliability (engine wear).
