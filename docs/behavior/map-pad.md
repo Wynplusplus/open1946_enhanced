@@ -26,9 +26,12 @@ point under the cursor in place; a right click steps one way until the last step
 - the grid: the largest of 100 km, 10 km, 1 km, 100 m, 10 m whose three cells fit the pad's
   shorter side; lines grey 127, every tenth 192, the lighter ones labelled with their position
   in km to one decimal (`x.y`);
-- other aircraft as plane icons in their side's colour (red 1, blue 2), turned to their
-  heading, unless No Map Icons (`drawAir`; the original also draws columns, AAA, airfields and
-  radio beacons, not ported yet);
+- the mission's targets with their objective icons (`ZutiSupportMethods.drawTargets`, as on the
+  briefing map);
+- unless No Map Icons: AAA (guns on the ground that fire at aircraft, `drawAAAandFillAir`) with the
+  `antiaircraft` icon in their side's colour, and other aircraft as plane icons in their side's
+  colour (red 1, blue 2), turned to their heading (`drawAir`); (columns show in the original only
+  when they are targets, which the target icons cover; radio beacons are not ported);
 - unless No Minimap Path, the player's route (`drawPlayerPath`): black lines through its
   waypoints (not the take-off points `TAKEOFF_004`/`_005`), each waypoint's action icon
   (normfly, takeoff, landing, gattack) and, at the three closest zoom steps and more than 1 km

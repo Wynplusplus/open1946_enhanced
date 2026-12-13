@@ -3460,6 +3460,12 @@ impl Game {
                         .collect()
                 })
                 .unwrap_or_default();
+            let aaa: Vec<(f64, f64, u8)> = self
+                .flak
+                .iter()
+                .filter(|b| b.alive && b.is_aaa())
+                .map(|b| (b.pos.x, b.pos.y, b.army))
+                .collect();
             let field = &self.field;
             self.map_pad.draw(
                 &mut self.hud,
@@ -3468,6 +3474,7 @@ impl Game {
                 shows,
                 (self.sim.pos, heading(self.sim.ori)),
                 &others,
+                &aaa,
                 |x, y| field.height_at(x, y),
             );
         }
@@ -5653,10 +5660,16 @@ fn main() {
         if let Some(i) = img {
             art.push(("map2d".into(), i));
         }
-        for n in [
-            "normfly", "takeoff", "landing", "gattack", "plane", "runaway", "front1", "front2",
-            "front3", "front4",
-        ] {
+        let extra = [
+            "plane",
+            "runaway",
+            "front1",
+            "front2",
+            "front3",
+            "front4",
+            "antiaircraft",
+        ];
+        for n in briefing::ICONS.iter().chain(extra.iter()) {
             if let Some(i) = briefing::icon_image(&game.vfs, n) {
                 art.push((format!("i_{n}"), i));
             }
@@ -5681,6 +5694,15 @@ fn main() {
         });
         game.map_pad.front = front_markers(mis_path.as_deref());
         game.map_pad.army = game.player_army;
+        game.map_pad.targets = mission
+            .as_ref()
+            .map(|m| {
+                briefing::targets(m)
+                    .into_iter()
+                    .map(|t| (briefing::ICONS[t.icon].to_owned(), t.x, t.y))
+                    .collect()
+            })
+            .unwrap_or_default();
         game.map_pad.wp_labels = video_setup.misc[setup::MAP_WP_LABELS];
         game.hud.log_low = video_setup.misc[setup::LOW_INFO];
         // One airfield per group of runway ends within 3 km.

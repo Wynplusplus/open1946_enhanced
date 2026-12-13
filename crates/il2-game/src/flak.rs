@@ -57,6 +57,11 @@ struct Mount {
 }
 
 impl Battery {
+    /// A gun on the ground firing at aircraft (`AAA`, the map pad's `antiaircraft` icon).
+    pub fn is_aaa(&self) -> bool {
+        self.air && self.mount.part.is_none()
+    }
+
     pub fn spec(&self) -> Arc<GunSpec> {
         self.spec.clone()
     }

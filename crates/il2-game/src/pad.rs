@@ -65,6 +65,8 @@ pub struct Pad {
     pub army: u8,
     /// The waypoints' labels (Misc Settings' Small Map WP Labels).
     pub wp_labels: bool,
+    /// The mission's targets (`ZutiSupportMethods.drawTargets`): icon name, x, y.
+    pub targets: Vec<(String, f64, f64)>,
 }
 
 impl Pad {
@@ -91,6 +93,7 @@ impl Pad {
             airfields: Vec::new(),
             army: 1,
             wp_labels: true,
+            targets: Vec::new(),
         }
     }
 
@@ -289,6 +292,7 @@ impl Pad {
         shows: Shows,
         player: (DVec3, f64),
         others: &[(DVec3, f64, [f32; 4])],
+        aaa: &[(f64, f64, u8)],
         ground: impl Fn(f64, f64) -> f64,
     ) {
         if !self.open {
@@ -392,6 +396,22 @@ impl Pad {
         let clip = |a: [f32; 2], b: [f32; 2]| crate::briefing::clip(a, b, rr);
         let inside = |p: [f32; 2]| p[0] >= rr[0] && p[0] <= rr[2] && p[1] >= rr[1] && p[1] <= rr[3];
         let black = [0.0, 0.0, 0.0, 1.0];
+        // The mission's targets.
+        for (icon, x, y) in &self.targets {
+            let q = to(*x, *y);
+            if inside(q) {
+                hud.icon(&format!("i_{icon}"), q[0], q[1], isz, [1.0, 1.0, 0.0, 1.0]);
+            }
+        }
+        // AAA (`drawAAAandFillAir`), in its side's colour.
+        if shows.icons {
+            for &(x, y, a) in aaa {
+                let q = to(x, y);
+                if inside(q) {
+                    hud.icon("i_antiaircraft", q[0], q[1], isz, army_color(a));
+                }
+            }
+        }
         // Other aircraft, in their side's colour.
         if shows.icons {
             for &(p, heading, color) in others {
