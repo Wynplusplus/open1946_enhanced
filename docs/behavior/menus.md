@@ -277,6 +277,14 @@ original's numbers live in its renderer), and Landscape Detail's forest setting 
 lowest levels) leaves the forests out. The lighting, detail and sky levels are kept but change nothing
 yet.
 
+## Network (Setup)
+`GUISetupNet`: a dialog at 224,176 576×288 with "setupNet.Internet" at 32,32 and the speed combo at
+256,32 (272 wide): Modem 9.6K, 14.4K, 28.8K, 56K, ISDN, Cable/xDSL, LAN (900, 1500, 3000, 5000, 10000,
+25000, 100000 bytes/s; a stored speed shows as the nearest, `setComboSpeed`), "setupNet.Skin" right-
+aligned at 32,96 (432 wide) with its switch at 520,120, a separator at 32,176 (512 wide), Back (lamp
+56,232, label 88,208). Saved to `setup.ini` `[net]`. OpenIL2 sends its state 20 times a second from
+5000 bytes/s and proportionally less often on slower links; skins are not sent yet.
+
 ## Misc Settings (Setup)
 `GUISetupMisc` (from the Setup and the Esc menu): a dialog at 96,32 832×736, the page lamps at x 56
 (General at 54, HUD at 118; the open page's lamp green), a separator at 320, the page's switches at x 368

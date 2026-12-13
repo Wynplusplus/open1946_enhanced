@@ -20,6 +20,8 @@ mod input_screen;
 mod misc_screen;
 #[path = "menu_net.rs"]
 mod net_screen;
+#[path = "menu_netsetup.rs"]
+mod netsetup_screen;
 #[path = "menu_objects.rs"]
 mod objects_screen;
 #[path = "menu_pilots.rs"]
@@ -255,6 +257,8 @@ enum Screen {
     SetupVideo3d,
     /// `GUISetupMisc`.
     SetupMisc,
+    /// `GUISetupNet`.
+    SetupNet,
     /// Multiplay: `GUINet`, `GUINetNewClient`, `GUINetNewServer`.
     Net,
     NetJoin,
@@ -1237,6 +1241,7 @@ impl Menu {
             Screen::SetupInput => return self.draw_setup_input(w, h),
             Screen::SetupVideo3d => return self.draw_setup_video3d(w, h),
             Screen::SetupMisc => return self.draw_setup_misc(w, h),
+            Screen::SetupNet => return self.draw_setup_net(w, h),
             Screen::Net => return self.draw_net(w, h),
             Screen::NetJoin => return self.draw_net_join(w, h),
             Screen::NetServer => return self.draw_net_server(w, h),
@@ -1345,7 +1350,7 @@ impl Menu {
             | Screen::SetupInput
             | Screen::SetupVideo3d
             | Screen::SetupMisc
-            | Screen::SetupMisc => self.s("setup.info", "Setup"),
+            | Screen::SetupNet => self.s("setup.info", "Setup"),
             Screen::Training => self.s("training.infoSelect", "Training"),
             Screen::Credits => self.s("credits.info", "Credits"),
             Screen::Pilots => self.s("player.info", "Pilots"),
@@ -1378,6 +1383,7 @@ impl Menu {
             | Screen::SetupInput
             | Screen::SetupVideo3d
             | Screen::SetupMisc
+            | Screen::SetupNet
             | Screen::Net
             | Screen::NetJoin
             | Screen::NetServer
@@ -5043,14 +5049,7 @@ impl ApplicationHandler for Menu {
                             | Screen::SetupInput
                             | Screen::SetupVideo3d
                             | Screen::SetupMisc
-                            | Screen::SetupMisc
-                            | Screen::Net
-                            | Screen::NetJoin
-                            | Screen::NetServer
-                            | Screen::SetupInput
-                            | Screen::SetupVideo3d
-                            | Screen::SetupMisc
-                            | Screen::SetupMisc
+                            | Screen::SetupNet
                             | Screen::Net
                             | Screen::NetJoin
                             | Screen::NetServer
@@ -5377,6 +5376,10 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
         "net-server" => {
             menu.net_missions = net_screen::missions_for_shot(&menu.root);
             Screen::NetServer
+        }
+        "setup-net" => {
+            menu.open_net_setup();
+            Screen::SetupNet
         }
         "setup-misc" => {
             menu.open_misc();

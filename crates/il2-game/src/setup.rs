@@ -19,7 +19,21 @@ pub struct Setup {
     pub common: Option<u8>,
     /// Misc Settings (`GUISetupMisc`), by `MISC` order.
     pub misc: [bool; 8],
+    /// Network (`GUISetupNet`): the connection's speed in bytes per second, and skin download.
+    pub net_speed: u32,
+    pub net_skins: bool,
 }
+
+/// The connection speeds offered (`speed`), and their names (`setupNet.*`).
+pub const NET_SPEEDS: [(u32, &str, &str); 7] = [
+    (900, "setupNet.Modem(9.6K)", "Modem (9.6K)"),
+    (1500, "setupNet.Modem(14.4K)", "Modem (14.4K)"),
+    (3000, "setupNet.Modem(28.8K)", "Modem (28.8K)"),
+    (5000, "setupNet.Modem(56K)", "Modem (56K)"),
+    (10000, "setupNet.ISDN", "ISDN"),
+    (25000, "setupNet.Cable,xDSL", "Cable, xDSL"),
+    (100000, "setupNet.LAN", "LAN"),
+];
 
 /// The Misc Settings switches: their `misc.*` label, file key, default, and page (0 General,
 /// 1 HUD).
@@ -65,6 +79,8 @@ impl Default for Setup {
             video: COMMON[2],
             common: Some(2),
             misc: MISC.map(|m| m.2),
+            net_speed: 25000,
+            net_skins: true,
         }
     }
 }
@@ -100,6 +116,8 @@ impl Setup {
                 "master" => s.master = v.min(14) as u8,
                 "objects" => s.objects = v.min(14) as u8,
                 "common" => s.common = (v < 5).then_some(v as u8),
+                "net_speed" => s.net_speed = v.clamp(900, 200_000),
+                "net_skins" => s.net_skins = v != 0,
                 _ if MISC.iter().any(|m| m.1 == k) => {
                     let i = MISC.iter().position(|m| m.1 == k).unwrap_or(0);
                     s.misc[i] = v != 0;
@@ -134,6 +152,10 @@ impl Setup {
                     .enumerate()
                     .map(|(i, v)| format!("video{i} {v}\n"))
                     .collect::<String>()
+                    + &format!(
+                        "[net]\nnet_speed {}\nnet_skins {}\n",
+                        self.net_speed, self.net_skins as u8
+                    )
                     + "[misc]\n"
                     + &MISC
                         .iter()
@@ -147,6 +169,23 @@ impl Setup {
     /// How far the air carries (Visibility, OpenIL2's mapping): the fog's density factor.
     pub fn fog_factor(&self) -> f32 {
         [2.0, 1.4, 1.0, 0.75][self.video[0] as usize]
+    }
+
+    /// The pick of `NET_SPEEDS` nearest the speed (`setComboSpeed`).
+    pub fn net_speed_index(&self) -> usize {
+        let mut i = 0;
+        while i < NET_SPEEDS.len() - 1
+            && self.net_speed >= (NET_SPEEDS[i].0 + NET_SPEEDS[i + 1].0) / 2
+        {
+            i += 1;
+        }
+        i
+    }
+
+    /// Seconds between state packets for this speed (OpenIL2: 20 a second from 5000 bytes/s,
+    /// fewer on slower links).
+    pub fn net_send_step(&self) -> f64 {
+        0.05 * (5000.0 / self.net_speed as f64).max(1.0)
     }
 
     /// Whether forests are drawn (Land Detail's `Forest` above 0).
@@ -176,6 +215,8 @@ mod tests {
             video: [3, 1, 0, 2, 5, 0],
             common: None,
             misc: [true, false, true, false, true, true, false, true],
+            net_speed: 3000,
+            net_skins: false,
         };
         s.save(&dir);
         assert_eq!(Setup::load(&dir), s);

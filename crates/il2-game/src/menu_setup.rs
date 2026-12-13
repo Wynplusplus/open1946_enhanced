@@ -100,7 +100,7 @@ impl Menu {
                 Some(Screen::SetupSound),
             ),
             ("setup.Input", "Input", 208.0, Some(Screen::SetupInput)),
-            ("setup.Network", "Network", 256.0, None),
+            ("setup.Network", "Network", 256.0, Some(Screen::SetupNet)),
             ("setup.Misc", "Misc", 304.0, Some(Screen::SetupMisc)),
         ];
         let mut go = None;
@@ -148,6 +148,9 @@ impl Menu {
             }
             if s == Screen::SetupMisc {
                 self.open_misc();
+            }
+            if s == Screen::SetupNet {
+                self.open_net_setup();
             }
         }
         if back || self.keys.contains(&KeyCode::Escape) {

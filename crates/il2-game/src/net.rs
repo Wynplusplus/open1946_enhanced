@@ -25,7 +25,6 @@ const BYE: u8 = 7;
 const CHAT: u8 = 8;
 
 /// Seconds between state packets, and how far behind real time remote aircraft are shown.
-const SEND_STEP: f64 = 0.05;
 const DELAY: f64 = 0.1;
 
 pub struct Remote {
@@ -106,6 +105,8 @@ pub struct Net {
     pub remotes: Vec<Remote>,
     start: Instant,
     next_send: f64,
+    /// Seconds between state packets (Setup's Network speed).
+    send_step: f64,
     last_bullet: u64,
     pending_fire: Vec<BulletSpawn>,
     peers_info: HashMap<u32, (String, String, u8)>,
@@ -135,6 +136,7 @@ impl Net {
             remotes: Vec::new(),
             start: Instant::now(),
             next_send: 0.0,
+            send_step: crate::setup::Setup::load(&crate::menu::data_dir()).net_send_step(),
             last_bullet: 0,
             pending_fire: Vec::new(),
             peers_info: HashMap::new(),
@@ -183,6 +185,8 @@ impl Net {
                         remotes: Vec::new(),
                         start: Instant::now(),
                         next_send: 0.0,
+                        send_step: crate::setup::Setup::load(&crate::menu::data_dir())
+                            .net_send_step(),
                         last_bullet: 0,
                         pending_fire: Vec::new(),
                         peers_info: HashMap::new(),
@@ -287,6 +291,7 @@ impl Net {
             remotes: Vec::new(),
             start: Instant::now(),
             next_send: 0.0,
+            send_step: crate::setup::Setup::load(&crate::menu::data_dir()).net_send_step(),
             last_bullet: 0,
             pending_fire: Vec::new(),
             peers_info: HashMap::new(),
@@ -838,7 +843,7 @@ impl Net {
         if now < self.next_send {
             return;
         }
-        self.next_send = now + SEND_STEP;
+        self.next_send = now + self.send_step;
         let s = track::AircraftState {
             id: self.id,
             pos: sim.pos,
