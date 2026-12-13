@@ -1758,13 +1758,40 @@ impl Game {
         match page {
             1 => ("Wingman", attack),
             2 => ("Group", attack),
-            3 => ("Technical_Submenu", vec![(1, "Aborting"), (0, "Back")]),
+            3 => (
+                "Technical_Submenu",
+                vec![(1, "Aborting_Mission"), (0, "Back")],
+            ),
+            4 => (
+                "Tactical_Submenu",
+                vec![
+                    (1, "Tighten_Formation"),
+                    (2, "Loosen_Formation"),
+                    (0, "Back"),
+                ],
+            ),
+            5 => (
+                "Change_Formation_Submenu",
+                vec![
+                    (1, "C_F_ECHELONRIGHT"),
+                    (2, "C_F_ECHELONLEFT"),
+                    (3, "C_F_VIC"),
+                    (4, "C_F_FINGERFOUR"),
+                    (5, "C_F_DIAMOND"),
+                    (6, "C_F_LINEABREAST"),
+                    (7, "C_F_LINEASTERN"),
+                    (8, "C_F_JAVELIN"),
+                    (0, "Back"),
+                ],
+            ),
             _ => (
                 "MainMenu",
                 vec![
                     (1, "Wingman"),
                     (2, "Group"),
                     (3, "Technical_Submenu"),
+                    (4, "Tactical_Submenu"),
+                    (5, "Change_Formation_Submenu"),
                     (0, "Back"),
                 ],
             ),
@@ -1778,9 +1805,37 @@ impl Game {
             (0, 1) => return self.orders_menu = Some(1),
             (0, 2) => return self.orders_menu = Some(2),
             (0, 3) => return self.orders_menu = Some(3),
+            (0, 4) => return self.orders_menu = Some(4),
+            (0, 5) => return self.orders_menu = Some(5),
             (0, 0) => return self.orders_menu = None,
             (_, 0) => return self.orders_menu = Some(0),
             (3, 1) => O::ReturnHome,
+            // Formation orders: the flight's shape or spacing, at once.
+            (4 | 5, _) => {
+                let (kind, k) = match (page, d) {
+                    (4, 1) => (None, 0.667),
+                    (4, 2) => (None, 1.333),
+                    // `OrderChange_Formation_To_1…8`: formations 2, 3, 6, 7, 8, 4, 5, 9.
+                    (5, 1..=8) => (Some([2, 3, 6, 7, 8, 4, 5, 9][d as usize - 1]), 1.0),
+                    _ => return,
+                };
+                let key = Self::order_items(page)
+                    .1
+                    .iter()
+                    .find(|i| i.0 == d)
+                    .map_or("", |i| i.1);
+                let text = self
+                    .hud_order
+                    .get(key)
+                    .cloned()
+                    .unwrap_or_else(|| key.into());
+                if let Some(t) = self.traffic.as_mut() {
+                    t.formation(kind, k);
+                }
+                self.hud.message(text);
+                self.orders_menu = None;
+                return;
+            }
             (_, 1) => O::CoverMe,
             (_, 2) => O::AttackAll,
             (_, 3) => O::AttackFighters,
@@ -3545,7 +3600,7 @@ impl Game {
             };
             let mut lines = vec![(tr(title), true)];
             for (n, k) in items {
-                let sub = matches!(k, "Wingman" | "Group" | "Technical_Submenu");
+                let sub = k.ends_with("_Submenu") || matches!(k, "Wingman" | "Group");
                 lines.push((format!("{n}. {}", tr(k)), sub));
             }
             for (i, (l, bold)) in lines.into_iter().enumerate() {

@@ -211,8 +211,12 @@ Tab (the `orders` group's `activate`, as the original's default) opens the order
 top left (5 % across, from two lines down; `HUD.renderOrder`) with the texts of `i18n/hud_order`: the
 page's title, then its items numbered 1–9 and 0. While it is open the number keys and Esc go to it
 (Esc or 0 is Back; Back on the main menu closes it). OpenIL2's pages: Main Menu (1 Wingman, 2 Group,
-3 Technical), Wingman and Group (1 Cover Me, 2 Target All, 3 Attack Fighters, 4 Attack Bombers,
-5 Attack My Target, 6 Break, 7 Rejoin) and Technical (1 Aborting). An order goes to the next
+3 Technical, 4 Tactical, 5 Change Formation), Wingman and Group (1 Cover Me, 2 Target All, 3 Attack
+Fighters, 4 Attack Bombers, 5 Attack My Target, 6 Break, 7 Rejoin), Technical (1 Aborting Mission),
+Tactical (1 Tighten, 2 Loosen Formation: the flight's spacing ×0.667, at least 0.9, or ×1.333, at most
+20) and Change Formation (1 echelon right, 2 echelon left, 3 vic, 4 finger four, 5 diamond, 6 line
+abreast, 7 line astern, 8 javelin: formation types 2, 3, 6, 7, 8, 4, 5, 9 of `Formation.gather`, kept
+at the flight's spacing). An order goes to the next
 aircraft of the player's flight (Wingman) or all of it (Group; the original's sections, pairs and
 squadron are not split out), stands until the next one, and closes the menu:
 - Target All / Attack Fighters / Attack Bombers: each attacks the nearest enemy aircraft (of that
@@ -223,6 +227,6 @@ squadron are not split out), stands until the next one, and closes the menu:
 - Break: fight at will (as Target All, out of formation);
 - Rejoin: no attacks, back into formation;
 - Aborting: turn for home (`readyToReturn`).
-Ordered aircraft also leave the route corridor to fight. Ground control, frequency, formation
-changes, drop tanks and the voice replies are not ported. OpenIL2's weapon-group cycling moves from
+Ordered aircraft also leave the route corridor to fight. Ground control, frequency, drop tanks and
+the voice replies are not ported. OpenIL2's weapon-group cycling moves from
 Tab to Backslash for the keyboard (the gamepad keeps it on L1).

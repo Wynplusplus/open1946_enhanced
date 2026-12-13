@@ -42,6 +42,9 @@ pub enum RadioOrder {
 
 pub struct AiPlane {
     pub name: String,
+    /// The class chain (formation shapes and spacing) and the current formation and spacing.
+    lineage: Vec<String>,
+    formation: (u8, f64),
     /// The player's last radio order to this aircraft.
     pub radio: Option<RadioOrder>,
     pub army: u8,
@@ -119,6 +122,8 @@ pub struct Traffic {
     pub planes: Vec<AiPlane>,
     /// The player's side.
     pub player_army: u8,
+    /// The mission's year (formation shapes).
+    year: u32,
     /// The world's wind with Wind & Turbulence on: AI aircraft in the air fly in its steady
     /// part (`AIFlightModel`, `getVectorAI`).
     pub wind: Option<il2_fm::wind::Wind>,
@@ -275,6 +280,7 @@ impl Traffic {
             planes: Vec::new(),
             player_army,
             reveal_player: false,
+            year: 1943,
             wind: None,
             clock: 0.0,
             player_wing: m.player_wing.clone(),
@@ -310,6 +316,7 @@ impl Traffic {
             .and_then(|d| crate::group_love::LoveNet::from_dll(&d))
             .map(std::sync::Arc::new);
         t.clouds = (m.cloud_type, m.cloud_height);
+        t.year = m.year;
         let (month, day) = m.date.unwrap_or((6, 15));
         t.sky = (m.time_hours, (m.year.max(1900), month, day), 50.0);
         t.light = crate::vis::Light::new(t.sky.0, t.sky.1, t.sky.2, m.cloud_type, m.cloud_height);
@@ -458,6 +465,8 @@ impl Traffic {
                     credited: false,
                     kill_logged: false,
                     radio: None,
+                    lineage: Vec::new(),
+                    formation: (0, 0.0),
                     ga_class: classes_db
                         .lineage(&wing.class)
                         .iter()
@@ -484,8 +493,9 @@ impl Traffic {
                     q.man.fighter = fighter;
                     q.man.stormovik = stormovik;
                     q.man.dive_bomber = dive;
-                    q.man.follow_offset =
-                        formation_offset(&classes_db.lineage(&wing.class), 0, i, m.year);
+                    q.lineage = classes_db.lineage(&wing.class);
+                    q.formation = (0, formation_spacing(&q.lineage));
+                    q.man.follow_offset = formation_offset(&q.lineage, 0, i, m.year);
                 }
             }
         }
@@ -554,6 +564,7 @@ impl Traffic {
             }],
             player_army: 2,
             reveal_player: false,
+            year: 1943,
             wind: None,
             clock: 0.0,
             player_wing: None,
@@ -615,6 +626,8 @@ impl Traffic {
                 credited: false,
                 kill_logged: false,
                 radio: None,
+                lineage: Vec::new(),
+                formation: (0, 0.0),
                 tokg: false,
                 bnz: false,
                 cut_seen: [false; 3],
@@ -917,6 +930,27 @@ impl Traffic {
             p.man.target = None;
             p.man.clear_stack();
             p.man.set_task(crate::maneuver::TASK_NONE);
+            n += 1;
+        }
+        n
+    }
+
+    /// The player's formation orders (`OrderChange_Formation_To_n`, `OrderTighten_Formation`,
+    /// `OrderLoosen_Formation`): a new formation type, and/or the spacing times `k`
+    /// (`setFormationAndScale`; spacing 0.9…20).
+    pub fn formation(&mut self, kind: Option<u8>, k: f64) -> usize {
+        let Some(w) = self.player_wing.clone() else {
+            return 0;
+        };
+        let year = self.year;
+        let mut n = 0;
+        for p in self.planes.iter_mut().filter(|p| p.wing == w && !p.removed) {
+            let (f, sc) = p.formation;
+            let f = kind.unwrap_or(f);
+            let sc = (sc * k).clamp(0.9, 20.0);
+            p.formation = (f, sc);
+            let base = formation_spacing(&p.lineage).max(1e-6);
+            p.man.follow_offset = formation_offset(&p.lineage, f, p.slot, year) * (sc / base);
             n += 1;
         }
         n
@@ -3161,7 +3195,15 @@ pub fn formation_offset(lineage: &[String], f: u8, k: usize, year: u32) -> DVec3
         }
         _ => DVec3::new(25.0, 25.0, 0.0),
     };
-    let scale = if is("ME_323") {
+    o *= formation_spacing(lineage);
+    o
+}
+
+/// The type's formation spacing (`formationScale` at the start).
+pub fn formation_spacing(lineage: &[String]) -> f64 {
+    let is = |n: &str| lineage.iter().any(|c| c.eq_ignore_ascii_case(n));
+    let any = |ns: &[&str]| ns.iter().any(|n| is(n));
+    if is("ME_323") {
         5.0
     } else if any(&["PE_8xyz", "TB_3", "B_17", "B_29"]) {
         3.5
@@ -3177,9 +3219,7 @@ pub fn formation_offset(lineage: &[String], f: u8, k: usize, year: u32) -> DVec3
         1.2
     } else {
         2.2
-    };
-    o *= scale;
-    o
+    }
 }
 
 /// Deck slots of the flights taking off from carriers (`TAKEOFF … N_Chief unit`): per (wing, plane)
