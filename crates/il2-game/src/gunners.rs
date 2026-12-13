@@ -87,6 +87,7 @@ pub fn fire(
                 owner,
                 fuse: None,
                 id: crate::weapons::bullet_id(),
+                arcade: false,
             });
             g.count += 1;
             g.ammo -= 1;

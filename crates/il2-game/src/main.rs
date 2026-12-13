@@ -999,6 +999,8 @@ impl WeaponGroup {
 
 /// The player's guns and the bullets in flight.
 struct Combat {
+    /// Realistic Gunnery off: the player's rounds fly arcade-style and the guns don't kick.
+    arcade: bool,
     guns: Vec<weapons::Gun>,
     stores: Vec<weapons::Store>,
     projectiles: Vec<weapons::Projectile>,
@@ -1021,6 +1023,7 @@ struct Combat {
 impl Combat {
     fn new(guns: Vec<weapons::Gun>, stores: Vec<weapons::Store>) -> Self {
         Combat {
+            arcade: false,
             guns,
             stores,
             projectiles: Vec::new(),
@@ -1044,6 +1047,7 @@ impl Combat {
         targets: &[hitbox::Target],
     ) {
         let objects = &mut view.objects;
+        let fired_from = self.bullets.len();
         let recoil = weapons::fire(
             &mut self.guns,
             triggers,
@@ -1055,7 +1059,11 @@ impl Combat {
             0,
             &mut self.bullets,
         );
-        if recoil != DVec3::ZERO {
+        for b in &mut self.bullets[fired_from..] {
+            b.arcade = self.arcade;
+        }
+        // The guns kick only with Realistic Gunnery (`Gun`: `gunMomentum`).
+        if recoil != DVec3::ZERO && !self.arcade {
             // Gun recoil acts on the aircraft.
             sim.vel += sim.ori * recoil / sim.mass();
             // And shakes it (`gunMomentum`: the recoil moment × 3.5e-5; OpenIL2 takes the
@@ -1995,6 +2003,7 @@ impl Game {
                             owner: usize::MAX,
                             fuse: b.fuse.map(|v| v as f64),
                             id: 0,
+                            arcade: false,
                         });
                     }
                 }
@@ -2365,6 +2374,7 @@ impl Game {
                 owner: usize::MAX,
                 fuse: b.fuse.map(|v| v as f64),
                 id: 0,
+                arcade: false,
             });
         }
     }
@@ -2541,8 +2551,10 @@ impl Game {
         let Some(r) = &self.refly else { return };
         self.sim = r.0.clone();
         let tally = std::mem::take(&mut self.combat.tally);
+        let arcade = self.combat.arcade;
         self.combat = Combat::new(r.1.clone(), r.2.clone());
         self.combat.tally = tally;
+        self.combat.arcade = arcade;
         self.airframe = new_airframe(&self.assets);
         if let Some(n) = self.net.as_mut() {
             n.fly_again();
@@ -5009,6 +5021,10 @@ fn main() {
     if let Some(t) = traffic.as_mut() {
         t.wind = wind.clone();
     }
+    if let Ok(mut b) = weapons::BALLISTICS.write() {
+        b.realistic = diff.has(difficulty::Flag::RealisticGunnery);
+        b.wind = wind.clone().filter(|_| b.realistic);
+    }
     let mut game = Game {
         trails: smoke::Trails::default(),
         airframe,
@@ -5096,7 +5112,11 @@ fn main() {
         head: (0.0, 0.0),
         view,
         env,
-        combat: Combat::new(guns.clone(), stores.clone()),
+        combat: {
+            let mut c = Combat::new(guns.clone(), stores.clone());
+            c.arcade = !diff.has(difficulty::Flag::RealisticGunnery);
+            c
+        },
         collisions: Default::default(),
         audio: {
             let mut a = audio::Audio::start();

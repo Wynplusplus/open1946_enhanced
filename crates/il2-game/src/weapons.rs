@@ -128,6 +128,9 @@ pub struct Bullet {
     pub fuse: Option<f64>,
     /// Unique, increasing serial (track recording).
     pub id: u64,
+    /// The player's round with Realistic Gunnery off: no drag, no drop, and near misses on
+    /// enemies count (`Bullet` flag 0x40000000, `bulletAG`/`bulletKV` 0).
+    pub arcade: bool,
 }
 
 static NEXT_BULLET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -336,6 +339,7 @@ pub fn fire(
                 owner,
                 fuse: None,
                 id: bullet_id(),
+                arcade: false,
             });
             recoil -= dir_body * (b.mass * b.speed);
             g.count += 1;
@@ -386,10 +390,12 @@ pub fn advance(
     while i < bullets.len() {
         let b = &mut bullets[i];
         b.prev = b.pos;
-        let kv = b.ty().kv;
-        let speed = b.vel.length();
-        b.vel += b.vel * (kv * dt * speed);
-        b.vel.z -= 9.8 * dt;
+        if !b.arcade {
+            let kv = b.ty().kv;
+            let speed = b.vel.length();
+            b.vel += b.vel * (kv * dt * speed);
+            b.vel.z -= 9.8 * dt;
+        }
         b.pos += b.vel * dt;
         b.life -= dt;
         if b.fuse.is_some_and(|f| b.life <= f) {
@@ -406,6 +412,15 @@ pub fn advance(
             let b = bullets.swap_remove(i);
             hits.push((b, Hit::Aircraft(id, node, at, parts)));
             continue;
+        }
+        if b.arcade {
+            if let Some((id, node, at, parts)) = crate::hitbox::arcade_hit(targets, b.prev, b.pos) {
+                // An arcade hit strikes at twice the speed.
+                let mut b = bullets.swap_remove(i);
+                b.vel *= 2.0;
+                hits.push((b, Hit::Aircraft(id, node, at, parts)));
+                continue;
+            }
         }
         if let Some((obj, at)) = objects.hit(b.prev, b.pos).filter(|_| !visual) {
             let at = DVec3::new(at.x, at.y, at.z.max(field.height_at(at.x, at.y)));
@@ -914,6 +929,18 @@ fn kf(v: f64) -> f64 {
 
 /// Flies bombs and rockets one step; impacts and burnt-out rockets explode against map objects.
 /// Returns the explosions: point, kg TNT and objects destroyed.
+/// The world's difficulty for falling ordnance (`World.diffCur`, read by `Ballistics` for every
+/// bomb): Realistic Gunnery, and the wind bombs drift in when Wind & Turbulence is on too.
+pub struct Ballistics {
+    pub realistic: bool,
+    pub wind: Option<il2_fm::wind::Wind>,
+}
+
+pub static BALLISTICS: std::sync::RwLock<Ballistics> = std::sync::RwLock::new(Ballistics {
+    realistic: true,
+    wind: None,
+});
+
 pub fn fly(
     projectiles: &mut Vec<Projectile>,
     dt: f64,
@@ -923,6 +950,10 @@ pub fn fly(
     mut blasts: Option<&mut Vec<crate::blast::Blast>>,
 ) -> Vec<(DVec3, f64, usize, usize)> {
     let mut booms = Vec::new();
+    let world = BALLISTICS.read().ok();
+    let realistic = world.as_ref().is_none_or(|w| w.realistic);
+    let wind = world.as_ref().and_then(|w| w.wind.clone());
+    drop(world);
     let mut i = 0;
     while i < projectiles.len() {
         let p = &mut projectiles[i];
@@ -983,10 +1014,16 @@ pub fn fly(
             p.pos += p.vel * dt;
             p.dir = p.vel.normalize_or(p.dir);
         } else {
+            // The airflow: against the wind above 35 m/s when gunnery and wind are realistic.
+            let mut air = p.vel;
+            if let Some(w) = wind.as_ref().filter(|_| speed > 35.0 && realistic) {
+                air -= w.steady_at(p.pos, field.height_at(p.pos.x, p.pos.y));
+            }
+            let speed = air.length();
             let dir_w = if speed < 0.001 {
                 DVec3::NEG_Z
             } else {
-                p.vel / speed
+                air / speed
             };
             let c = p.dir.dot(dir_w);
             let drag = if speed > 330.0 {
@@ -995,7 +1032,10 @@ pub fn fly(
                 0.06 * s * 1.225 * kd(p.pos.z) * speed * speed / 2.0
             };
             let a = drag / p.mass;
-            p.vel += (p.dir * (6.0 * c) - dir_w * 7.0) * (a * dt);
+            // Without Realistic Gunnery bombs fall without air forces.
+            if realistic {
+                p.vel += (p.dir * (6.0 * c) - dir_w * 7.0) * (a * dt);
+            }
             p.vel.z -= 9.80665 * dt;
             p.pos += p.vel * dt;
             // The fins turn the nose into the wind.

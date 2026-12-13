@@ -763,10 +763,10 @@ impl Traffic {
             let c = &self.classes[p.class].assets;
             let mut nodes = world::pose(c, &p.sim);
             p.airframe.apply(&mut nodes, &p.sim);
-            out.push(
-                crate::hitbox::Target::new(1 + n, p.sim.pos, p.sim.ori, &nodes, &c.boxes)
-                    .with_hulls(&c.hulls),
-            );
+            let mut t = crate::hitbox::Target::new(1 + n, p.sim.pos, p.sim.ori, &nodes, &c.boxes)
+                .with_hulls(&c.hulls);
+            t.foe = p.army != self.player_army;
+            out.push(t);
         }
     }
 

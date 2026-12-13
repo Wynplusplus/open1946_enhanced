@@ -30,6 +30,8 @@ pub struct Target {
     chunks: Vec<(usize, Mat4, Vec3, Vec3)>,
     /// Collision hulls per node, when the model has them.
     pub hulls: Option<Arc<Vec<Vec<Hull>>>>,
+    /// An enemy of the player (arcade gunnery's near misses count on it).
+    pub foe: bool,
 }
 
 impl Target {
@@ -61,6 +63,7 @@ impl Target {
             inv: DMat4::from_rotation_translation(ori, pos).inverse(),
             chunks,
             hulls: None,
+            foe: false,
         }
     }
 
@@ -302,9 +305,63 @@ pub fn first_hit(
     })
 }
 
+/// Arcade gunnery (Realistic Gunnery off, `CollideEnvXY`): a round that misses every model
+/// still hits an enemy whose centre it passes within half its radius; it strikes the part
+/// nearest to where it passed (OpenIL2: the first part on the line from there to the centre).
+pub fn arcade_hit(
+    targets: &[Target],
+    a: DVec3,
+    b: DVec3,
+) -> Option<(usize, usize, DVec3, Vec<PartHit>)> {
+    let d = b - a;
+    let len2 = d.length_squared();
+    let mut best: Option<(usize, f64, DVec3)> = None;
+    for (i, t) in targets.iter().enumerate().filter(|(_, t)| t.foe) {
+        let f = if len2 > 1e-12 {
+            ((t.pos - a).dot(d) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let p = a + d * f;
+        if p.distance(t.pos) <= t.radius * 0.5 && best.is_none_or(|(_, bf, _)| f < bf) {
+            best = Some((i, f, p));
+        }
+    }
+    let (i, _, p) = best?;
+    let t = &targets[i];
+    let dir = (t.pos - p).normalize_or(d.normalize_or_zero());
+    let parts = t.shot_trace(p - dir * t.radius, dir);
+    let first = parts.first()?;
+    let at = t.pos + t.ori * first.point;
+    Some((t.id, first.node, at, parts))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arcade_near_miss() {
+        // One 4 m box (radius ~3.5 m) at x = 100.
+        let nodes = [Mat4::IDENTITY];
+        let boxes = [Some((Vec3::splat(-2.0), Vec3::splat(2.0)))];
+        let mut t = Target::new(
+            1,
+            DVec3::new(100.0, 0.0, 0.0),
+            DQuat::IDENTITY,
+            &nodes,
+            &boxes,
+        );
+        let (a, b) = (DVec3::new(90.0, 0.0, 0.0), DVec3::new(110.0, 0.0, 0.0));
+        // 1.5 m off the centre is within half the radius; it counts only for a foe, and 6 m off
+        // never.
+        let off = DVec3::new(0.0, 0.0, 3.0);
+        assert!(arcade_hit(std::slice::from_ref(&t), a + off * 0.5, b + off * 0.5).is_none());
+        t.foe = true;
+        let near = arcade_hit(std::slice::from_ref(&t), a + off * 0.5, b + off * 0.5);
+        assert_eq!(near.map(|h| (h.0, h.1)), Some((1, 0)));
+        assert!(arcade_hit(std::slice::from_ref(&t), a + off * 2.0, b + off * 2.0).is_none());
+    }
 
     #[test]
     fn box_hits() {

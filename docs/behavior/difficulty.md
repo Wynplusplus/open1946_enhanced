@@ -72,7 +72,15 @@ What the runtime does with each flag, and what OpenIL2 does so far:
 - Separate Engine Start: the engine key (`AIRCRAFT_TOGGLE_ENGINE`) does nothing when several
   engines are selected and the first of them is stopped: each engine is started on its own
   (docs/behavior/controls.md "Engine selection"). Done.
-- Not yet: Realistic Gunnery, Bomb Fuzes, Fragile Torpedoes, Rocket
+- Realistic Gunnery: off, the player's rounds fly with neither drag nor drop (`bulletAG`,
+  `bulletKV` 0), and a round that misses every model still hits an enemy whose centre it passes
+  within half its collision radius: it strikes the nearest part (OpenIL2: the first part on the
+  line from where it passed towards the centre) at twice its speed (`CollideEnvXY` arcade
+  flag, `Bullet.collided`); the player's guns don't kick the aircraft (`gunMomentum` only
+  when on). For every bomb (the world's setting, `Ballistics`): off, no air forces act on a
+  falling bomb; on together with Wind & Turbulence, a bomb faster than 35 m/s meets the air
+  relative to the steady wind. Done.
+- Not yet: Bomb Fuzes, Fragile Torpedoes, Rocket
   Spread, Realistic Bombsights, padlock, map icons, Realistic Pilot Vulnerability, No Instant
   Success, Realistic Navigation Instruments, Shared Kills, Clouds, the per-kind view flags.
 
