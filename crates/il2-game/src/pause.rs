@@ -103,7 +103,12 @@ pub fn draw(
             3,
             Some(Action::Page(crate::menu::embed::Page::Controls)),
         ),
-        (312.0, 48.0, 4, None),
+        (
+            312.0,
+            48.0,
+            4,
+            Some(Action::Page(crate::menu::embed::Page::Misc)),
+        ),
         (424.0, 96.0, 5, Some(Action::Quit)),
         (536.0, 192.0, 6, Some(Action::Resume)),
         (600.0, 48.0, 7, None),

@@ -277,6 +277,17 @@ original's numbers live in its renderer), and Landscape Detail's forest setting 
 lowest levels) leaves the forests out. The lighting, detail and sky levels are kept but change nothing
 yet.
 
+## Misc Settings (Setup)
+`GUISetupMisc` (from the Setup and the Esc menu): a dialog at 96,32 832×736, the page lamps at x 56
+(General at 54, HUD at 118; the open page's lamp green), a separator at 320, the page's switches at x 368
+from y 54, 58 apart, labelled at 400, and Apply & Back (lamp 56,680, label 96,656). General: radio
+chatter, small waypoint labels on the map pad, track recording; HUD: subtitles, the control log, mission
+info, kill info and the low-info HUD (the control log in the lower right corner, 99.5 % across, 6 % up).
+They go to `setup.ini` `[misc]`. OpenIL2 acts on the waypoint labels, recording (flights from the
+menus are recorded unless it is off), subtitles (training), the control log and its low place; chatter,
+mission and kill info are kept for later. The original's other pages (online statistics, server,
+6DoF, user interface, icons) are not ported.
+
 ## Input (Setup)
 `GUISetupInput`: a dialog at 64,48 896×688; "setupIn.JoystickAxes" at 48,32 and the control combo at
 32,80 (224 wide): Aileron, Elevator, Rudder, Throttle (OpenIL2 lists controls where the original lists
@@ -383,7 +394,7 @@ OpenIL2: Quit Mission ends the flight as leaving it did before (the menus show t
 mission or Esc closes the dialog. Video Modes, Video Options, Sound Setup and Controls open the menu's pages of
 those names over the frozen view (without the hangar background); their Apply/Back returns to the
 dialog, and the flight takes up the new key bindings and sound volume at once (video changes apply as in
-the menus). Misc Settings and the recording button are shown dimmed (every flight started
+the menus). Misc Settings opens its page too; the recording button is shown dimmed (every flight started
 from the menus is recorded anyway). For tests, `IL2_PAGE=video|sound|controls` with `IL2_PAUSE_AT`
 opens a page. Under mouse aim the cursor is set free while the dialog
 is open. The window starts full screen (borderless, on the primary monitor), as the original does;

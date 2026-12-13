@@ -16,6 +16,8 @@ mod editor;
 pub mod embed;
 #[path = "menu_input.rs"]
 mod input_screen;
+#[path = "menu_misc.rs"]
+mod misc_screen;
 #[path = "menu_net.rs"]
 mod net_screen;
 #[path = "menu_objects.rs"]
@@ -251,6 +253,8 @@ enum Screen {
     SetupInput,
     /// `GUISetup3D1` (Video Options).
     SetupVideo3d,
+    /// `GUISetupMisc`.
+    SetupMisc,
     /// Multiplay: `GUINet`, `GUINetNewClient`, `GUINetNewServer`.
     Net,
     NetJoin,
@@ -815,6 +819,8 @@ pub struct Menu {
     net_missions: Vec<String>,
     net_mission: usize,
     net_focus: Option<u8>,
+    /// The Misc Settings page shown (0 General, 1 HUD).
+    misc_page: usize,
     renderer: Option<Renderer>,
     hud: Hud,
     cursor: (f32, f32),
@@ -931,6 +937,7 @@ impl Menu {
             net_missions: Vec::new(),
             net_mission: 0,
             net_focus: None,
+            misc_page: 0,
             renderer: None,
             cursor: (0.0, 0.0),
             clicked: false,
@@ -1059,7 +1066,9 @@ impl Menu {
             .arg("--result")
             .arg(&result)
             .args(args);
-        if !args.iter().any(|a| a == "--play") {
+        // Misc Settings' Save Track: every flight is recorded unless turned off.
+        let save = crate::setup::Setup::load(&data_dir()).misc[crate::setup::SAVE_TRACKS];
+        if save && !args.iter().any(|a| a == "--play") {
             cmd.arg("--record").arg(dir.join(format!("{stamp}.otrk")));
         }
         match cmd.spawn() {
@@ -1227,6 +1236,7 @@ impl Menu {
             Screen::SetupSound => return self.draw_setup_sound(w, h),
             Screen::SetupInput => return self.draw_setup_input(w, h),
             Screen::SetupVideo3d => return self.draw_setup_video3d(w, h),
+            Screen::SetupMisc => return self.draw_setup_misc(w, h),
             Screen::Net => return self.draw_net(w, h),
             Screen::NetJoin => return self.draw_net_join(w, h),
             Screen::NetServer => return self.draw_net_server(w, h),
@@ -1333,7 +1343,9 @@ impl Menu {
             | Screen::SetupVideo
             | Screen::SetupSound
             | Screen::SetupInput
-            | Screen::SetupVideo3d => self.s("setup.info", "Setup"),
+            | Screen::SetupVideo3d
+            | Screen::SetupMisc
+            | Screen::SetupMisc => self.s("setup.info", "Setup"),
             Screen::Training => self.s("training.infoSelect", "Training"),
             Screen::Credits => self.s("credits.info", "Credits"),
             Screen::Pilots => self.s("player.info", "Pilots"),
@@ -1365,6 +1377,7 @@ impl Menu {
             | Screen::SetupSound
             | Screen::SetupInput
             | Screen::SetupVideo3d
+            | Screen::SetupMisc
             | Screen::Net
             | Screen::NetJoin
             | Screen::NetServer
@@ -5029,17 +5042,15 @@ impl ApplicationHandler for Menu {
                             | Screen::SetupSound
                             | Screen::SetupInput
                             | Screen::SetupVideo3d
-                            | Screen::Net
-                            | Screen::NetJoin
-                            | Screen::NetServer
+                            | Screen::SetupMisc
+                            | Screen::SetupMisc
                             | Screen::Net
                             | Screen::NetJoin
                             | Screen::NetServer
                             | Screen::SetupInput
                             | Screen::SetupVideo3d
-                            | Screen::Net
-                            | Screen::NetJoin
-                            | Screen::NetServer
+                            | Screen::SetupMisc
+                            | Screen::SetupMisc
                             | Screen::Net
                             | Screen::NetJoin
                             | Screen::NetServer
@@ -5366,6 +5377,10 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
         "net-server" => {
             menu.net_missions = net_screen::missions_for_shot(&menu.root);
             Screen::NetServer
+        }
+        "setup-misc" => {
+            menu.open_misc();
+            Screen::SetupMisc
         }
         "setup-video3d" => {
             menu.open_video3d();

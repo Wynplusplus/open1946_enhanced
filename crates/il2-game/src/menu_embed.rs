@@ -10,6 +10,7 @@ use winit::keyboard::KeyCode;
 pub enum Page {
     Video,
     VideoOptions,
+    Misc,
     Sound,
     Controls,
 }
@@ -52,6 +53,7 @@ impl Menu {
                 self.screen = Screen::SetupSound;
             }
             Page::VideoOptions => self.open_video3d(),
+            Page::Misc => self.open_misc(),
             Page::Controls => self.open_controls(),
         }
     }

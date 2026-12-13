@@ -26,6 +26,8 @@ pub struct Hud {
     messages: Vec<(String, f64)>,
     /// The control log (`HUD.log`): at most 3 lines (id, text, age in seconds), oldest first.
     log: Vec<(u32, String, f64)>,
+    /// The log in the lower right corner (Misc Settings' Low Info HUD).
+    pub log_low: bool,
     /// A line being typed (multiplayer chat), shown under the messages.
     pub prompt: Option<String>,
     pub atlas: Option<Image>,
@@ -41,6 +43,7 @@ impl Hud {
             line: PX,
             messages: Vec::new(),
             log: Vec::new(),
+            log_low: false,
             prompt: None,
             atlas: None,
             verts: Vec::new(),
@@ -637,9 +640,19 @@ impl Hud {
         let n = self.log.len();
         let log: Vec<(String, f64)> = self.log.iter().map(|l| (l.1.clone(), l.2)).collect();
         for (i, (t, age)) in log.into_iter().enumerate() {
-            let y = h * 0.55 + (3 + i - n) as f32 * self.line;
+            // Low Info HUD: the corner instead (`lowInfoHud`: 99.5 % across, 6 % up).
+            let (y, x) = if self.log_low {
+                (
+                    h * 0.94 + (3 + i - n) as f32 * self.line - 3.0 * self.line,
+                    w * 0.995 - self.text_width(&t),
+                )
+            } else {
+                (
+                    h * 0.55 + (3 + i - n) as f32 * self.line,
+                    w * 0.95 - self.text_width(&t),
+                )
+            };
             let k = ((5.0 - age) / 5.0).clamp(0.0, 1.0) as f32;
-            let x = w * 0.95 - self.text_width(&t);
             self.text(x, y, &t, [k, k, 1.0, 1.0]);
         }
         if sight {

@@ -63,6 +63,8 @@ pub struct Pad {
     pub airfields: Vec<(f64, f64)>,
     /// The player's side.
     pub army: u8,
+    /// The waypoints' labels (Misc Settings' Small Map WP Labels).
+    pub wp_labels: bool,
 }
 
 impl Pad {
@@ -88,6 +90,7 @@ impl Pad {
             front: Vec::new(),
             airfields: Vec::new(),
             army: 1,
+            wp_labels: true,
         }
     }
 
@@ -423,7 +426,7 @@ impl Pad {
                 let Some(n) = self.route.get(i + 1) else {
                     continue;
                 };
-                if self.zoom >= 3 {
+                if self.zoom >= 3 || !self.wp_labels {
                     continue;
                 }
                 let (dx, dy) = (p.x - n.x, p.y - n.y);

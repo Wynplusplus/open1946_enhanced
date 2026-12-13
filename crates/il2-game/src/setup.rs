@@ -17,7 +17,30 @@ pub struct Setup {
     pub video: [u8; 6],
     /// The simple page's common level 0–4, or `None` when set one by one (Custom).
     pub common: Option<u8>,
+    /// Misc Settings (`GUISetupMisc`), by `MISC` order.
+    pub misc: [bool; 8],
 }
+
+/// The Misc Settings switches: their `misc.*` label, file key, default, and page (0 General,
+/// 1 HUD).
+pub const MISC: [(&str, &str, bool, u8); 8] = [
+    ("misc.Chatter", "chatter", true, 0),
+    ("misc.SmallMapWPLabels", "map_wp_labels", true, 0),
+    ("misc.SaveTrk", "save_tracks", true, 0),
+    ("misc.SubTitles", "subtitles", true, 1),
+    ("misc.HudLog", "hud_log", true, 1),
+    ("misc.MissionInfoHud", "mission_info", true, 1),
+    ("misc.KillInfoHud", "kill_info", true, 1),
+    ("misc.LowInfoHud", "low_info", false, 1),
+];
+
+/// Indices into `Setup::misc`.
+pub const MAP_WP_LABELS: usize = 1;
+pub const SAVE_TRACKS: usize = 2;
+pub const SUBTITLES: usize = 3;
+pub const HUD_LOG: usize = 4;
+pub const KILL_INFO: usize = 6;
+pub const LOW_INFO: usize = 7;
 
 /// The common levels' settings (`cCommon`).
 pub const COMMON: [[u8; 6]; 5] = [
@@ -41,6 +64,7 @@ impl Default for Setup {
             objects: 14,
             video: COMMON[2],
             common: Some(2),
+            misc: MISC.map(|m| m.2),
         }
     }
 }
@@ -76,6 +100,10 @@ impl Setup {
                 "master" => s.master = v.min(14) as u8,
                 "objects" => s.objects = v.min(14) as u8,
                 "common" => s.common = (v < 5).then_some(v as u8),
+                _ if MISC.iter().any(|m| m.1 == k) => {
+                    let i = MISC.iter().position(|m| m.1 == k).unwrap_or(0);
+                    s.misc[i] = v != 0;
+                }
                 _ if k.starts_with("video") => {
                     if let Ok(i) = k[5..].parse::<usize>() {
                         if i < 6 {
@@ -106,6 +134,12 @@ impl Setup {
                     .enumerate()
                     .map(|(i, v)| format!("video{i} {v}\n"))
                     .collect::<String>()
+                    + "[misc]\n"
+                    + &MISC
+                        .iter()
+                        .zip(self.misc)
+                        .map(|(m, v)| format!("{} {}\n", m.1, v as u8))
+                        .collect::<String>()
             ),
         );
     }
@@ -141,6 +175,7 @@ mod tests {
             objects: 14,
             video: [3, 1, 0, 2, 5, 0],
             common: None,
+            misc: [true, false, true, false, true, true, false, true],
         };
         s.save(&dir);
         assert_eq!(Setup::load(&dir), s);

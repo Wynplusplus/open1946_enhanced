@@ -1213,6 +1213,8 @@ struct Game {
     head_shake_on: bool,
     /// `i18n/hud_log`: the control log's texts.
     hud_log: std::collections::HashMap<String, String>,
+    /// Misc Settings' HUD Log.
+    hud_log_on: bool,
     devicelink: Option<devicelink::DeviceLink>,
     recorder: Option<track::Recorder>,
     net: Option<net::Net>,
@@ -1446,7 +1448,7 @@ fn key_axis(cur: f64, neg: bool, pos: bool, dt: f64) -> f64 {
 impl Game {
     /// `HUD.log`: a control's message from `i18n/hud_log` (not while a track plays).
     fn log(&mut self, key: &str) {
-        if self.playback.is_some() {
+        if self.playback.is_some() || !self.hud_log_on {
             return;
         }
         let text = self
@@ -5386,6 +5388,7 @@ fn main() {
         wind_rng: weapons::Rng::new(0x3157),
         start_hour: time_of_day,
         hud_log: menu::properties_vfs(&vfs, "i18n/hud_log", &menu::language()),
+        hud_log_on: video_setup.misc[setup::HUD_LOG],
         head_motion: head_shake::Head::default(),
         padlock: None,
         curves: curves::Curves::load(&pilots::pilot_dir()),
@@ -5482,6 +5485,7 @@ fn main() {
         subtitles: args
             .subtitles
             .as_deref()
+            .filter(|_| video_setup.misc[setup::SUBTITLES])
             .and_then(|p| std::fs::read(p).ok())
             .map(|d| training::parse_msg(&d))
             .unwrap_or_default(),
@@ -5601,6 +5605,8 @@ fn main() {
         });
         game.map_pad.front = front_markers(mis_path.as_deref());
         game.map_pad.army = game.player_army;
+        game.map_pad.wp_labels = video_setup.misc[setup::MAP_WP_LABELS];
+        game.hud.log_low = video_setup.misc[setup::LOW_INFO];
         // One airfield per group of runway ends within 3 km.
         let mut fields: Vec<(f64, f64)> = Vec::new();
         for r in world::load_runways(&game.vfs, &args.map) {
