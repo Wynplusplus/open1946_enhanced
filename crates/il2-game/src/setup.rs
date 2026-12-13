@@ -12,7 +12,24 @@ pub struct Setup {
     pub height: u32,
     pub master: u8,
     pub objects: u8,
+    /// Video Options (`GUISetup3D1`): visibility 0–3, object lighting 0–2, object detail 0–3,
+    /// land lighting 0–3, land detail 0–5, sky 0–2.
+    pub video: [u8; 6],
+    /// The simple page's common level 0–4, or `None` when set one by one (Custom).
+    pub common: Option<u8>,
 }
+
+/// The common levels' settings (`cCommon`).
+pub const COMMON: [[u8; 6]; 5] = [
+    [0, 0, 1, 0, 0, 1],
+    [1, 1, 1, 1, 1, 1],
+    [2, 2, 2, 2, 2, 1],
+    [2, 2, 2, 2, 3, 2],
+    [3, 2, 3, 3, 4, 2],
+];
+
+/// How many levels each Video Option has.
+pub const VIDEO_LEVELS: [u8; 6] = [4, 3, 4, 4, 6, 3];
 
 impl Default for Setup {
     fn default() -> Self {
@@ -22,6 +39,8 @@ impl Default for Setup {
             height: 960,
             master: 14,
             objects: 14,
+            video: COMMON[2],
+            common: Some(2),
         }
     }
 }
@@ -56,6 +75,14 @@ impl Setup {
                 "height" => s.height = v.clamp(240, 16384),
                 "master" => s.master = v.min(14) as u8,
                 "objects" => s.objects = v.min(14) as u8,
+                "common" => s.common = (v < 5).then_some(v as u8),
+                _ if k.starts_with("video") => {
+                    if let Ok(i) = k[5..].parse::<usize>() {
+                        if i < 6 {
+                            s.video[i] = (v as u8).min(VIDEO_LEVELS[i] - 1);
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -67,10 +94,30 @@ impl Setup {
         let _ = std::fs::write(
             dir.join("setup.ini"),
             format!(
-                "[window]\nfull {}\nwidth {}\nheight {}\n[sound]\nmaster {}\nobjects {}\n",
-                self.full as u8, self.width, self.height, self.master, self.objects
+                "[window]\nfull {}\nwidth {}\nheight {}\n[sound]\nmaster {}\nobjects {}\n[render]\ncommon {}\n{}",
+                self.full as u8,
+                self.width,
+                self.height,
+                self.master,
+                self.objects,
+                self.common.map_or(9, u32::from),
+                self.video
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| format!("video{i} {v}\n"))
+                    .collect::<String>()
             ),
         );
+    }
+
+    /// How far the air carries (Visibility, OpenIL2's mapping): the fog's density factor.
+    pub fn fog_factor(&self) -> f32 {
+        [2.0, 1.4, 1.0, 0.75][self.video[0] as usize]
+    }
+
+    /// Whether forests are drawn (Land Detail's `Forest` above 0).
+    pub fn forests(&self) -> bool {
+        self.video[4] >= 2
     }
 
     /// The loudness factor of the flight's sounds.
@@ -92,6 +139,8 @@ mod tests {
             height: 600,
             master: 7,
             objects: 14,
+            video: [3, 1, 0, 2, 5, 0],
+            common: None,
         };
         s.save(&dir);
         assert_eq!(Setup::load(&dir), s);

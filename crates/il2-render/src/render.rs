@@ -288,6 +288,8 @@ pub struct Renderer {
     /// in pixels. Set, it is drawn after the overlay, inside this rectangle (a 3D view in a
     /// menu, `Renderer::set_inset`).
     inset: Option<[u32; 4]>,
+    /// The fog's density relative to the default (the Setup's visibility).
+    pub fog_scale: f32,
     /// Globals of the foreground (cockpit) pass, drawn after clearing depth.
     fg_globals: wgpu::Buffer,
     fg_globals_bg: wgpu::BindGroup,
@@ -858,6 +860,7 @@ impl Renderer {
             overlay_tex_layout,
             overlay_atlas: None,
             inset: None,
+            fog_scale: 1.0,
             overlay_vbuf,
             overlay_count: 0,
             terrain_pipeline,
@@ -1407,7 +1410,12 @@ impl Renderer {
         let g = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             light_dir: [light.x, light.y, light.z, e.light],
-            fog: [e.horizon[0], e.horizon[1], e.horizon[2], FOG_DENSITY],
+            fog: [
+                e.horizon[0],
+                e.horizon[1],
+                e.horizon[2],
+                FOG_DENSITY * self.fog_scale,
+            ],
             zenith: [e.zenith[0], e.zenith[1], e.zenith[2], 0.0],
         };
         self.queue

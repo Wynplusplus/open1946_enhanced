@@ -3572,6 +3572,7 @@ impl ApplicationHandler for Game {
         if let Some(a) = &self.hud.atlas {
             r.set_overlay_atlas(a);
         }
+        r.fog_scale = setup::Setup::load(&menu::data_dir()).fog_factor();
         self.renderer = Some(r);
         self.last = Instant::now();
         if self.mouse_aim {
@@ -4831,7 +4832,10 @@ fn main() {
     if let Some(t) = traffic.as_mut() {
         t.set_latitude(latitude);
     }
-    let forest = forest::Forest::load(&vfs, &args.map, &terrain.types);
+    // The Setup's Video Options: forests from Land Detail's middle levels on.
+    let video_setup = setup::Setup::load(&menu::data_dir());
+    let forest =
+        forest::Forest::load(&vfs, &args.map, &terrain.types).filter(|_| video_setup.forests());
     let roads = roads::Roads::load(&vfs, &args.map, &terrain.types, terrain.water);
     // Guns of the chosen loadout and their tracers.
     let guns = {

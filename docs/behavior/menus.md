@@ -263,6 +263,20 @@ port and a dogfight mission from `Missions/Net/dogfight` (any depth); Main Menu 
 builder's aircraft (docs/behavior/multiplayer.md). Not ported: server name, password, game type
 (co-op), player count, the LAN search and the original's lobby screens.
 
+## Video Options (Setup)
+`GUISetup3D1`. Simple: a dialog at 0,512 480×256 with "setup3d.Common" and one combo at 80,56 (320
+wide) of five levels, Back (56,200), Custom (424,144) and Apply (424,200). Custom: a dialog at 0,112
+480×656 with six combos at x 80, y 56 + 80·i, each under its heading: Visibility (4 levels), Object
+Lighting (3), Object Detail (4), Landscape Lighting (4), Landscape Detail (6), Sky (3); Back (56,600),
+Simple (424,544), Apply (424,600). A common level sets all six (`cCommon`: 0,0,1,0,0,1 / 1,1,1,1,1,1 /
+2,2,2,2,2,1 / 2,2,2,2,3,2 / 3,2,3,3,4,2); Simple after Custom picks the common level that matches, else
+the last. Apply writes `setup.ini` (`[render] common`, `video0`…`video5`).
+
+What OpenIL2's renderer takes from them: Visibility scales the fog's density (×2, ×1.4, ×1, ×0.75; the
+original's numbers live in its renderer), and Landscape Detail's forest setting (`Forest`, none at the two
+lowest levels) leaves the forests out. The lighting, detail and sky levels are kept but change nothing
+yet.
+
 ## Input (Setup)
 `GUISetupInput`: a dialog at 64,48 896×688; "setupIn.JoystickAxes" at 48,32 and the control combo at
 32,80 (224 wide): Aileron, Elevator, Rudder, Throttle (OpenIL2 lists controls where the original lists

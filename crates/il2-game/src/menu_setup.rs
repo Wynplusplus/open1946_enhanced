@@ -87,7 +87,12 @@ impl Menu {
                 64.0,
                 Some(Screen::SetupVideo),
             ),
-            ("setup.VideoOptions", "Video Options", 112.0, None),
+            (
+                "setup.VideoOptions",
+                "Video Options",
+                112.0,
+                Some(Screen::SetupVideo3d),
+            ),
             (
                 "setup.SoundSetup",
                 "Sound Setup",
@@ -137,6 +142,9 @@ impl Menu {
             self.screen = s;
             if s == Screen::SetupInput {
                 self.open_input();
+            }
+            if s == Screen::SetupVideo3d {
+                self.open_video3d();
             }
         }
         if back || self.keys.contains(&KeyCode::Escape) {
