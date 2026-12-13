@@ -90,8 +90,8 @@ They act on the player's aircraft only (the AI flies its own flight model).
   for more than 0.85 s fatigue the airframe (safety factor, allowed speed, sensitivities). Off,
   the limits stay as loaded and only beyond 13.5 g can a wing break (2 % per step), and only
   when flutter is on (`cutWing` acts with either flag).
-- Wind & Turbulence: on, the world's wind enters the airflow. OpenIL2 has no wind yet, so the
-  flag has no effect.
+- Wind & Turbulence: on, the world's wind enters the airflow (docs/behavior/weather.md "Wind"):
+  the player's aircraft with gusts and turbulence, AI aircraft in the air with the steady wind.
 - Blackouts & Redouts (`calcOverLoad`, `OverLoad`): the load beyond level flight along the
   pilot's spine, *e* = body-z load in g − ½·(body z of the world's up) − ½ (0 on the ground).
   Beyond 2.2 the excess *d* = *e* − 2.2 drains a 4-second tolerance at 0.8·*d* per second (it

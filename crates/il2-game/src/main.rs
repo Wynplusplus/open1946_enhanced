@@ -1177,6 +1177,12 @@ struct Game {
     flak: Vec<flak::Battery>,
     player_army: u8,
     mission: Option<il2_formats::mission::Mission>,
+    /// The mission's wind with Wind & Turbulence on (`Wind`), and the draws its turbulence
+    /// takes.
+    wind: Option<il2_fm::wind::Wind>,
+    wind_rng: weapons::Rng,
+    /// The mission's time of day at the start, hours.
+    start_hour: f64,
     devicelink: Option<devicelink::DeviceLink>,
     recorder: Option<track::Recorder>,
     net: Option<net::Net>,
@@ -2463,6 +2469,23 @@ impl Game {
                     self.assist
                         .update(&self.sim, (i.aileron, i.elevator, i.rudder), TICK);
             }
+            // The air the aircraft flies in (`RealFlightModel`: `getVector` with Wind &
+            // Turbulence on).
+            self.sim.wind = match &self.wind {
+                Some(w) => {
+                    let p = self.sim.pos;
+                    let surf = ground::Surface(field, self.ground.as_ref());
+                    let here = il2_fm::wind::Here {
+                        ground: field.height_at(p.x, p.y),
+                        water: il2_fm::gear::Ground::is_water(&surf, p.x, p.y),
+                        time_ms: self.clock * 1000.0,
+                        hour: self.start_hour + self.clock / 3600.0,
+                    };
+                    let rng = &mut self.wind_rng;
+                    w.at(p, &here, |a, b| rng.range(a, b))
+                }
+                None => DVec3::ZERO,
+            };
             self.sim
                 .tick(&fed, &ground::Surface(field, self.ground.as_ref()));
             let targets = build_targets(
@@ -4383,6 +4406,22 @@ fn main() {
         g_limits: diff.has(difficulty::Flag::GLimits),
         blackouts: diff.has(difficulty::Flag::Blackouts),
     };
+    // The mission's wind (`Mission.load`), felt with Wind & Turbulence on.
+    let wind = mission
+        .as_ref()
+        .filter(|_| diff.has(difficulty::Flag::WindTurbulence))
+        .map(|m| {
+            let [dir, speed, gust, turb] = m.wind;
+            il2_fm::wind::Wind::for_mission(
+                &m.map,
+                m.cloud_type,
+                m.cloud_height,
+                dir,
+                speed,
+                gust,
+                turb,
+            )
+        });
     if let Some(class) = &args.enemy {
         let fwd = sim.ori * DVec3::X;
         let pos = sim.pos + fwd * 150.0;
@@ -4759,6 +4798,9 @@ fn main() {
     let cockpit = assets.cockpit.take();
     sim.structure.twin_fin = assets.twin_fin;
     let airframe = new_airframe(&assets);
+    if let Some(t) = traffic.as_mut() {
+        t.wind = wind.clone();
+    }
     let mut game = Game {
         trails: smoke::Trails::default(),
         airframe,
@@ -4767,6 +4809,9 @@ fn main() {
         flak: batteries,
         player_army,
         mission: mission.clone(),
+        wind: wind.clone(),
+        wind_rng: weapons::Rng::new(0x3157),
+        start_hour: time_of_day,
         devicelink: devicelink::DeviceLink::open(&args.root, args.devicelink),
         recorder: args.record.as_ref().and_then(|p| {
             let options = record_options();

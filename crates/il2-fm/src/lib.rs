@@ -10,6 +10,7 @@ pub mod gload;
 pub mod polar;
 pub mod sim;
 pub mod systems;
+pub mod wind;
 
 pub use aircraft::{Aircraft, ContactKind, GearPoint};
 pub use sim::{Ground, Inputs, Sim, TICK};

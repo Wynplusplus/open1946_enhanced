@@ -96,6 +96,9 @@ pub struct Traffic {
     pub planes: Vec<AiPlane>,
     /// The player's side.
     pub player_army: u8,
+    /// The world's wind with Wind & Turbulence on: AI aircraft in the air fly in its steady
+    /// part (`AIFlightModel`, `getVectorAI`).
+    pub wind: Option<il2_fm::wind::Wind>,
     /// Enemy flights know where the player is from the start (the menu's 1-on-1 dogfight,
     /// an arranged duel; OpenIL2).
     pub reveal_player: bool,
@@ -249,6 +252,7 @@ impl Traffic {
             planes: Vec::new(),
             player_army,
             reveal_player: false,
+            wind: None,
             clock: 0.0,
             player_wing: m.player_wing.clone(),
             player_slot: Some(m.player_num as usize),
@@ -525,6 +529,7 @@ impl Traffic {
             }],
             player_army: 2,
             reveal_player: false,
+            wind: None,
             clock: 0.0,
             player_wing: None,
             player_slot: None,
@@ -1975,6 +1980,12 @@ impl Traffic {
                 p.sim.ct = inputs;
                 p.pilot.rail_step(&mut p.sim, g, dt);
             } else {
+                p.sim.wind = match &self.wind {
+                    Some(w) if !p.sim.on_ground => {
+                        w.steady_at(p.sim.pos, field.height_at(p.sim.pos.x, p.sim.pos.y))
+                    }
+                    _ => glam::DVec3::ZERO,
+                };
                 p.sim.tick(&inputs, &crate::ground::Surface(field, ships));
             }
             // A kamikaze explodes with its load on the ship it reaches, or where it strikes

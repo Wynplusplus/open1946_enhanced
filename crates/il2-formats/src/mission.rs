@@ -132,6 +132,9 @@ pub struct Mission {
     pub cloud_height: f64,
     /// `[MAIN] ShipHP` (0.001–100, 1 without it): big ships' hit points scale.
     pub ship_hp: f64,
+    /// `[WEATHER]` WindDirection (degrees it blows from), WindSpeed (m/s at 10 m), Gust and
+    /// Turbulence, when given (the runtime derives the missing ones from the clouds).
+    pub wind: [Option<f64>; 4],
     pub player_wing: Option<String>,
     /// The player's plane in the wing (`playerNum`).
     pub player_num: u32,
@@ -222,6 +225,11 @@ impl Mission {
                 .map(f64::from)
                 .filter(|v| (0.001..=100.0).contains(v))
                 .unwrap_or(1.0),
+            wind: ["WindDirection", "WindSpeed", "Gust", "Turbulence"].map(|k| {
+                f.section_ci("WEATHER")
+                    .and_then(|s| s.get_ci(k).and_then(atof))
+                    .map(f64::from)
+            }),
             player_wing: get("player").map(str::to_owned),
             player_num: get("playerNum").and_then(atof).map_or(0, |v| v as u32),
             wings,

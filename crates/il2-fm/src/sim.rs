@@ -132,6 +132,9 @@ pub struct Sim {
     tail: Polar,
     spin_coeff: f64,
     add_vflow: f64,
+    /// The air's motion at the aircraft this step, world frame (`Vwind`); the caller sets it
+    /// from the world's wind (zero with Wind & Turbulence off).
+    pub wind: DVec3,
     add_vside: f64,
     pub on_ground: bool,
     /// Diagnostics from the last step.
@@ -315,6 +318,7 @@ impl Sim {
             tail: Polar::fixed(0.085, 1.1, 17.0, 0.02),
             spin_coeff: 0.5,
             add_vflow: 0.0,
+            wind: DVec3::ZERO,
             add_vside: 0.0,
             on_ground: false,
             aoa: 0.0,
@@ -507,7 +511,8 @@ impl Sim {
         let mass = self.mass();
         let gravity = mass * G;
         let inv = self.ori.inverse();
-        let vflow = inv * self.vel; // no wind yet
+        // The airflow: velocity through the air (`Vair = Vwld − Vwind`).
+        let vflow = inv * (self.vel - self.wind);
         self.last_vx = vflow.x;
         let v2 = vflow.length_squared();
         let v = v2.sqrt();
