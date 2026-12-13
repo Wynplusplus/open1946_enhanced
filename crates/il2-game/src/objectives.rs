@@ -134,14 +134,18 @@ pub fn score_report(t: &Tracker, met: &[bool], tally: &crate::score::Tally, sim:
 
 /// The flight's outcome as the menu reads it: `result success|failure`, then one line per
 /// objective (`objective <kind> <importance> <met>`).
-pub fn report(t: &Tracker, met: &[bool], player_lost: bool) -> String {
+///
+/// A mission is complete (`GUICampaignStat`) when the pilot came through and either the primary
+/// objectives were met, the flight lasted more than 20 minutes, or the difficulty's No Instant
+/// Success is off (`instant`: then surviving is enough).
+pub fn report(t: &Tracker, met: &[bool], player_lost: bool, minutes: f64, instant: bool) -> String {
     let primary_ok = t
         .objectives
         .iter()
         .zip(met)
         .filter(|(o, _)| o.importance == 0)
         .all(|(_, &m)| m);
-    let success = primary_ok && !player_lost;
+    let success = !player_lost && (primary_ok || minutes > 20.0 || instant);
     let mut s = format!("result {}\n", if success { "success" } else { "failure" });
     s += &format!("player {}\n", if player_lost { "lost" } else { "alive" });
     for (o, m) in t.objectives.iter().zip(met) {

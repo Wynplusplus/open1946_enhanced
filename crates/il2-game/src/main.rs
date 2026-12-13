@@ -5123,8 +5123,13 @@ fn main() {
             let met = tracker.judge(traffic.as_ref(), columns.as_ref(), &view.objects);
             let _ = std::fs::write(
                 path,
-                objectives::report(&tracker, &met, sim.structure.destroyed)
-                    + &objectives::score_report(&tracker, &met, &combat.tally, &sim)
+                objectives::report(
+                    &tracker,
+                    &met,
+                    sim.structure.destroyed,
+                    args.seconds / 60.0,
+                    !diff.has(difficulty::Flag::NoInstantSuccess),
+                ) + &objectives::score_report(&tracker, &met, &combat.tally, &sim)
                     + &flight_report(
                         traffic.as_ref(),
                         &combat.tally,
@@ -5372,6 +5377,7 @@ fn main() {
         combat: {
             let mut c = Combat::new(guns.clone(), stores.clone());
             c.arcade = !diff.has(difficulty::Flag::RealisticGunnery);
+            c.tally.no_shared = !diff.has(difficulty::Flag::SharedKills);
             c
         },
         collisions: Default::default(),
@@ -5566,14 +5572,20 @@ fn main() {
             game.ground.as_ref(),
             &game.view.objects,
         );
-        let report = objectives::report(&game.objectives, &met, game.sim.structure.destroyed)
-            + &objectives::score_report(&game.objectives, &met, &game.combat.tally, &game.sim)
-            + &flight_report(
-                game.traffic.as_ref(),
-                &game.combat.tally,
-                &game.sim,
-                args.mission.as_deref(),
-            );
+        let report =
+            objectives::report(
+                &game.objectives,
+                &met,
+                game.sim.structure.destroyed,
+                game.clock / 60.0,
+                !game.difficulty.has(difficulty::Flag::NoInstantSuccess),
+            ) + &objectives::score_report(&game.objectives, &met, &game.combat.tally, &game.sim)
+                + &flight_report(
+                    game.traffic.as_ref(),
+                    &game.combat.tally,
+                    &game.sim,
+                    args.mission.as_deref(),
+                );
         if let Err(e) = std::fs::write(path, report) {
             eprintln!("result {}: {e}", path.display());
         }

@@ -101,8 +101,15 @@ What the runtime does with each flag, and what OpenIL2 does so far:
   `diffCur` field from the flight's difficulty (`difficulty::WORLD`). Done.
 - Rocket Spread and Realistic Bombsights: no code in this version reads Rocket Spread; the
   bombsight flag is read only by the bombers' sight code, which OpenIL2 does not run.
-- Not yet: padlock, map icons, No Instant
-  Success, Realistic Navigation Instruments, Shared Kills, Clouds.
+- No Instant Success (`GUICampaignStat`, `GUIDGenDeBriefing`): a mission counts as complete when
+  the player came through and the primary objectives were met or the flight lasted more than
+  20 minutes; with the flag off, coming through is enough. Done.
+- Shared Kills (`World.onActorDied`): on, a kill also names an assister (the friendly aircraft
+  that did the most other damage, at least half the killer's), and a player who killed with an
+  assister or assisted gets half the kill and half its score; off, there is no assister: the
+  killer's kill is whole. (Shared Kills Historical, which limits sharing to some countries'
+  aircraft, is not ported.) Done.
+- Not yet: padlock, Realistic Navigation Instruments (beyond the map pad), Clouds.
 
 ## Flight model flags (`RealFlightModel`)
 They act on the player's aircraft only (the AI flies its own flight model).
