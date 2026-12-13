@@ -1,5 +1,5 @@
 //! The in-flight menu Esc brings up, after the original's `GUIMission`: Video Modes, Sound Setup
-//! and Controls open the menu's pages over the flight (Video Options, Misc Settings and Stop
+//! and Controls open the menu's pages over the flight, Video Options too (Misc Settings and Stop
 //! Recording are shown dimmed). Single-player flights pause while it is open, multiplayer ones
 //! run on, as in the original.
 
@@ -85,7 +85,12 @@ pub fn draw(
             0,
             Some(Action::Page(crate::menu::embed::Page::Video)),
         ),
-        (120.0, 48.0, 1, None),
+        (
+            120.0,
+            48.0,
+            1,
+            Some(Action::Page(crate::menu::embed::Page::VideoOptions)),
+        ),
         (
             184.0,
             48.0,

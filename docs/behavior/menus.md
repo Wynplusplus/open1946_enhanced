@@ -380,10 +380,10 @@ is single-player (`GUI.activate` sets the pause unless a multiplayer mission is 
 flight runs on behind it.
 
 OpenIL2: Quit Mission ends the flight as leaving it did before (the menus show the debriefing), Return to
-mission or Esc closes the dialog. Video Modes, Sound Setup and Controls open the menu's pages of
+mission or Esc closes the dialog. Video Modes, Video Options, Sound Setup and Controls open the menu's pages of
 those names over the frozen view (without the hangar background); their Apply/Back returns to the
 dialog, and the flight takes up the new key bindings and sound volume at once (video changes apply as in
-the menus). Video Options, Misc Settings and the recording button are shown dimmed (every flight started
+the menus). Misc Settings and the recording button are shown dimmed (every flight started
 from the menus is recorded anyway). For tests, `IL2_PAGE=video|sound|controls` with `IL2_PAUSE_AT`
 opens a page. Under mouse aim the cursor is set free while the dialog
 is open. The window starts full screen (borderless, on the primary monitor), as the original does;

@@ -1620,6 +1620,9 @@ impl Game {
     /// Back from a settings page: the flight's overlay again, and what the page changed
     /// (key bindings, sound volume).
     fn close_settings(&mut self) {
+        if let Some(r) = self.renderer.as_mut() {
+            r.fog_scale = setup::Setup::load(&menu::data_dir()).fog_factor();
+        }
         self.bind = bindings::Bindings::load(&pilots::pilot_dir());
         self.curves = curves::Curves::load(&pilots::pilot_dir());
         self.audio.volume = setup::Setup::load(&menu::data_dir()).volume();
