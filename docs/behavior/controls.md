@@ -207,26 +207,96 @@ The default is straight, no dead band, unfiltered. Keyboard keys are not shaped.
 own centre curve comes first, the setting on top.
 
 ## Radio orders (`OrdersTree`)
-Tab (the `orders` group's `activate`, as the original's default) opens the orders menu, drawn at the
-top left (5 % across, from two lines down; `HUD.renderOrder`) with the texts of `i18n/hud_order`: the
-page's title, then its items numbered 1–9 and 0. While it is open the number keys and Esc go to it
-(Esc or 0 is Back; Back on the main menu closes it). OpenIL2's pages: Main Menu (1 Wingman, 2 Group,
-3 Technical, 4 Tactical, 5 Change Formation), Wingman and Group (1 Cover Me, 2 Target All, 3 Attack
-Fighters, 4 Attack Bombers, 5 Attack My Target, 6 Break, 7 Rejoin), Technical (1 Aborting Mission),
-Tactical (1 Tighten, 2 Loosen Formation: the flight's spacing ×0.667, at least 0.9, or ×1.333, at most
-20) and Change Formation (1 echelon right, 2 echelon left, 3 vic, 4 finger four, 5 diamond, 6 line
-abreast, 7 line astern, 8 javelin: formation types 2, 3, 6, 7, 8, 4, 5, 9 of `Formation.gather`, kept
-at the flight's spacing). An order goes to the next
-aircraft of the player's flight (Wingman) or all of it (Group; the original's sections, pairs and
-squadron are not split out), stands until the next one, and closes the menu:
+Tab (the `orders` group's `activate`) opens the orders menu, drawn at the top left (5 % across, from
+two lines down; `HUD.renderOrder`) with the texts of `i18n/hud_order`, `<key>_<country>` (the player's
+regiment's country) before `<key>`. The page's title (the entry that opened it) comes first, then its
+entries as "key. text". Entry k of a page is on command `order k`, keys 1–9 then Q W E R T Y U I for
+10–17 (`[HotKey orders]` defaults), and the page's last entry (Back) is shown and picked on 0. Gaps are
+blank lines. Esc closes the menu; Back goes up a page, or closes it on the main page. An order closes
+the menu. Colours (`drawOrder`): red, dark red for an entry greyed out (picking it just closes the
+menu), orange for a submenu; all grey while on the enemy's frequency.
+
+Pages:
+- Main: 1 Wingman, 2 Section, 3–6 Pair 1–4, 7 Group, 8 Anyone Help Me, 9 Ground Control,
+  10 Frequency, 11 Bandits, 12 Technical, gap, Back. A flight of three or more has a group leader's
+  names: Zveno 1–4 and Squadron for pairs and group. Side 2 uses the German names (`deWingman`,
+  `deSection`, `dePara_k`, `deGroup`, `deZveno_k`, `deSquadron`).
+- Wingman and Section: 1 Cover Me, 2 Target All, 3 Attack Fighters, 4 Attack Bombers, 5 Attack My
+  Target, 6 Ground Targets, 7 Drop Tanks, 8 Break, 9 Rejoin, gap, Back.
+- Pairs/zvenos and group/squadron: the same, with 8 Tactical and 9 Navigation instead of Break and
+  Rejoin.
+- Ground Targets: Attack All, Tanks, Flak, Vehicles, Train, Bridge, Ships, Drop With Me, Drop At Will.
+- Tactical: Break, Rejoin, Tighten, Loosen, Change Formation, Keep Ordnance, Ordnance At Will.
+- Change Formation: echelon right, echelon left, vic, finger four, diamond, line abreast, line astern,
+  javelin (formation types 2, 3, 6, 7, 8, 4, 5, 9), Back on 0.
+- Navigation: Next Checkpoint, Previous Checkpoint, Return To Base, Hang On Here.
+- Technical: Start Engines, Aborting Mission.
+- Ground Control: Request Assistance, Vector To Home Base, Vector To Target, Request For Landing,
+  Request Take-Off Clearance, Request Runway Lights, Request Weather.
+- Frequency: Friendly, Enemy.
+
+Who hears an order (`cset`, chosen by the entry that opened the page): Wingman is the next aircraft of
+the player's flight (the player's place + 1, for places 0–2); Section is places 2 and 3; pair/zveno k
+is flight k of the player's squadron (the wings named like the player's but for the last digit, that
+digit being the flight's place); group/squadron is all of them; Start Engines goes to the player's
+flight. Aircraft flown by people are left out. On the enemy frequency the set is empty.
+
+Greyed entries (`missionLoaded`), from the player's place: in a flight of two or fewer, Section. If
+the player's flight is the squadron's first and the squadron has two or more: its leader sees the
+missing flights greyed; anyone else in it is a wingman. Otherwise the leader of a flight of two or more
+may only order its own pair/zveno (entries 3–7 greyed but its own). A wingman has 3–7 greyed, at an
+odd place Wingman and Section too, and Start Engines unless at place 0.
+
+What the orders do, and the reply from the first aircraft that heard it (`Voice.speak…`):
 - Target All / Attack Fighters / Attack Bombers: each attacks the nearest enemy aircraft (of that
-  kind) within 10 km, keeping its target while it lives;
-- Attack My Target: the enemy the padlock would pick (nearest the view within 3 km), else as Target
-  All;
-- Cover Me: enemies within 1.5 km of the player, else formation;
-- Break: fight at will (as Target All, out of formation);
-- Rejoin: no attacks, back into formation;
-- Aborting: turn for home (`readyToReturn`).
-Ordered aircraft also leave the route corridor to fight. Ground control, frequency, drop tanks and
-the voice replies are not ported. OpenIL2's weapon-group cycling moves from
+  kind) within 10 km, keeping its target while it lives ("Roger, we're targeting freely" …).
+- Attack My Target: the enemy the padlock would pick, else as Target All ("Copy that").
+- Cover Me: enemies within 1.5 km of the player, else formation ("Roger, I've got you covered" …).
+- Break: fight at will; Rejoin: no attacks, back into formation.
+- Ground Targets (`OrderGT`): each flight looks for an enemy unit of that kind (any; tanks; flak;
+  vehicles; trains; ships) within 4 km of its leader (9 km for bridges and ships) and attacks it
+  ("Roger, we are starting our attack run"); none found: "Unable". Bridges are map objects OpenIL2's
+  ground attack does not pick yet, so they get "Unable".
+- Drop With Me: aircraft with bombs keep formation instead of their own bombing run (maneuver 43
+  becomes 24), and release theirs the moment the player releases bombs ("Bombs away"), once. Drop At
+  Will undoes it. Both answer "Roger".
+- Drop Tanks: external fuel tanks go ("Roger, we're dropping tanks"), "Unable" without any.
+- Tighten / Loosen: each flight's spacing ×0.667 or ×1.5 (0.9 to 20). Change Formation: the new type
+  at the same spacing. The replies name the formation where the original has a phrase for it, else
+  "Roger".
+- Keep Ordnance: no jettisoning bombs to fight (`bKeepOrdnance`); Ordnance At Will undoes it.
+- Next / Previous Checkpoint: the route's next or previous waypoint (not while landing).
+- Return To Base: as the AI's own return, to the waypoint before landing, bombs gone.
+- Hang On Here: the flights' leaders circle (maneuver 45) for two minutes ("Roger, holding here").
+- Start Engines: "Roger" from the player's flight.
+- Aborting Mission: only the player leaves its flight; the others fly on.
+- Anyone Help Me: the squadron goes for the enemy attacking the player, else for enemies within 10 km
+  ("Roger, we're engaging"); with none: "You're all clear".
+- Bandits: nothing visible.
+
+Ground control speaks for the player's side (actor 4 home base, 6 the tower):
+- Request Assistance: friendly fighter flights not of the player's squadron, on their route, not
+  fighting and within 31.6 km (1e9 m²) escort the player (maneuver 59). "This is Home base" then
+  "Vectoring fighters to your area, hang on tight" or "We are sending fighters to your location", or
+  "Negative, no other fighters are near by" / "Negative, all available fighters are busy".
+- Vector To Home Base: the bearing to the route's last waypoint in 30° steps rounded down ("0",
+  "030" … "330"): "This is Home base", "Vector", the heading, "Good luck". Vector To Target: the next
+  ground-attack or target waypoint from the current one, else the last ground-attack one: "Vector",
+  heading, "Good luck". With Realistic Navigation Instruments a reply only comes within the radio
+  horizon, (√(12.476·h₁) + √(12.476·h₂))·1000 m, and 90 km, after 10 s + random × distance/7000 s
+  (/6000 for the target).
+- Request For Landing (`landingFeedback` at the route's landing waypoint): gear down or the field
+  free: the player's place word ("First" … "Sixteenth", flight × 4 + place) then "You're cleared for
+  full stop" / "Control tower confirm you're cleared to land" / "Approach control here, proceed";
+  an aircraft on final past point 5 within 800 m: "Attention, traffic is on the runway, go round" /
+  "Abort approach"; one taking off there: "Abort approach" / "Wave off".
+- Request Take-Off Clearance: "You're cleared for take off" when no aircraft is within 70 m of the
+  point 69 m ahead, else "Ground control here, stand by".
+- Request Runway Lights: with an airfield within 10 km, "Roger", or "Negative" with an enemy aircraft
+  within 12 km.
+- Request Weather: the wind's direction step word (`Wind.getHDG`, the mission's wind) and "Good luck".
+- Frequency Friendly / Enemy: which side's radio the player hears; on Enemy no one of ours takes
+  orders.
+
+OpenIL2's weapon-group cycling moves from
 Tab to Backslash for the keyboard (the gamepad keeps it on L1).

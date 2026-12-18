@@ -72,6 +72,11 @@ pub struct Pad {
 }
 
 impl Pad {
+    /// The route, and the waypoint flown to.
+    pub fn route(&self) -> (&[Waypoint], usize) {
+        (&self.route, self.cur)
+    }
+
     pub fn new(world: (f64, f64), map_px: (u32, u32), route: Vec<Waypoint>) -> Self {
         Pad {
             open: false,

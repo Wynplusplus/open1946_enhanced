@@ -46,6 +46,29 @@ struct UnitClass {
     ship_speed: f64,
     /// Its score entry (`ScoreRegister`).
     score: Option<(i32, f64, f64)>,
+    /// The target kinds it counts as (`TGT_*`: its `TgtTank`, `TgtFlak`, … interfaces).
+    tgt: u8,
+}
+
+/// Ground target kinds (the `Tgt*` interfaces) for the radio's Ground Targets orders.
+pub const TGT_TANK: u8 = 1;
+pub const TGT_FLAK: u8 = 2;
+pub const TGT_VEHICLE: u8 = 4;
+pub const TGT_TRAIN: u8 = 8;
+pub const TGT_SHIP: u8 = 16;
+
+/// The target kinds of a class's interfaces.
+pub fn target_kinds(interfaces: &[String]) -> u8 {
+    interfaces.iter().fold(0, |k, i| {
+        k | match i.as_str() {
+            "TgtTank" => TGT_TANK,
+            "TgtFlak" => TGT_FLAK,
+            "TgtVehicle" => TGT_VEHICLE,
+            "TgtTrain" => TGT_TRAIN,
+            "TgtShip" => TGT_SHIP,
+            _ => 0,
+        }
+    })
 }
 
 /// `StrengthProperties`: a shot's least energy (J) and the energy that does full damage, and the
@@ -1225,18 +1248,19 @@ impl Ground {
             .map(|k| ID_BASE + first + k)
     }
 
-    /// `NearestTargets.getEnemy` (any kind): one of the 32 nearest live units of another
-    /// side (not neutral) within `radius` of `p`, picked at random.
-    pub fn nearest_enemy(
+    /// As `nearest_enemy`, of the target kinds `kinds` only (`TGT_*`; 0 any).
+    pub fn nearest_enemy_of(
         &self,
         p: DVec3,
         radius: f64,
         army: u8,
+        kinds: u8,
         rng: &mut crate::weapons::Rng,
     ) -> Option<usize> {
         let mut near: Vec<(f64, usize)> = self
             .units()
             .filter(|(_, c, u)| u.alive && c.army != 0 && c.army != army)
+            .filter(|(_, _, u)| kinds == 0 || self.classes[u.class].tgt & kinds != 0)
             .map(|(id, _, u)| ((u.pos - p).length_squared(), id))
             .filter(|&(d, _)| d <= radius * radius)
             .collect();
@@ -1971,6 +1995,7 @@ fn unit_class(
         .map_or(15.0, |v| v.clamp(0.1, 100.0));
     let armed = tsec.is_some_and(|s| s.get("Gun").is_some());
     Some(UnitClass {
+        tgt: target_kinds(&classes.interfaces(class)),
         tech,
         best_space,
         armed,

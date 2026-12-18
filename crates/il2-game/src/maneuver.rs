@@ -365,6 +365,11 @@ pub struct Maneuver {
     sin_kren: f64,
     /// `setReadyToReturn` / `setReadyToDie`: damage or fuel sends the pilot home, or down.
     pub ready_to_return: bool,
+    /// Keep Ordnance (`bKeepOrdnance`): no jettisoning to fight.
+    pub keep_ordnance: bool,
+    /// Drop Bombs On My Command with bombs aboard (`CT.dropWithPlayer`): no bombing run of its
+    /// own, formation instead.
+    pub drop_with_player: bool,
     pub ready_to_die: bool,
     /// `EMERGENCY_LANDING` (49): glide ratio, reach, the search centre, spiral phase and
     /// radius, the chosen point and its quality.
@@ -500,6 +505,8 @@ impl Maneuver {
             follow_cur_shift: DVec3::ZERO,
             sin_kren: 0.0,
             ready_to_return: false,
+            keep_ordnance: false,
+            drop_with_player: false,
             ready_to_die: false,
             kmax: 10.0,
             rmax: 0.0,
@@ -560,6 +567,15 @@ impl Maneuver {
             return;
         }
         if m != PILOT_DEAD && self.maneuver == TAKEOFF {
+            return;
+        }
+        // Holding the bombs for the player: its own run (43) becomes formation, which it keeps.
+        let m = if self.drop_with_player && m == 43 {
+            FOLLOW
+        } else {
+            m
+        };
+        if self.drop_with_player && m == NONE && self.maneuver == FOLLOW {
             return;
         }
         let old = self.maneuver;
@@ -4295,7 +4311,7 @@ impl Maneuver {
     /// Fighters going into a fight drop their bombs (the AI's `bombsOut` without
     /// `bKeepOrdnance`).
     fn jettison(&mut self, world: &World) {
-        if world.has_bombs {
+        if world.has_bombs && !self.keep_ordnance {
             self.bombs_out = true;
         }
     }

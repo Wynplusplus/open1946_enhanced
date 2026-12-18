@@ -55,12 +55,16 @@ pub struct Radio {
     rng: u64,
     /// Misc Settings' Chatter.
     pub on: bool,
+    /// The orders menu's Frequency Enemy: only the other side is heard, and all that is said
+    /// here is the player's side.
+    pub enemy_freq: bool,
 }
 
 impl Radio {
     pub fn new(on: bool) -> Self {
         Radio {
             on,
+            enemy_freq: false,
             rng: 0x5EED_1234,
             ..Default::default()
         }
@@ -85,7 +89,11 @@ impl Radio {
         actor: usize,
         choices: &[&[&str]],
     ) {
-        if !self.on || choices.is_empty() || self.next_ok.get(kind).is_some_and(|&t| now < t) {
+        if !self.on
+            || self.enemy_freq
+            || choices.is_empty()
+            || self.next_ok.get(kind).is_some_and(|&t| now < t)
+        {
             return;
         }
         self.next_ok.insert(kind, now + cooldown);

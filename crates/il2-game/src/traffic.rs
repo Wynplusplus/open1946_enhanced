@@ -103,6 +103,9 @@ pub struct AiPlane {
     /// and no physics here, its pose follows that pilot's states; not drawn or hit here (the
     /// pilot's own aircraft is).
     pub human: Option<u32>,
+    /// The player's Drop Bombs On My Command (`CT.dropWithPlayer`): the bombs go when the
+    /// player's do.
+    pub drop_with_player: bool,
     /// The class can angle its torpedoes' gyros (`TypeHasToKG`).
     tokg: bool,
     /// A boom-and-zoom fighter (`TypeBNZFighter`).
@@ -213,6 +216,8 @@ struct GTarg {
     mode: GMode,
     found: bool,
     destroyed: bool,
+    /// Target kinds only (`ground::TGT_*`; 0 any): the radio's Ground Targets orders.
+    kinds: u8,
 }
 
 impl GTarg {
@@ -221,6 +226,7 @@ impl GTarg {
             mode,
             found: false,
             destroyed: false,
+            kinds: 0,
         }
     }
 
@@ -228,7 +234,7 @@ impl GTarg {
     fn pick(&mut self, g: &crate::ground::Ground, army: u8, rng: &mut Rng) -> Option<usize> {
         let t = match &self.mode {
             GMode::Chief(name) => g.random_from_chief(name, rng),
-            GMode::Point(p, r) => g.nearest_enemy(*p, *r, army, rng),
+            GMode::Point(p, r) => g.nearest_enemy_of(*p, *r, army, self.kinds, rng),
         };
         if t.is_some() {
             self.found = true;
@@ -478,6 +484,7 @@ impl Traffic {
                     radio: None,
                     bail_said: false,
                     human: None,
+                    drop_with_player: false,
                     lineage: Vec::new(),
                     formation: (0, 0.0),
                     ga_class: classes_db
@@ -643,6 +650,7 @@ impl Traffic {
                 radio: None,
                 bail_said: false,
                 human: None,
+                drop_with_player: false,
                 lineage: Vec::new(),
                 formation: (0, 0.0),
                 tokg: false,
@@ -929,25 +937,71 @@ impl Traffic {
         out
     }
 
-    /// Gives the player's radio `order` to the player's flight (`CommandSet`: the other aircraft
-    /// of the player's wing, or only the next one with `wingman`); returns how many heard it.
-    pub fn radio(&mut self, order: RadioOrder, wingman: bool) -> usize {
-        let Some(w) = self.player_wing.clone() else {
-            return 0;
-        };
-        let mut n = 0;
-        let mut mates: Vec<usize> = (0..self.planes.len())
-            .filter(|&i| {
-                let p = &self.planes[i];
-                p.wing == w && !p.removed && !p.sim.structure.destroyed
-            })
-            .collect();
-        mates.sort_by_key(|&i| self.planes[i].slot);
-        if wingman {
-            mates.truncate(1);
+    /// The player's place for the radio menu (`orders::Role`): its place in its flight, the
+    /// flight's size, the flight's place in the squadron and the squadron's flights present.
+    pub fn order_role(&self, player_index: usize) -> Option<crate::orders::Role> {
+        let w = self.player_wing.as_deref()?;
+        let (sq, k) = w.split_at(w.len().saturating_sub(1));
+        let flight = k.parse::<usize>().unwrap_or(0).min(3);
+        let mut flights = [false; 4];
+        flights[flight] = true;
+        for p in &self.planes {
+            if p.wing.len() == w.len() && p.wing.starts_with(sq) {
+                if let Ok(f) = p.wing[sq.len()..].parse::<usize>() {
+                    if f < 4 {
+                        flights[f] = true;
+                    }
+                }
+            }
         }
-        for i in mates {
-            let p = &mut self.planes[i];
+        let planes = 1 + self.planes.iter().filter(|p| p.wing == w).count();
+        Some(crate::orders::Role {
+            index: player_index,
+            planes,
+            flight,
+            flights,
+            transport: false,
+        })
+    }
+
+    /// The AI aircraft an order goes to (`cset`), alive and not flown by a pilot.
+    pub fn command_set(&self, set: crate::orders::Set, player_index: usize) -> Vec<usize> {
+        use crate::orders::Set;
+        let Some(w) = self.player_wing.as_deref() else {
+            return Vec::new();
+        };
+        let sq = &w[..w.len().saturating_sub(1)];
+        let ok = |p: &AiPlane| !p.removed && !p.sim.structure.destroyed && p.human.is_none();
+        let in_wing = |p: &AiPlane, name: &str| p.wing == name;
+        let mut out: Vec<usize> = self
+            .planes
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| ok(p))
+            .filter(|(_, p)| match set {
+                Set::Wingman => in_wing(p, w) && player_index < 3 && p.slot == player_index + 1,
+                Set::Section => in_wing(p, w) && (p.slot == 2 || p.slot == 3),
+                Set::OwnFlight => in_wing(p, w),
+                Set::Flight(k) => in_wing(p, &format!("{sq}{k}")),
+                Set::Squadron => {
+                    p.wing.len() == w.len()
+                        && p.wing.starts_with(sq)
+                        && p.wing[sq.len()..].parse::<usize>().is_ok_and(|f| f < 4)
+                }
+            })
+            .map(|(i, _)| i)
+            .collect();
+        out.sort_by_key(|&i| (self.planes[i].wing.clone(), self.planes[i].slot));
+        out
+    }
+
+    /// A radio order to the aircraft `set` (the flight's own choices give way to it).
+    pub fn radio_set(&mut self, order: RadioOrder, set: &[usize]) -> usize {
+        let mut n = 0;
+        for &i in set {
+            let Some(p) = self.planes.get_mut(i) else {
+                continue;
+            };
             p.radio = Some(order);
             p.man.target = None;
             p.man.clear_stack();
@@ -955,6 +1009,303 @@ impl Traffic {
             n += 1;
         }
         n
+    }
+
+    /// Formation orders to the flights of `set` (`setFormationAndScale` on each flight).
+    pub fn formation_set(&mut self, set: &[usize], kind: Option<u8>, k: f64) -> usize {
+        let wings: std::collections::BTreeSet<String> = set
+            .iter()
+            .filter_map(|&i| self.planes.get(i))
+            .map(|p| p.wing.clone())
+            .collect();
+        let year = self.year;
+        let mut n = 0;
+        for p in self
+            .planes
+            .iter_mut()
+            .filter(|p| wings.contains(&p.wing) && !p.removed)
+        {
+            let (f, sc) = p.formation;
+            let f = kind.unwrap_or(f);
+            let sc = (sc * k).clamp(0.9, 20.0);
+            p.formation = (f, sc);
+            let base = formation_spacing(&p.lineage).max(1e-6);
+            p.man.follow_offset = formation_offset(&p.lineage, f, p.slot, year) * (sc / base);
+            n += 1;
+        }
+        n
+    }
+
+    /// `OrderGT`: the flights of `set` attack ground targets of kind `kind` (0 all, 1 tanks,
+    /// 2 flak, 3 vehicles, 4 trains, 5 bridges, 6 ships) within 4 km of the flight (9 km for
+    /// bridges and ships). Per aircraft: whether it found a target.
+    pub fn ground_order(
+        &mut self,
+        set: &[usize],
+        kind: u8,
+        ground: Option<&crate::ground::Ground>,
+        rng: &mut Rng,
+    ) -> Vec<(usize, bool)> {
+        use crate::ground as gr;
+        let kinds = match kind {
+            1 => gr::TGT_TANK,
+            2 => gr::TGT_FLAK,
+            3 => gr::TGT_VEHICLE,
+            4 => gr::TGT_TRAIN,
+            6 => gr::TGT_SHIP,
+            _ => 0,
+        };
+        let radius = if matches!(kind, 5 | 6) {
+            9000.0
+        } else {
+            4000.0
+        };
+        let mut out = Vec::new();
+        for &i in set {
+            let Some(p) = self.planes.get(i) else {
+                continue;
+            };
+            let (wing, army) = (p.wing.clone(), p.army);
+            // The flight's place: its leader's.
+            let at = self
+                .planes
+                .iter()
+                .filter(|q| q.wing == wing && !q.removed && !q.sim.structure.destroyed)
+                .min_by_key(|q| q.slot)
+                .map_or(p.sim.pos, |q| q.sim.pos);
+            // Bridges are map objects, not units: no bridge target here.
+            let found = match (ground, kind) {
+                (Some(g), 0..=4 | 6) => {
+                    let mut st = GTarg::new(GMode::Point(at, radius));
+                    st.kinds = kinds;
+                    let t = st.pick(g, army, rng);
+                    if let Some(t) = t {
+                        self.gtarg.insert(wing.clone(), st);
+                        let p = &mut self.planes[i];
+                        p.ground_unit = Some(t);
+                        p.radio = None;
+                        p.man.target = None;
+                    }
+                    t.is_some()
+                }
+                _ => false,
+            };
+            out.push((i, found));
+        }
+        out
+    }
+
+    /// Drop Bombs On My Command (`on`) or At Will for the aircraft of `set` that carry bombs.
+    pub fn drop_with_player_set(&mut self, set: &[usize], on: bool) -> usize {
+        let mut n = 0;
+        for &i in set {
+            if let Some(p) = self.planes.get_mut(i) {
+                p.drop_with_player = on;
+                p.man.drop_with_player = on;
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// The player released bombs: those holding theirs for it let them go (`bDropWithMe`),
+    /// once. Returns them.
+    pub fn player_bombs_away(&mut self) -> Vec<usize> {
+        let mut out = Vec::new();
+        for (i, p) in self.planes.iter_mut().enumerate() {
+            if p.drop_with_player && !p.removed && !p.sim.structure.destroyed {
+                p.drop_with_player = false;
+                p.man.drop_with_player = false;
+                p.man.bombs_out = true;
+                out.push(i);
+            }
+        }
+        out
+    }
+
+    /// Keep Ordnance (`on`) or Drop Ordnance At Will (`bKeepOrdnance`).
+    pub fn keep_ordnance_set(&mut self, set: &[usize], on: bool) {
+        for &i in set {
+            if let Some(p) = self.planes.get_mut(i) {
+                p.man.keep_ordnance = on;
+            }
+        }
+    }
+
+    /// Next / previous waypoint for the aircraft of `set` not landing (`way.next`, `way.prev`).
+    pub fn checkpoint_set(&mut self, set: &[usize], forward: bool) -> usize {
+        let mut n = 0;
+        for &i in set {
+            let Some(p) = self.planes.get_mut(i) else {
+                continue;
+            };
+            if matches!(p.pilot.phase, Phase::Landing { .. } | Phase::Parked) {
+                continue;
+            }
+            let last = p.pilot.way.len().saturating_sub(1);
+            p.pilot.cur = if forward {
+                (p.pilot.cur + 1).min(last)
+            } else {
+                p.pilot.cur.saturating_sub(1)
+            };
+            n += 1;
+        }
+        n
+    }
+
+    /// Loiter Here (`Hang_On_Here`): the flights' leaders, and the aircraft the player leads,
+    /// circle for two minutes (maneuver 45 twice).
+    pub fn hang_on_set(&mut self, set: &[usize]) -> usize {
+        let mut n = 0;
+        for &i in set {
+            let Some(p) = self.planes.get_mut(i) else {
+                continue;
+            };
+            if p.man.leader.is_some() && !p.player_leads || p.man.is_busy() {
+                continue;
+            }
+            p.radio = None;
+            p.man.clear_stack();
+            p.man.push(45);
+            p.man.set_maneuver(45);
+            n += 1;
+        }
+        n
+    }
+
+    /// Aborting Mission: the player leaves its flight, which flies on without it.
+    pub fn player_leaves_flight(&mut self) {
+        for p in self.planes.iter_mut().filter(|p| p.player_leads) {
+            p.player_leads = false;
+            p.man.leader = None;
+        }
+    }
+
+    /// Anyone Help Me: the squadron's aircraft go for the enemy attacking the player (one
+    /// whose target it is), else the nearest enemy within 10 km of it. Whether any was found.
+    pub fn help_player(&mut self, set: &[usize], player: DVec3, army: u8) -> bool {
+        let attacker = self
+            .planes
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                p.army != army
+                    && !p.removed
+                    && !p.sim.structure.destroyed
+                    && p.man.target == Some(0)
+            })
+            .min_by(|a, b| {
+                (a.1.sim.pos - player)
+                    .length()
+                    .total_cmp(&(b.1.sim.pos - player).length())
+            })
+            .map(|(i, _)| 1 + i);
+        let near = self.nearest_enemy(player, 10_000.0).is_some();
+        let order = match attacker {
+            Some(id) => RadioOrder::AttackTarget(id),
+            None if near => RadioOrder::AttackAll,
+            None => return false,
+        };
+        self.radio_set(order, set);
+        true
+    }
+
+    /// Request Assistance: friendly fighter flights on their route (not fighting, not the
+    /// player's squadron) within 31.6 km of the player escort it. Whether any came.
+    pub fn request_assistance(&mut self, player: DVec3, army: u8) -> bool {
+        let own = self
+            .player_wing
+            .as_deref()
+            .map(|w| w[..w.len().saturating_sub(1)].to_owned())
+            .unwrap_or_default();
+        let fighter: Vec<bool> = self
+            .planes
+            .iter()
+            .map(|p| self.classes[p.class].assets.fighter)
+            .collect();
+        let mut any = false;
+        for (i, p) in self.planes.iter_mut().enumerate() {
+            if p.army != army
+                || !fighter[i]
+                || p.removed
+                || p.sim.structure.destroyed
+                || p.human.is_some()
+                || (!own.is_empty() && p.wing.starts_with(&own))
+                || p.man.target.is_some()
+                || p.pilot.phase != Phase::Cruise
+                || (p.sim.pos - player).length_squared() >= 1.0e9
+            {
+                continue;
+            }
+            p.man.air_client = Some(0);
+            p.man.set_task(crate::maneuver::TASK_DEFENDING);
+            p.man.clear_stack();
+            p.man.set_maneuver(59);
+            any = true;
+        }
+        any
+    }
+
+    /// Request For Landing at `wp` (`Airport.landingFeedback`): 0 cleared (also with the gear
+    /// down), 1 denied (an aircraft on final past point 5 within 800 m), 2 wave off (one
+    /// taking off there).
+    pub fn landing_request(&self, wp: DVec3, gear_down: bool) -> u8 {
+        if gear_down {
+            return 0;
+        }
+        let mut code = 0;
+        for p in self
+            .planes
+            .iter()
+            .filter(|p| !p.removed && !p.sim.structure.destroyed)
+        {
+            if (p.sim.pos - wp).length_squared() >= 640_000.0 {
+                continue;
+            }
+            match p.pilot.phase {
+                Phase::Takeoff { .. } => return 2,
+                Phase::Landing { .. } if p.pilot.lcur > 5 => code = 1,
+                _ => {}
+            }
+        }
+        code
+    }
+
+    /// Request Take-Off Clearance (`canITakeoff`): no other aircraft within 70 m of the point
+    /// 69 m ahead of the player.
+    pub fn takeoff_request(&self, ahead: DVec3) -> bool {
+        !self
+            .planes
+            .iter()
+            .any(|p| !p.removed && (p.sim.pos - ahead).length() < 70.0)
+    }
+
+    /// Drop Tanks: the aircraft of `set` let their external fuel tanks go. Per aircraft:
+    /// whether it had any.
+    pub fn drop_tanks_set(&mut self, set: &[usize]) -> Vec<(usize, bool)> {
+        set.iter()
+            .filter_map(|&i| {
+                let p = self.planes.get_mut(i)?;
+                let mut had = false;
+                for st in p.stores.iter_mut() {
+                    if st.count > 0 && st.spec.name.contains("FuelTank") {
+                        st.count = 0;
+                        had = true;
+                    }
+                }
+                Some((i, had))
+            })
+            .collect()
+    }
+
+    /// AI aircraft `i`'s voice: its branch, side and speaker (`actorVoice`).
+    pub fn voice_of(&self, i: usize) -> Option<(String, u8, usize)> {
+        let p = self.planes.get(i)?;
+        Some((
+            p.branch.clone(),
+            p.army,
+            crate::radio::pilot_actor(Self::wing_index(&p.wing), p.slot),
+        ))
     }
 
     /// Co-op host: the place for a new pilot, the first aircraft of the player's flight not
@@ -1048,24 +1399,6 @@ impl Traffic {
         }
     }
 
-    /// Who speaks for the player's flight on the radio: the first living aircraft of the
-    /// player's wing (its branch, side and place, `actorVoice`).
-    pub fn wingman_voice(&self) -> Option<(String, u8, usize)> {
-        let w = self.player_wing.as_deref()?;
-        let wing = Self::wing_index(w);
-        self.planes
-            .iter()
-            .filter(|p| p.wing == w && !p.removed && !p.sim.structure.destroyed)
-            .min_by_key(|p| p.slot)
-            .map(|p| {
-                (
-                    p.branch.clone(),
-                    p.army,
-                    crate::radio::pilot_actor(wing, p.slot),
-                )
-            })
-    }
-
     /// Whether the player's flight is led by the AI (its first aircraft alive and not the
     /// player): then the leader's voice (actor 1) calls enemies (`actorVoice`, mode 3).
     pub fn ai_leader_voice(&self) -> Option<(String, u8)> {
@@ -1126,27 +1459,6 @@ impl Traffic {
                     .total_cmp(&(b.sim.pos - at).length())
             })
             .map(|p| (p.sim.pos, p.man.fighter, !p.man.fighter && !p.man.stormovik))
-    }
-
-    /// The player's formation orders (`OrderChange_Formation_To_n`, `OrderTighten_Formation`,
-    /// `OrderLoosen_Formation`): a new formation type, and/or the spacing times `k`
-    /// (`setFormationAndScale`; spacing 0.9…20).
-    pub fn formation(&mut self, kind: Option<u8>, k: f64) -> usize {
-        let Some(w) = self.player_wing.clone() else {
-            return 0;
-        };
-        let year = self.year;
-        let mut n = 0;
-        for p in self.planes.iter_mut().filter(|p| p.wing == w && !p.removed) {
-            let (f, sc) = p.formation;
-            let f = kind.unwrap_or(f);
-            let sc = (sc * k).clamp(0.9, 20.0);
-            p.formation = (f, sc);
-            let base = formation_spacing(&p.lineage).max(1e-6);
-            p.man.follow_offset = formation_offset(&p.lineage, f, p.slot, year) * (sc / base);
-            n += 1;
-        }
-        n
     }
 
     /// Whether AI aircraft `n` is on the ground (or a deck).
@@ -2808,7 +3120,10 @@ fn decide(
             }
         }
         Some((id, _)) => {
-            p.man.bombs_out = true;
+            // Fighters drop their load to fight, unless told to keep it (`bKeepOrdnance`).
+            if !p.man.keep_ordnance {
+                p.man.bombs_out = true;
+            }
             p.man.target = Some(id);
             p.man.set_task(TASK_ATTACK_AIR);
             p.man.clear_stack();

@@ -41,6 +41,7 @@ mod net_server;
 mod ntrk_play;
 mod objectives;
 mod objects;
+mod orders;
 mod pad;
 mod particles;
 mod pause;
@@ -1049,6 +1050,8 @@ struct Combat {
     projectiles: Vec<weapons::Projectile>,
     bullets: Vec<weapons::Bullet>,
     rng: weapons::Rng,
+    /// The player released bombs since last asked.
+    bombs_away: bool,
     hits: Vec<(weapons::Bullet, weapons::Hit)>,
     /// Explosions of the last steps (point, kg TNT), for sound.
     booms: Vec<(DVec3, f64)>,
@@ -1072,6 +1075,7 @@ impl Combat {
             projectiles: Vec::new(),
             bullets: Vec::new(),
             rng: weapons::Rng::new(0x5EED),
+            bombs_away: false,
             hits: Vec::new(),
             booms: Vec::new(),
             tick_booms: Vec::new(),
@@ -1125,6 +1129,8 @@ impl Combat {
             &mut self.rng,
             &mut self.projectiles,
         );
+        // Bombs went (trigger 3): those holding theirs for the player let go too.
+        self.bombs_away |= triggers[3] && self.projectiles.len() > before;
         for q in &mut self.projectiles[before..] {
             q.owner = 0;
         }
@@ -1256,7 +1262,17 @@ struct Game {
     hud_log: std::collections::HashMap<String, String>,
     /// The radio orders menu shown (`OrdersTree`): 0 main, 1 wingman, 2 group, 3 technical;
     /// and the texts of `i18n/hud_order`.
-    orders_menu: Option<u8>,
+    orders_menu: Option<orders::Menu>,
+    /// Who the open orders page commands (`cset`).
+    order_set: Vec<usize>,
+    /// Frequency Enemy: the enemy's radio is heard, and no one of ours hears orders.
+    order_freq_enemy: bool,
+    /// Drop Bombs On My Command: the flight lets go when the player does.
+    drop_with_me: bool,
+    /// The player's regiment: its branch and country (`World.getPlayerLastCountry`).
+    player_reg: Option<(String, String)>,
+    /// Ground control's replies waiting to be said: when, speech country, actor and words.
+    radio_later: Vec<(f64, &'static str, usize, Vec<String>)>,
     /// Radio chatter of the player's flight.
     radio: radio::Radio,
     hud_order: std::collections::HashMap<String, String>,
@@ -1796,167 +1812,540 @@ impl Game {
         }
     }
 
-    /// The orders menu's lines (`OrdersTree`): the title, then (number, key) per item.
-    fn order_items(page: u8) -> (&'static str, Vec<(u8, &'static str)>) {
-        let attack = vec![
-            (1, "Cover_Me"),
-            (2, "Target_All"),
-            (3, "Attack_Fighters"),
-            (4, "Attack_Bombers"),
-            (5, "Attack_My_Target"),
-            (6, "Break"),
-            (7, "Rejoin"),
-            (0, "Back"),
-        ];
+    /// The player's place for the orders menu (alone when there is no traffic).
+    fn order_role(&self) -> orders::Role {
+        let idx = self
+            .traffic
+            .as_ref()
+            .and_then(|t| t.player_slot())
+            .unwrap_or(0);
+        self.traffic
+            .as_ref()
+            .and_then(|t| t.order_role(idx))
+            .unwrap_or(orders::Role {
+                index: 0,
+                planes: 1,
+                flight: 0,
+                flights: [true, false, false, false],
+                transport: false,
+            })
+    }
+
+    /// Whether entry `i` of `page` is greyed out (`attrib` 1) for the player's place.
+    fn order_greyed(page: orders::Page, i: usize, role: &orders::Role) -> bool {
         match page {
-            1 => ("Wingman", attack),
-            2 => ("Group", attack),
-            3 => (
-                "Technical_Submenu",
-                vec![(1, "Aborting_Mission"), (0, "Back")],
-            ),
-            4 => (
-                "Tactical_Submenu",
-                vec![
-                    (1, "Tighten_Formation"),
-                    (2, "Loosen_Formation"),
-                    (0, "Back"),
-                ],
-            ),
-            5 => (
-                "Change_Formation_Submenu",
-                vec![
-                    (1, "C_F_ECHELONRIGHT"),
-                    (2, "C_F_ECHELONLEFT"),
-                    (3, "C_F_VIC"),
-                    (4, "C_F_FINGERFOUR"),
-                    (5, "C_F_DIAMOND"),
-                    (6, "C_F_LINEABREAST"),
-                    (7, "C_F_LINEASTERN"),
-                    (8, "C_F_JAVELIN"),
-                    (0, "Back"),
-                ],
-            ),
-            _ => (
-                "MainMenu",
-                vec![
-                    (1, "Wingman"),
-                    (2, "Group"),
-                    (3, "Technical_Submenu"),
-                    (4, "Tactical_Submenu"),
-                    (5, "Change_Formation_Submenu"),
-                    (0, "Back"),
-                ],
-            ),
+            orders::Page::Main => role.greyed_main().get(i).copied().unwrap_or(false),
+            orders::Page::Technical => i == 1 && role.start_engines_greyed(),
+            _ => false,
         }
     }
 
-    /// A number pressed in the orders menu: a page, an order (then the menu closes), or Back.
-    fn order_pick(&mut self, page: u8, d: u8) {
-        use traffic::RadioOrder as O;
-        let order = match (page, d) {
-            (0, 1) => return self.orders_menu = Some(1),
-            (0, 2) => return self.orders_menu = Some(2),
-            (0, 3) => return self.orders_menu = Some(3),
-            (0, 4) => return self.orders_menu = Some(4),
-            (0, 5) => return self.orders_menu = Some(5),
-            (0, 0) => return self.orders_menu = None,
-            (_, 0) => return self.orders_menu = Some(0),
-            (3, 1) => O::ReturnHome,
-            // Formation orders: the flight's shape or spacing, at once.
-            (4 | 5, _) => {
-                let (kind, k) = match (page, d) {
-                    (4, 1) => (None, 0.667),
-                    (4, 2) => (None, 1.333),
-                    // `OrderChange_Formation_To_1…8`: formations 2, 3, 6, 7, 8, 4, 5, 9.
-                    (5, 1..=8) => (Some([2, 3, 6, 7, 8, 4, 5, 9][d as usize - 1]), 1.0),
-                    _ => return,
-                };
-                let key = Self::order_items(page)
-                    .1
-                    .iter()
-                    .find(|i| i.0 == d)
-                    .map_or("", |i| i.1);
-                let text = self
-                    .hud_order
-                    .get(key)
-                    .cloned()
-                    .unwrap_or_else(|| key.into());
-                if let Some(t) = self.traffic.as_mut() {
-                    t.formation(kind, k);
-                }
-                self.hud.message(text);
-                self.orders_menu = None;
-                return;
-            }
-            (_, 1) => O::CoverMe,
-            (_, 2) => O::AttackAll,
-            (_, 3) => O::AttackFighters,
-            (_, 4) => O::AttackBombers,
-            (_, 5) => match self.padlock_pick((false, false), None) {
-                Some(Padlocked::Air(i)) => O::AttackTarget(1 + i),
-                _ => O::AttackAll,
-            },
-            (_, 6) => O::Break,
-            (_, 7) => O::Rejoin,
-            _ => return,
-        };
-        let key = Self::order_items(page)
-            .1
-            .iter()
-            .find(|i| i.0 == d)
-            .map_or("", |i| i.1);
-        let text = self
-            .hud_order
-            .get(key)
+    /// An order's text (`HUD.order`): `<key>_<country>` first, then `<key>`.
+    fn order_text(&self, key: &str) -> String {
+        self.player_reg
+            .as_ref()
+            .and_then(|(_, c)| self.hud_order.get(&format!("{key}_{c}")))
+            .or_else(|| self.hud_order.get(key))
             .cloned()
-            .unwrap_or_else(|| key.into());
-        // The flight acknowledges (`speakCoverMe`, `speakTargetAll`, …).
-        let ack: &[&[&str]] = match order {
-            O::CoverMe => &[
-                &["Roger_I_ve_got_you_covered"],
-                &["Roger_I_m_right_with_you"],
-                &["Copy_I_ll_cover_you"],
-            ],
-            O::AttackAll | O::AttackTarget(_) => &[
-                &["Roger_we_re_targeting_freely"],
-                &["Roger_targeting_freely"],
-                &["Copy_targeting_all"],
-            ],
-            O::AttackFighters => &[
-                &["Roger_we_re_engaging"],
-                &["Roger_here_we_go_Attacking_bandits_now"],
-                &["Copy_engaging_bandits"],
-            ],
-            O::AttackBombers => &[
-                &["Roger_here_we_go_Attacking_bombers_now"],
-                &["Copy_attacking_now"],
-            ],
-            O::Break => &[
-                &["Roger_disengaging_now"],
-                &["Roger"],
-                &["Copy_disengaging"],
-            ],
-            O::Rejoin => &[
-                &["Roger_rejoining_formation"],
-                &["Roger_regrouping"],
-                &["Copy_rejoining"],
-            ],
-            O::ReturnHome => &[&["We_are_heading_home"], &["Everyone_let_s_go_home"]],
+            .unwrap_or_else(|| key.to_owned())
+    }
+
+    /// The orders menu's lines (`HUD.renderOrder`): the title, then "key. entry" with the last
+    /// on key 0, coloured normal (red), greyed (dark red) or submenu (orange); all grey on the
+    /// enemy's frequency.
+    fn order_lines(&self) -> Vec<(String, [f32; 4])> {
+        let Some(m) = &self.orders_menu else {
+            return Vec::new();
         };
-        if let Some((branch, army, actor)) = self.traffic.as_ref().and_then(|t| t.wingman_voice()) {
-            let c = radio::speech_country(&branch, army);
-            self.radio.say(self.clock, "ack", 1.0, c, actor, ack);
-        }
-        if let Some(t) = self.traffic.as_mut() {
-            let n = t.radio(order, page == 1);
-            self.hud.message(if n > 0 {
-                text
+        let role = self.order_role();
+        let army = self.player_army;
+        let entries = orders::entries(m.page, &role);
+        let last = entries.iter().rposition(|e| e.is_some()).unwrap_or(0);
+        let mut out = vec![(self.order_text(m.title), [1.0, 0.0, 0.0, 1.0])];
+        for (i, e) in entries.iter().enumerate().skip(1) {
+            let Some(e) = e else {
+                out.push((String::new(), [0.0; 4]));
+                continue;
+            };
+            let n = if i == last { 0 } else { i };
+            let c = if self.order_freq_enemy {
+                [0.5, 0.5, 0.5, 0.5]
+            } else if Self::order_greyed(m.page, i, &role) {
+                [0.5, 0.0, 0.0, 1.0]
+            } else if matches!(e, orders::Entry::Sub { .. }) {
+                [1.0, 0.5, 0.0, 1.0]
             } else {
-                format!("{text}: no one to hear it")
-            });
+                [1.0, 0.0, 0.0, 1.0]
+            };
+            out.push((
+                format!("{}. {}", orders::key_label(n), self.order_text(e.key(army))),
+                c,
+            ));
         }
-        self.orders_menu = None;
+        out
+    }
+
+    /// The player's speech country and side for ground control and its own flight.
+    fn player_voice(&self) -> (&'static str, u8) {
+        let branch = self.player_reg.as_ref().map_or("", |r| r.0.as_str());
+        (
+            radio::speech_country(branch, self.player_army),
+            self.player_army,
+        )
+    }
+
+    /// Something said on the radio by AI aircraft `i` (one of `choices`).
+    fn say_by(&mut self, i: usize, kind: &'static str, choices: &[&[&str]]) {
+        if let Some((branch, army, actor)) = self.traffic.as_ref().and_then(|t| t.voice_of(i)) {
+            let c = radio::speech_country(&branch, army);
+            self.radio.say(self.clock, kind, 0.5, c, actor, choices);
+        }
+    }
+
+    /// Ground control (`actor` 4 home base, 6 the tower) says `words`, after `delay` s.
+    fn ground_says(&mut self, delay: f64, actor: usize, words: &[&str]) {
+        let (c, _) = self.player_voice();
+        self.radio_later.push((
+            self.clock + delay,
+            c,
+            actor,
+            words.iter().map(|w| w.to_string()).collect(),
+        ));
+    }
+
+    /// A command (`order0`…`order17`) in the orders menu (`OrdersTree.execCmd`): a page, an
+    /// order (then the menu closes), or Back.
+    fn order_pick(&mut self, n: usize) {
+        let Some(mut m) = self.orders_menu.take() else {
+            return;
+        };
+        let role = self.order_role();
+        let entries = orders::entries(m.page, &role);
+        let Some((i, e)) = orders::pick(&entries, n) else {
+            self.orders_menu = Some(m);
+            return;
+        };
+        if Self::order_greyed(m.page, i, &role) {
+            return;
+        }
+        match e {
+            orders::Entry::Back => {
+                if m.back() {
+                    self.orders_menu = Some(m);
+                }
+            }
+            orders::Entry::Sub { page, set, .. } => {
+                if let Some(set) = set {
+                    // On the enemy's frequency no one of ours hears the orders.
+                    self.order_set = if self.order_freq_enemy {
+                        Vec::new()
+                    } else {
+                        self.traffic
+                            .as_ref()
+                            .map(|t| t.command_set(set, role.index))
+                            .unwrap_or_default()
+                    };
+                }
+                m.open(page, e.key(self.player_army));
+                self.orders_menu = Some(m);
+            }
+            orders::Entry::Act(key, a) => {
+                let text = self.order_text(key);
+                self.hud.message(text);
+                self.order_act(a);
+            }
+        }
+    }
+
+    /// What an order does, and who answers.
+    fn order_act(&mut self, a: orders::Act) {
+        use orders::Act::*;
+        use traffic::RadioOrder as O;
+        let set = self.order_set.clone();
+        let first = set.first().copied();
+        let unable: &[&[&str]] = &[&["Unable"], &["Unable_to_comply"]];
+        let ok: &[&[&str]] = &[&["Roger"]];
+        let radio_order = |a: orders::Act, me: &Self| -> Option<O> {
+            Some(match a {
+                CoverMe => O::CoverMe,
+                TargetAll => O::AttackAll,
+                AttackFighters => O::AttackFighters,
+                AttackBombers => O::AttackBombers,
+                AttackMyTarget => match me.padlock_pick((false, false), None) {
+                    Some(Padlocked::Air(i)) => O::AttackTarget(1 + i),
+                    _ => O::AttackAll,
+                },
+                Break => O::Break,
+                Rejoin => O::Rejoin,
+                ReturnToBase => O::ReturnHome,
+                _ => return None,
+            })
+        };
+        if let Some(order) = radio_order(a, self) {
+            let ack: &[&[&str]] = match a {
+                CoverMe => &[
+                    &["Roger_I_ve_got_you_covered"],
+                    &["Roger_I_m_right_with_you"],
+                    &["Copy_I_ll_cover_you"],
+                ],
+                TargetAll => &[
+                    &["Roger_we_re_targeting_freely"],
+                    &["Roger_targeting_freely"],
+                    &["Copy_targeting_all"],
+                ],
+                AttackFighters => &[
+                    &["Roger_we_re_engaging"],
+                    &["Roger_here_we_go_Attacking_bandits_now"],
+                    &["Copy_engaging_bandits"],
+                ],
+                AttackBombers => &[
+                    &["Roger_here_we_go_Attacking_bombers_now"],
+                    &["Copy_attacking_now"],
+                ],
+                AttackMyTarget => &[&["Copy_that"], &["Copy_attacking_now"]],
+                Break => &[
+                    &["Roger_disengaging_now"],
+                    &["Roger"],
+                    &["Copy_disengaging"],
+                ],
+                Rejoin => &[
+                    &["Roger_rejoining_formation"],
+                    &["Roger_regrouping"],
+                    &["Copy_rejoining"],
+                ],
+                _ => &[
+                    &["Roger_we_are_returning_to_base"],
+                    &["Roger_heading_home"],
+                    &["Copy_returning_to_base"],
+                ],
+            };
+            let n = self
+                .traffic
+                .as_mut()
+                .map_or(0, |t| t.radio_set(order, &set));
+            if let (Some(i), true) = (first, n > 0) {
+                self.say_by(i, "ack", ack);
+            }
+            return;
+        }
+        let pos = self.sim.pos;
+        let army = self.player_army;
+        match a {
+            GroundTarget(k) => {
+                let res = match self.traffic.as_mut() {
+                    Some(t) => t.ground_order(&set, k, self.ground.as_ref(), &mut self.combat.rng),
+                    None => Vec::new(),
+                };
+                if let Some(&(i, found)) = res.first() {
+                    self.say_by(
+                        i,
+                        "ack",
+                        if found {
+                            &[
+                                &["Roger_we_are_starting_our_attack_run"],
+                                &["Copy_attacking_now"],
+                            ]
+                        } else {
+                            unable
+                        },
+                    );
+                }
+            }
+            DropWithMe | DropAtWill => {
+                if let Some(t) = self.traffic.as_mut() {
+                    t.drop_with_player_set(&set, a == DropWithMe);
+                }
+                self.drop_with_me = a == DropWithMe;
+                if let Some(i) = first {
+                    self.say_by(i, "ack", ok);
+                }
+            }
+            KeepOrdnance | OrdnanceAtWill => {
+                if let Some(t) = self.traffic.as_mut() {
+                    t.keep_ordnance_set(&set, a == KeepOrdnance);
+                }
+                if let Some(i) = first {
+                    self.say_by(i, "ack", ok);
+                }
+            }
+            DropTanks => {
+                let res = self
+                    .traffic
+                    .as_mut()
+                    .map(|t| t.drop_tanks_set(&set))
+                    .unwrap_or_default();
+                if let Some(&(i, had)) = res.first() {
+                    self.say_by(
+                        i,
+                        "ack",
+                        if had {
+                            &[&["Roger_we_re_dropping_tanks"], &["Copy_releasing_tanks"]]
+                        } else {
+                            unable
+                        },
+                    );
+                }
+            }
+            Tighten | Loosen | Formation(_) => {
+                let (kind, k) = match a {
+                    Tighten => (None, 0.667),
+                    Loosen => (None, 1.5),
+                    Formation(f) => (Some(f), 1.0),
+                    _ => unreachable!(),
+                };
+                let n = self
+                    .traffic
+                    .as_mut()
+                    .map_or(0, |t| t.formation_set(&set, kind, k));
+                let ack: &[&[&str]] = match a {
+                    Tighten => &[
+                        &["Roger_closing_formation"],
+                        &["Roger_closing_it_in"],
+                        &["Copy_tight_formation"],
+                    ],
+                    Loosen => &[&["Roger_breaking_off"], &["Copy_breaking_off"]],
+                    Formation(2) => &[&["Roger_echelon_right_formation"]],
+                    Formation(3) => &[&["Roger_echelon_left_formation"]],
+                    Formation(6) => &[&["Roger_vic_formation"]],
+                    Formation(4) => &[&["Roger_line_abreast_formation"]],
+                    Formation(5) | Formation(9) => &[&["Roger_line_astern_formation"]],
+                    _ => ok,
+                };
+                if let (Some(i), true) = (first, n > 0) {
+                    self.say_by(i, "ack", ack);
+                }
+            }
+            NextCheckpoint | PrevCheckpoint => {
+                let n = self
+                    .traffic
+                    .as_mut()
+                    .map_or(0, |t| t.checkpoint_set(&set, a == NextCheckpoint));
+                if let (Some(i), true) = (first, n > 0) {
+                    self.say_by(
+                        i,
+                        "ack",
+                        if a == NextCheckpoint {
+                            &[
+                                &["Roger_next_check_point_We_are_on_our_way"],
+                                &["Copy_next_check_point"],
+                            ]
+                        } else {
+                            &[
+                                &["Roger_previous_check_point_We_are_on_our_way"],
+                                &["Roger_returning_to_previous_check_point"],
+                                &["Copy_previous_check_point"],
+                            ]
+                        },
+                    );
+                }
+            }
+            HangOnHere => {
+                let n = self.traffic.as_mut().map_or(0, |t| t.hang_on_set(&set));
+                if let (Some(i), true) = (first, n > 0) {
+                    self.say_by(
+                        i,
+                        "ack",
+                        &[&["Roger_holding_here"], &["Copy_loitering_here"]],
+                    );
+                }
+            }
+            StartEngines => {
+                let own = self
+                    .traffic
+                    .as_ref()
+                    .map(|t| t.command_set(orders::Set::OwnFlight, 0))
+                    .unwrap_or_default();
+                if let Some(&i) = own.first() {
+                    self.say_by(i, "ack", ok);
+                }
+            }
+            Aborting => {
+                // Only the player leaves the flight; the others carry on.
+                if let Some(t) = self.traffic.as_mut() {
+                    t.player_leaves_flight();
+                }
+            }
+            AnyoneHelpMe => {
+                let sq = self
+                    .traffic
+                    .as_ref()
+                    .map(|t| t.command_set(orders::Set::Squadron, 0))
+                    .unwrap_or_default();
+                let sq = if self.order_freq_enemy {
+                    Vec::new()
+                } else {
+                    sq
+                };
+                let found = self
+                    .traffic
+                    .as_mut()
+                    .is_some_and(|t| t.help_player(&sq, pos, army));
+                if let Some(&i) = sq.first() {
+                    self.say_by(
+                        i,
+                        "ack",
+                        if found {
+                            &[
+                                &["Roger_we_re_engaging"],
+                                &["Roger_here_we_go_Attacking_bandits_now"],
+                                &["Copy_engaging_bandits"],
+                            ]
+                        } else {
+                            &[&["You_re_all_clear"]]
+                        },
+                    );
+                }
+            }
+            RequestAssistance => {
+                let came = !self.order_freq_enemy
+                    && self
+                        .traffic
+                        .as_mut()
+                        .is_some_and(|t| t.request_assistance(pos, army));
+                let r = self.combat.rng.uniform() < 0.5;
+                let reply = match (came, r) {
+                    (true, true) => "Vectoring_fighters_to_your_area_Hang_on_tight",
+                    (true, false) => "We_are_sending_fighters_to_your_location_Hang_on",
+                    (false, true) => "Negative_no_other_fighters_are_near_by_Good_luck",
+                    (false, false) => "Negative_all_available_fighters_are_busy_at_this_time_Sorry",
+                };
+                self.ground_says(0.0, 4, &["This_is_Home_base", reply]);
+            }
+            VectorHome | VectorTarget => {
+                let (route, cur) = self.map_pad.route();
+                let to = if a == VectorHome {
+                    route.last()
+                } else {
+                    route
+                        .iter()
+                        .skip(cur)
+                        .find(|w| w.kind == "GATTACK" || w.target.is_some())
+                        .or_else(|| route.iter().rev().find(|w| w.kind == "GATTACK"))
+                };
+                let Some(to) = to.map(|w| DVec3::new(w.x, w.y, w.z)) else {
+                    return;
+                };
+                let d = pos - to;
+                let hdg = d.x.atan2(d.y).to_degrees() + 180.0;
+                let word = orders::heading_word(hdg);
+                let dist = d.truncate().length();
+                let mut delay = 0.0;
+                if self
+                    .difficulty
+                    .has(difficulty::Flag::RealisticNavInstruments)
+                {
+                    // Heard only within the radio horizon and 90 km, and after a while.
+                    if orders::line_of_sight(pos.z, to.z, dist) < 0.0 || dist > 90_000.0 {
+                        return;
+                    }
+                    let k = if a == VectorHome { 7000.0 } else { 6000.0 };
+                    delay = 10.0 + self.combat.rng.uniform() * dist / k;
+                }
+                if a == VectorHome {
+                    self.ground_says(
+                        delay,
+                        4,
+                        &["This_is_Home_base", "Vector", word, "Good_luck"],
+                    );
+                } else {
+                    self.ground_says(delay, 4, &["Vector", word, "Good_luck"]);
+                }
+            }
+            RequestLanding => {
+                let (route, _) = self.map_pad.route();
+                let Some(wp) = route
+                    .iter()
+                    .rev()
+                    .find(|w| w.kind == "LANDING")
+                    .map(|w| DVec3::new(w.x, w.y, w.z))
+                else {
+                    return;
+                };
+                let gear = self.sim.ct.gear > 0.5;
+                let code = self
+                    .traffic
+                    .as_ref()
+                    .map_or(0, |t| t.landing_request(wp, gear));
+                let r = (self.combat.rng.uniform() * 3.0) as i32;
+                match code {
+                    0 => {
+                        let role = self.order_role();
+                        let place = orders::place_word(role.flight, role.index);
+                        let w = [
+                            "You_re_cleared_for_full_stop_Watch_the_traffic",
+                            "Control_tower_confirm_you_re_cleared_to_land",
+                            "Approach_control_here_Proceed_you_re_cleared_to_land",
+                        ][r as usize % 3];
+                        match place {
+                            Some(p) => self.ground_says(0.0, 6, &[p, w]),
+                            None => self.ground_says(0.0, 6, &[w]),
+                        }
+                    }
+                    1 => self.ground_says(
+                        0.0,
+                        6,
+                        &[[
+                            "Attention_Traffic_is_on_the_runway_Go_round_repeat_go_round",
+                            "This_is_tower_Abort_approach_Abort_approach",
+                        ][r as usize % 2]],
+                    ),
+                    _ => self.ground_says(
+                        0.0,
+                        6,
+                        &[[
+                            "This_is_tower_Abort_approach_Abort_approach",
+                            "Wave_off_Wave_off",
+                        ][r as usize % 2]],
+                    ),
+                }
+            }
+            RequestTakeoff => {
+                let ahead = pos + self.sim.ori * DVec3::new(69.0, 0.0, 0.0);
+                let clear = self
+                    .traffic
+                    .as_ref()
+                    .is_none_or(|t| t.takeoff_request(ahead));
+                self.ground_says(
+                    0.0,
+                    6,
+                    &[if clear {
+                        "You_re_cleared_for_take_off"
+                    } else {
+                        "Ground_control_here_Stand_by"
+                    }],
+                );
+            }
+            RunwayLights => {
+                let near_field = self
+                    .map_pad
+                    .airfields
+                    .iter()
+                    .any(|f| (f.0 - pos.x).hypot(f.1 - pos.y) < 10_000.0);
+                if near_field {
+                    let enemy = self
+                        .traffic
+                        .as_ref()
+                        .and_then(|t| t.nearest_enemy(pos, 12_000.0))
+                        .is_some();
+                    self.ground_says(0.0, 6, &[if enemy { "Negative" } else { "Roger" }]);
+                }
+            }
+            Weather => {
+                // The mission's wind, felt or not (`Wind.getHDG`).
+                let step = match (&self.wind, &self.mission) {
+                    (Some(w), _) => w.heading_step(),
+                    (None, Some(m)) => (m.wind[0].unwrap_or(0.0) as i32).rem_euclid(360) / 30,
+                    _ => 0,
+                };
+                let word = orders::heading_word(step as f64 * 30.0);
+                self.ground_says(0.0, 4, &[word, "Good_luck"]);
+            }
+            FrequencyFriendly | FrequencyEnemy => {
+                self.order_freq_enemy = a == FrequencyEnemy;
+                self.radio.enemy_freq = self.order_freq_enemy;
+            }
+            _ => {}
+        }
     }
 
     /// The window's size in pixels (1280×720 without one).
@@ -1988,32 +2377,23 @@ impl Game {
 
     /// A key's action in flight (keyboard, or a gamepad button standing in for it). True: leave.
     fn press_key(&mut self, code: KeyCode) -> bool {
-        // The radio orders menu takes the digits and Esc while it is open.
+        // The radio orders menu (`HotKey orders`): Tab opens and closes it; while it is open
+        // 1–9, 0 (Back) and Q…I pick, Esc closes.
         if code == KeyCode::LaunchApp1 {
             self.orders_menu = if self.orders_menu.is_some() || self.traffic.is_none() {
                 None
             } else {
-                Some(0)
+                Some(orders::Menu::new())
             };
             return false;
         }
-        if let Some(page) = self.orders_menu {
-            let digit = match code {
-                KeyCode::Digit1 => Some(1),
-                KeyCode::Digit2 => Some(2),
-                KeyCode::Digit3 => Some(3),
-                KeyCode::Digit4 => Some(4),
-                KeyCode::Digit5 => Some(5),
-                KeyCode::Digit6 => Some(6),
-                KeyCode::Digit7 => Some(7),
-                KeyCode::Digit8 => Some(8),
-                KeyCode::Digit9 => Some(9),
-                KeyCode::Digit0 => Some(0),
-                KeyCode::Escape => Some(0),
-                _ => None,
-            };
-            if let Some(d) = digit {
-                self.order_pick(page, d);
+        if self.orders_menu.is_some() {
+            if code == KeyCode::Escape {
+                self.orders_menu = None;
+                return false;
+            }
+            if let Some(n) = orders::key_command(code) {
+                self.order_pick(n);
                 return false;
             }
         }
@@ -3198,6 +3578,31 @@ impl Game {
                 );
             }
         }
+        // Drop Bombs On My Command: the flight drops with the player, once.
+        if std::mem::take(&mut self.combat.bombs_away) && self.drop_with_me {
+            self.drop_with_me = false;
+            let went = self
+                .traffic
+                .as_mut()
+                .map(|t| t.player_bombs_away())
+                .unwrap_or_default();
+            if let Some(&i) = went.first() {
+                self.say_by(i, "bombs", &[&["Bombs_away"]]);
+            }
+        }
+        // Ground control's replies when they are due.
+        let now = self.clock;
+        let due: Vec<_> = self
+            .radio_later
+            .iter()
+            .filter(|r| r.0 <= now)
+            .cloned()
+            .collect();
+        self.radio_later.retain(|r| r.0 > now);
+        for (_, c, actor, words) in due {
+            let w: Vec<&str> = words.iter().map(|s| s.as_str()).collect();
+            self.radio.say(now, "ground", 0.0, c, actor, &[&w]);
+        }
         if let Some(text) = self.radio.update(self.clock, &mut self.audio, &self.vfs) {
             self.hud.message(text);
         }
@@ -3605,6 +4010,7 @@ impl Game {
             self.acc -= TICK;
         }
         self.record_frame();
+        let order_lines = self.order_lines();
         let field = &self.field;
         let (Some(r), Some(terrain), Some(plane)) =
             (self.renderer.as_mut(), self.terrain.as_mut(), &self.plane)
@@ -3839,27 +4245,12 @@ impl Game {
         }
         // The radio orders menu (`HUD.renderOrder`): top left, 5 % across, the title then the
         // numbered items.
-        if let Some(page) = self.orders_menu {
-            let (title, items) = Self::order_items(page);
+        if self.orders_menu.is_some() {
             let lh = self.hud.line_height();
-            let tr = |k: &str| {
-                self.hud_order
-                    .get(k)
-                    .cloned()
-                    .unwrap_or_else(|| k.to_owned())
-            };
-            let mut lines = vec![(tr(title), true)];
-            for (n, k) in items {
-                let sub = k.ends_with("_Submenu") || matches!(k, "Wingman" | "Group");
-                lines.push((format!("{n}. {}", tr(k)), sub));
-            }
-            for (i, (l, bold)) in lines.into_iter().enumerate() {
-                let c = if bold {
-                    [1.0, 1.0, 0.6, 1.0]
-                } else {
-                    [1.0, 1.0, 1.0, 1.0]
-                };
-                self.hud.text(w * 0.05, 2.0 * lh + i as f32 * lh, &l, c);
+            for (i, (l, c)) in order_lines.into_iter().enumerate() {
+                if !l.is_empty() {
+                    self.hud.text(w * 0.05, 2.0 * lh + i as f32 * lh, &l, c);
+                }
             }
         }
         // The map pad.
@@ -6014,6 +6405,11 @@ fn main() {
         mission_info: video_setup.misc[setup::MISSION_INFO],
         mission_info_at: 0.0,
         orders_menu: None,
+        order_set: Vec::new(),
+        order_freq_enemy: false,
+        drop_with_me: false,
+        player_reg: None,
+        radio_later: Vec::new(),
         radio: radio::Radio::new(video_setup.misc[0]),
         hud_order: menu::properties_vfs(&vfs, "i18n/hud_order", &menu::language()),
         head_motion: head_shake::Head::default(),
@@ -6244,6 +6640,13 @@ fn main() {
             .map(|w| w.waypoints.clone())
             .unwrap_or_default();
         game.map_pad = pad::Pad::new(world, px, route);
+        game.player_reg = mission
+            .as_ref()
+            .and_then(|m| m.player_wing.as_deref())
+            .and_then(|w| {
+                il2_data::markings::Regiment::load(&game.vfs, &w[..w.len().saturating_sub(2)])
+            })
+            .map(|r| (r.branch, r.country));
         let mis_path = args.mission.as_ref().map(|m| {
             let p = std::path::Path::new(m);
             if p.is_absolute() {
