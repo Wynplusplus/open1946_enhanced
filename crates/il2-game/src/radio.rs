@@ -213,6 +213,29 @@ pub fn i_am(place: usize, army: u8, planes: usize) -> Option<String> {
     Some(format!("This_is_{}_{unit}", FLIGHTS[flight]))
 }
 
+/// Where `to` lies from an aircraft at `from` turned `ori`, as a wingman warns it
+/// (`target_O_Clock`, `your_o_clock`): in the aircraft's axes the hour is
+/// ((⌊atan2(y, −x)⌋ + 180) mod 360 + 15) / 30, 0 read as 12, "high" or "low" when the height
+/// difference over the distance passes ±0.4 (`your_3_o_clock_high`).
+pub fn your_clock(ori: glam::DQuat, from: glam::DVec3, to: glam::DVec3) -> String {
+    let d = to - from;
+    let v = ori.inverse() * d;
+    let a = v.y.atan2(-v.x).to_degrees().trunc() as i64;
+    let mut hour = ((a + 180).rem_euclid(360) + 15) / 30;
+    if hour == 0 {
+        hour = 12;
+    }
+    let k = d.z / (d.length() + 0.1);
+    let suffix = if k > 0.4 {
+        "_high"
+    } else if k < -0.4 {
+        "_low"
+    } else {
+        ""
+    };
+    format!("your_{hour}_o_clock{suffix}")
+}
+
 /// The clock position of `to` seen from `from` heading `heading` (degrees), with high/low
 /// (`speakTarget_O_Clock`): the word naming it, e.g. `3_o_clock_high`.
 pub fn clock_word(from: glam::DVec3, heading: f64, to: glam::DVec3) -> String {
@@ -254,6 +277,23 @@ mod tests {
         );
         assert_eq!(speech_country("gb01", 1), "GB");
         assert_eq!(this_is(5).as_deref(), Some("This_is_Six"));
+        let q = glam::DQuat::IDENTITY;
+        assert_eq!(
+            your_clock(q, o, DVec3::new(-500.0, 0.0, 0.0)),
+            "your_6_o_clock"
+        );
+        assert_eq!(
+            your_clock(q, o, DVec3::new(500.0, 0.0, 0.0)),
+            "your_12_o_clock"
+        );
+        assert_eq!(
+            your_clock(q, o, DVec3::new(0.0, -500.0, 0.0)),
+            "your_3_o_clock"
+        );
+        assert_eq!(
+            your_clock(q, o, DVec3::new(0.0, 500.0, 400.0)),
+            "your_9_o_clock_high"
+        );
         assert_eq!(height_word(300.0), "01");
         assert_eq!(height_word(750.0), "05");
         assert_eq!(height_word(3200.0), "30");

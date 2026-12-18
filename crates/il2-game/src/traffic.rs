@@ -168,6 +168,9 @@ pub struct Traffic {
     /// AI aircraft shot at this step that call out: index, shooter (0 the player, 1 + m) and
     /// what they say.
     pub shouts: Vec<(usize, usize, Shout)>,
+    /// AI aircraft that turned on their leader's attacker this step: index, the leader (0 the
+    /// player, 1 + m) and the clock word placing the attacker.
+    pub check_six: Vec<(usize, usize, String)>,
     /// The opening-attack network (from the install's `DT.dll`), the flights that have made
     /// their opening attack (`bInitAttack` cleared), and the cloud type and base.
     love: Option<std::sync::Arc<crate::group_love::LoveNet>>,
@@ -324,6 +327,7 @@ impl Traffic {
             booms: Vec::new(),
             out_of_ammo: Vec::new(),
             shouts: Vec::new(),
+            check_six: Vec::new(),
             love: None,
             opened: Default::default(),
             clouds: (0, 1000.0),
@@ -638,6 +642,7 @@ impl Traffic {
             booms: Vec::new(),
             out_of_ammo: Vec::new(),
             shouts: Vec::new(),
+            check_six: Vec::new(),
             love: None,
             opened: Default::default(),
             clouds: (0, 1000.0),
@@ -2792,6 +2797,9 @@ impl Traffic {
                     p.pilot.ct = ct;
                 }
                 man_fire = p.man.triggers;
+                if let Some((client, word)) = p.man.check_six.take() {
+                    self.check_six.push((n, client, word));
+                }
                 // `Pilot` task 7: out of ammunition (the first gun of the first trigger without
                 // cannon rounds and under 15 kg aboard, or under 1 kg) the attack is over: on
                 // along the route, past the waypoint unless it is the landing.

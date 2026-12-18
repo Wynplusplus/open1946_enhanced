@@ -324,6 +324,10 @@ pub struct Maneuver {
     pub spread: DVec3,
     /// The aircraft an escort stays near (`airClient` of `BE_NEAR`) and the circling phase.
     pub air_client: Option<usize>,
+    /// Set when covering its leader it turns on the leader's attacker (`COVER`, `COVER_AGRESSIVE`:
+    /// `speakCheckYour6`, `speakHelpFromAir`): the leader and the clock word placing the
+    /// attacker from it. Taken by the caller.
+    pub check_six: Option<(usize, String)>,
     be_near_phase: i32,
     /// The class's kind (`TypeFighter`, `TypeStormovik`, `TypeDiveBomber`).
     pub fighter: bool,
@@ -479,6 +483,7 @@ impl Maneuver {
             targ_dev_new: DVec3::ZERO,
             spread: DVec3::ZERO,
             air_client: None,
+            check_six: None,
             be_near_phase: 0,
             fighter: false,
             stormovik: false,
@@ -4451,6 +4456,9 @@ impl Maneuver {
                 }
             };
             if go {
+                if kind != 74 {
+                    self.check_six = Some((c.id, crate::radio::your_clock(c.ori, c.pos, d.pos)));
+                }
                 self.task = TASK_ATTACK_AIR;
                 self.target = Some(d.id);
                 if kind == 74 {

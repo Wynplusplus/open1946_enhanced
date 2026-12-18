@@ -82,6 +82,15 @@ OpenIL2 says, as the original:
   me" or "Clear my tail", at most every 27 s (and 37 s for the words). The original's gunner call
   when the player's own aircraft is attacked, and its call as a wing turns to defend itself, are
   not ported;
+- check your six (`COVER`, `COVER_AGRESSIVE` turning on the leader's attacker): the leader's nearest
+  friend other than the player names the leader by its place word + "Check" + where the attacker
+  is from the leader (`target_O_Clock`: in the leader's axes the hour ((⌊atan2(y, −x)⌋ + 180) mod
+  360 + 15) / 30, 0 read as 12, `your_<h>_o_clock`, with `_high`/`_low` when the height difference
+  over the distance passes ±0.4), at most every 2 minutes per leader (`speakCheckYour6`); and the
+  wingman says "This is <n>" + "I'll be right there" (two times in three) or "I got it, hold on",
+  at most every 45 s (`speakHelpFromAir`). The original's player aircraft has a threat of its own
+  (its flight model is a pilot's), so its wingmen cover it too; OpenIL2 does not keep one for the
+  player yet;
 - mayday (`speakMayday`): an AI aircraft of our side giving up (`setReadyToDie`, three times in
   four; the original also calls it, a time in four, when an aircraft can no longer maneuver hard,
   and when a tank catches fire) says a second later "This is <n>" + "I'm hit, I'm hit", "Damn, I'm
@@ -114,4 +123,4 @@ OpenIL2 says, as the original:
   "Hell" + assistance branch can never run as written.)
 The speakers must be fit to speak (`actorVoice`): flying, not the player, the pilot not badly
 wounded and at least two aircraft of its squadron about.
-The original's other calls (bombing runs, check your six, help…) are not ported.
+The original's other calls (bombing runs, the cover replies to Cover Me…) are not ported.

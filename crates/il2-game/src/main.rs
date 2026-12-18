@@ -2157,6 +2157,7 @@ impl Game {
         };
         let out: Vec<usize> = std::mem::take(&mut t.out_of_ammo);
         let shouts = std::mem::take(&mut t.shouts);
+        let six = std::mem::take(&mut t.check_six);
         let now = self.clock;
         let alive = !self.sim.structure.destroyed;
         let me = alive.then_some(self.sim.pos);
@@ -2265,6 +2266,45 @@ impl Game {
                 [(self.combat.rng.uniform() * 2.0) as usize % 2];
             let c = radio::speech_country(&branch, side).to_owned();
             said.push((c, v, vec![ti, w.to_owned()]));
+        }
+        for (m, client, clock) in six {
+            let helper = 1 + m;
+            let Some((side, branch)) = t.side_of(helper) else {
+                continue;
+            };
+            if side != army {
+                continue;
+            }
+            let c = radio::speech_country(&branch, side).to_owned();
+            // `speakCheckYour6`: the leader's nearest friend (not the player) names it and the
+            // attacker's place, at most every 2 minutes per leader.
+            let friend = t
+                .nearest_friend(client, me)
+                .filter(|&f| f != 0)
+                .and_then(|f| t.voice_of_pilot(f));
+            let place = t
+                .squadron_place(client)
+                .and_then(|k| orders::place_word(k / 4, k % 4));
+            if let (Some(v), Some(o)) = (friend, place) {
+                if self.radio.ready("checksix", client, now, 120.0) {
+                    said.push((c.clone(), v, vec![o.to_owned(), "Check".into(), clock]));
+                }
+            }
+            // `speakHelpFromAir(1)`: the helper's answer, at most every 45 s.
+            let (Some((_, _, v)), Some(ti)) = (
+                t.own_voice(helper, alive),
+                t.squadron_place(helper).and_then(radio::this_is),
+            ) else {
+                continue;
+            };
+            if self.radio.ready("helpfromair", helper, now, 45.0) {
+                let w = [
+                    "I_ll_be_right_there",
+                    "I_got_it_Hold_on",
+                    "I_ll_be_right_there",
+                ][(self.combat.rng.uniform() * 3.0) as usize % 3];
+                said.push((c, v, vec![ti, w.to_owned()]));
+            }
         }
         for (m, from, shout) in shouts {
             let who = 1 + m;
