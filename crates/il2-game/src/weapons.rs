@@ -636,6 +636,8 @@ pub struct Projectile {
     /// A delayed fuze: seconds from impact to explosion, and whether it lies there waiting.
     delay: f64,
     parked: bool,
+    /// Its strike was counted for the player's statistics.
+    counted: bool,
 }
 
 impl Projectile {
@@ -863,6 +865,7 @@ pub fn release(
             let v = ori * v_body;
             out.push(Projectile {
                 owner: usize::MAX,
+                counted: false,
                 spec: sp.clone(),
                 pos: at,
                 prev: at,
@@ -897,6 +900,7 @@ pub fn release(
             };
             out.push(Projectile {
                 owner: usize::MAX,
+                counted: false,
                 spec: sp.clone(),
                 pos: at,
                 prev: at,
@@ -939,6 +943,7 @@ pub fn release(
             let vel = vel + fwd * sp.torpedo.as_ref().map_or(0.0, |t| t.starting_speed);
             out.push(Projectile {
                 owner: usize::MAX,
+                counted: false,
                 spec: sp.clone(),
                 pos: at,
                 prev: at,
@@ -983,6 +988,20 @@ pub struct Ballistics {
     pub wind: Option<il2_fm::wind::Wind>,
 }
 
+/// Where the player's bombs and rockets came down since last taken (`ScoreCounter.bombHit`,
+/// `rocketsHit`): rocket or guided bomb, the point, and whether they struck an object rather than
+/// the ground.
+pub static PLAYER_IMPACTS: std::sync::Mutex<Vec<(bool, DVec3, bool)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn player_impact(p: &Projectile, at: DVec3, struck: bool) {
+    if p.owner == 0 {
+        if let Ok(mut v) = PLAYER_IMPACTS.lock() {
+            v.push((p.spec.rocket || p.spec.guided, at, struck));
+        }
+    }
+}
+
 pub static BALLISTICS: std::sync::RwLock<Ballistics> = std::sync::RwLock::new(Ballistics {
     realistic: true,
     fuzes: false,
@@ -1024,6 +1043,7 @@ pub fn fly(
             p.parked = false;
             p.delay = 0.0;
             p.life = -1.0;
+            p.counted = true;
         }
         let s = std::f64::consts::PI * sp.kalibr * sp.kalibr / 4.0;
         let speed = p.vel.length();
@@ -1165,6 +1185,11 @@ pub fn fly(
             }
             continue;
         }
+        // A strike, not a burst at the end of its life, counts once.
+        if let Some(at) = at.filter(|_| !p.counted && !(hit_obj.is_none() && p.pos.z > ground)) {
+            p.counted = true;
+            player_impact(p, at, hit_obj.is_some());
+        }
         // A bomb whose fuze had not armed is a dud (`Bomb.isArmed`).
         if at.is_some() && fuzes && !sp.rocket && sp.torpedo.is_none() && p.t < sp.arm_time {
             projectiles.swap_remove(i);
@@ -1283,6 +1308,9 @@ pub fn run_torpedoes(
             None => None,
         };
         if let Some(at) = at {
+            if hit.is_some() {
+                player_impact(p, at, true);
+            }
             let sp = p.spec.clone();
             let killed = objects.explode(at, sp.power, sp.radius.max(1.0), rng);
             booms.push((at, sp.power, killed, p.owner));

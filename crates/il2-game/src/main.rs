@@ -46,6 +46,7 @@ mod pad;
 mod particles;
 mod pause;
 mod pilots;
+mod qmb_stats;
 mod quick;
 mod radio;
 mod roads;
@@ -1064,9 +1065,33 @@ struct Combat {
     boom_log: Vec<(DVec3, f64)>,
     /// What the player destroyed (`score`).
     tally: score::Tally,
+    /// The player's shooting (`ScoreCounter`): rounds fired, rounds that struck something other
+    /// than the ground, of those aircraft; bombs released and struck; rockets fired and struck.
+    shots: [u32; 7],
 }
 
 impl Combat {
+    /// Counts the player's bombs and rockets that struck something: a map object, or a ground
+    /// unit or ship where they came down.
+    fn count_impacts(&mut self, ground: Option<&ground::Ground>) {
+        let list = std::mem::take(
+            &mut *weapons::PLAYER_IMPACTS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+        for (rocket, at, struck) in list {
+            let unit = ground.is_some_and(|g| {
+                g.ship_at(at).is_some()
+                    || g.living().iter().any(|(_, p, _)| {
+                        (p.x - at.x).hypot(p.y - at.y) < 6.0 && (p.z - at.z).abs() < 8.0
+                    })
+            });
+            if struck || unit {
+                self.shots[if rocket { 6 } else { 4 }] += 1;
+            }
+        }
+    }
+
     fn new(guns: Vec<weapons::Gun>, stores: Vec<weapons::Store>) -> Self {
         Combat {
             arcade: false,
@@ -1082,6 +1107,7 @@ impl Combat {
             blasts: Vec::new(),
             boom_log: Vec::new(),
             tally: score::Tally::default(),
+            shots: [0; 7],
         }
     }
 
@@ -1109,6 +1135,7 @@ impl Combat {
         for b in &mut self.bullets[fired_from..] {
             b.arcade = self.arcade;
         }
+        self.shots[0] += (self.bullets.len() - fired_from) as u32;
         // The guns kick only with Realistic Gunnery (`Gun`: `gunMomentum`).
         if recoil != DVec3::ZERO && !self.arcade {
             // Gun recoil acts on the aircraft.
@@ -1133,6 +1160,12 @@ impl Combat {
         self.bombs_away |= triggers[3] && self.projectiles.len() > before;
         for q in &mut self.projectiles[before..] {
             q.owner = 0;
+            // Rockets and guided bombs count as rockets (`RocketBomb`), the rest as bombs.
+            if q.spec.rocket || q.spec.guided {
+                self.shots[5] += 1;
+            } else {
+                self.shots[3] += 1;
+            }
         }
         self.blasts.clear();
         let booms = weapons::fly(
@@ -1207,6 +1240,16 @@ impl Combat {
             );
         }
         for (b, h) in &self.hits {
+            if b.owner == 0 {
+                match h {
+                    weapons::Hit::Aircraft(id, ..) => {
+                        self.shots[1] += 1;
+                        self.shots[2] += (*id < ground::ID_BASE) as u32;
+                    }
+                    weapons::Hit::Object(..) => self.shots[1] += 1,
+                    _ => {}
+                }
+            }
             let ty = b.ty();
             let (at, object) = match h {
                 weapons::Hit::Ground(p) => (*p, false),
@@ -3982,6 +4025,7 @@ impl Game {
                 self.ground.as_mut(),
                 self.player_army,
             );
+            self.combat.count_impacts(self.ground.as_ref());
             if let Some(g) = self.ground.as_mut() {
                 ground_hits(&mut self.combat, g, &mut self.view);
                 g.step(field, Some(&self.view.objects), TICK);
@@ -6218,6 +6262,7 @@ fn main() {
             );
             let army = traffic.as_ref().map_or(1, |t| t.player_army);
             credit_deaths(&mut combat.tally, traffic.as_mut(), columns.as_mut(), army);
+            combat.count_impacts(columns.as_ref());
             if let Some(g) = columns.as_mut() {
                 ground_hits(&mut combat, g, &mut view);
                 g.step(&field, Some(&view.objects), TICK);
@@ -6261,6 +6306,7 @@ fn main() {
                     args.seconds / 60.0,
                     !diff.has(difficulty::Flag::NoInstantSuccess),
                 ) + &objectives::score_report(&tracker, &met, &combat.tally, &sim)
+                    + &shots_report(&combat.shots, &sim)
                     + &flight_report(
                         traffic.as_ref(),
                         &combat.tally,
@@ -6797,6 +6843,7 @@ fn main() {
                 game.clock / 60.0,
                 !game.difficulty.has(difficulty::Flag::NoInstantSuccess),
             ) + &objectives::score_report(&game.objectives, &met, &game.combat.tally, &game.sim)
+                + &shots_report(&game.combat.shots, &game.sim)
                 + &flight_report(
                     game.traffic.as_ref(),
                     &game.combat.tally,
@@ -6807,6 +6854,17 @@ fn main() {
             eprintln!("result {}: {e}", path.display());
         }
     }
+}
+
+/// The player's shooting and fate for the Quick Mission Builder's statistics:
+/// `shots <fired> <hit> <hit air> <bombs> <bombs hit> <rockets> <rockets hit>` and
+/// `fate <dead> <bailed>` (`ScoreCounter.bPlayerDead`, `bPlayerParatrooper`).
+fn shots_report(s: &[u32; 7], sim: &Sim) -> String {
+    let dead = sim.systems.crew.first().is_some_and(|&w| w >= 100);
+    format!(
+        "shots {} {} {} {} {} {} {}\nfate {} {}\n",
+        s[0], s[1], s[2], s[3], s[4], s[5], s[6], dead as u8, sim.systems.bailing_out as u8
+    )
 }
 
 /// The tracks a `[batch]` file lists, or `None` when `path` is not one.

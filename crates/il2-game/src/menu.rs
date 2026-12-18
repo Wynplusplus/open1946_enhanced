@@ -288,6 +288,8 @@ enum Screen {
     /// `GUIQuickLoad`, `GUIQuickSave` (`menu_loadsave.rs`).
     QuickLoad,
     QuickSave,
+    /// `GUIQuickStats`.
+    QuickStats,
 }
 
 /// The dynamic campaign's choices and progress.
@@ -900,6 +902,10 @@ pub struct Menu {
     /// The dynamic campaign's pilot, logbook and documents screens.
     pilot_view: dgen_screen::PilotView,
     loadsave: loadsave_screen::LoadSave,
+    /// The Quick Mission Builder's statistics: the mission, the session and the career.
+    qmb_stats: crate::qmb_stats::Stats,
+    /// The mission of the last flight started.
+    flown: String,
     /// The left button is held (dragging the briefing map), and the cursor at the last frame.
     held: bool,
     last_cursor: (f32, f32),
@@ -1019,6 +1025,8 @@ impl Menu {
             awards_back: Screen::Main,
             pilot_view: Default::default(),
             loadsave: Default::default(),
+            qmb_stats: Default::default(),
+            flown: String::new(),
             held: false,
             last_cursor: (0.0, 0.0),
             pending: None,
@@ -1114,6 +1122,9 @@ impl Menu {
         let result = std::env::temp_dir().join("openil2_result.txt");
         let _ = std::fs::remove_file(&result);
         self.pending = Some((result.clone(), career));
+        if let Some(i) = args.iter().position(|a| a == "--mission") {
+            self.flown = args.get(i + 1).cloned().unwrap_or_default();
+        }
         // Every flight is recorded; the last 20 tracks are kept.
         let dir = data_dir().join("tracks");
         let _ = std::fs::create_dir_all(&dir);
@@ -1311,6 +1322,7 @@ impl Menu {
             Screen::DGenDetail => return self.draw_dgen_detail(w, h),
             Screen::DGenDocs => return self.draw_dgen_docs(w, h),
             Screen::QuickLoad | Screen::QuickSave => return self.draw_quick_files(w, h),
+            Screen::QuickStats => return self.draw_quick_stats(w, h),
             Screen::Pilots => return self.draw_pilots(w, h),
             Screen::ViewTypes => return self.draw_view_types(w, h),
             Screen::ObjInfo => return self.draw_objects(w, h),
@@ -1423,6 +1435,7 @@ impl Menu {
             Screen::DGenDocs => self.s("dgendocs.info", "Documents"),
             Screen::QuickLoad => self.s("loadsave.quickLoadInfo", "Load Quick Mission"),
             Screen::QuickSave => self.s("loadsave.quickSaveInfo", "Save Quick Mission"),
+            Screen::QuickStats => self.s("qmb.stat", "Quick Mission Statistics"),
             Screen::Pilots => self.s("player.info", "Pilots"),
             Screen::ViewTypes => self.s("view.info", "View Objects"),
             Screen::ObjInfo => self.s("obj.infoI", "Object Information"),
@@ -1465,6 +1478,7 @@ impl Menu {
             | Screen::DGenDocs
             | Screen::QuickLoad
             | Screen::QuickSave
+            | Screen::QuickStats
             | Screen::Pilots
             | Screen::ViewTypes
             | Screen::ObjInfo
@@ -2419,21 +2433,24 @@ impl Menu {
             py + y1024(680.0),
             size,
             48.0,
-            self.brief.is_some(),
+            self.brief.is_some() && !d.quick,
         );
         let career = d.career;
+        let d_quick = d.quick;
         self.debrief = Some(d);
         if done {
             self.debrief = None;
             let dgen = self.brief.as_ref().is_some_and(|b| b.dgen);
-            self.screen = if dgen {
+            self.screen = if d_quick {
+                Screen::Quick
+            } else if dgen {
                 Screen::Dynamic
             } else if career {
                 Screen::Career
             } else {
                 Screen::Single
             };
-        } else if refly && self.brief.is_some() {
+        } else if refly && self.brief.is_some() && !d_quick {
             self.debrief = None;
             self.screen = Screen::Briefing;
         }
@@ -4629,7 +4646,12 @@ impl Menu {
         let mut next = false;
         if page2 {
             let (bx, by) = at(939.0, 689.0);
-            self.lamp(bx, by, size, 48.0, false);
+            if self.lamp(bx, by, size, 48.0, true) {
+                self.combo_open = None;
+                self.qmb_stats.career = crate::qmb_stats::Counts::load(&crate::pilots::pilot_dir());
+                self.screen = Screen::QuickStats;
+                return;
+            }
         } else {
             let (bx, by) = at(796.0, 689.0);
             reset = self.lamp(bx, by, size, 96.0, true);
@@ -5359,6 +5381,16 @@ impl Menu {
                 self.screen = Screen::Stats;
             }
         }
+        // A Quick Mission Builder flight: its debriefing, and its figures go into the builder's
+        // statistics (`GUISingleStat.doNext` → `qmbMissionComplete`).
+        if self.screen == Screen::Quick {
+            self.qmb_stats.complete(&crate::pilots::pilot_dir(), &text);
+            let m = self.flown.clone();
+            let mut d = self.read_debrief(&text, &m, false);
+            d.quick = true;
+            self.debrief = Some(d);
+            self.screen = Screen::Stats;
+        }
         self.status = if success {
             self.s("single.Complete", "Mission Complete")
         } else {
@@ -5778,8 +5810,17 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
                 friendly: 0,
                 country: "de".into(),
                 career: false,
+                quick: false,
             });
             Screen::Stats
+        }
+        "quick-stats" => {
+            let r = "score 250\nairkill de 1\nairkill - 0.5\ngroundkill 1\ngroundkill 7\n\
+                     shots 400 60 40 4 1 0 0\nfate 0 0\n";
+            menu.qmb_stats.mission = crate::qmb_stats::Counts::from_report(r);
+            menu.qmb_stats.session = menu.qmb_stats.mission;
+            menu.qmb_stats.career = crate::qmb_stats::Counts::load(&crate::pilots::pilot_dir());
+            Screen::QuickStats
         }
         "briefing" => {
             // The first single mission's briefing.
@@ -5866,6 +5907,8 @@ struct Debrief {
     /// The player's regiment country.
     country: String,
     career: bool,
+    /// Flown from the Quick Mission Builder: Done goes back there.
+    quick: bool,
 }
 
 /// `GameState.getAirKillString`: whole kills, with `½` for a shared one.

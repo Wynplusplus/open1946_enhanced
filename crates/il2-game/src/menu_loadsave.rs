@@ -305,3 +305,74 @@ impl Menu {
         }
     }
 }
+
+impl Menu {
+    /// `GUIQuickStats`: the table of the last mission's, the session's and the career's figures,
+    /// with Back and Reset.
+    pub(super) fn draw_quick_stats(&mut self, w: f32, h: f32) {
+        self.background(w, h);
+        let x1024 = |v: f32| v * w / 1024.0;
+        let y1024 = |v: f32| v * h / 768.0;
+        let (px, py) = (0.0, y1024(32.0));
+        self.panel(px, py, x1024(1024.0), y1024(736.0));
+        self.fs = (h / 768.0) * 0.62;
+        let gray = [207.0 / 255.0, 208.0 / 255.0, 208.0 / 255.0, 1.0];
+        let heads = vec![
+            String::new(),
+            self.s("q.LastMission", "Last Mission"),
+            self.s("q.CurrentSession", "Current Session"),
+            self.s("q.Career", "Career"),
+        ];
+        let st = &self.qmb_stats;
+        let cols = [st.mission.cells(), st.session.cells(), st.career.cells()];
+        let labels: Vec<String> = crate::qmb_stats::ROWS
+            .iter()
+            .map(|(k, d)| format!("  {}", self.s(k, d)))
+            .collect();
+        let rows: Vec<Vec<String>> = labels
+            .into_iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let mut r = vec![l];
+                r.extend(cols.iter().map(|c| c[i].clone()));
+                r
+            })
+            .collect();
+        self.table(
+            0,
+            (
+                px + x1024(80.0),
+                py + y1024(32.0),
+                x1024(880.0),
+                y1024(540.0),
+            ),
+            &[34.0, 22.0, 22.0, 22.0],
+            &heads,
+            &rows,
+            None,
+        );
+        self.sep1024(px, py, w, h, [48.0, 630.0, 924.0, 2.5]);
+        let m = self.hud.line_height() * self.fs * 2.0;
+        for (x, k, d) in [(0.0, "q.BAC", "Back"), (285.0, "q.RES", "Reset")] {
+            let t = self.s(k, d);
+            self.label(
+                px + x1024(x),
+                py + y1024(633.0),
+                x1024(170.0),
+                m,
+                1,
+                &t,
+                gray,
+            );
+        }
+        let size = 48.0 * h / 768.0;
+        let back = self.lamp(px + x1024(85.0), py + y1024(689.0), size, 96.0, true);
+        let reset = self.lamp(px + x1024(370.0), py + y1024(689.0), size, 48.0, true);
+        if reset {
+            self.qmb_stats.reset(&crate::pilots::pilot_dir());
+        }
+        if back || self.keys.contains(&winit::keyboard::KeyCode::Escape) {
+            self.screen = Screen::Quick;
+        }
+    }
+}

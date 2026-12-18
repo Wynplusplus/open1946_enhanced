@@ -197,8 +197,24 @@ pilots and number switches go into the mission (`skin<k>`, `noseart<k>`, `pilot<
 the wing renamed to the regiment). Difficulty opens the difficulty screen.
 
 Each flight row's arming button (at 975, not for an empty flight) opens the arming screen in
-state 4 (docs/behavior/arming.md). Not ported: statistics and custom plane lists (`QMBair_n.ini`);
-their controls are dimmed.
+state 4 (docs/behavior/arming.md). Not ported: custom plane lists (`QMBair_n.ini`); their controls
+are dimmed.
+
+**Statistics** (`GUIQuickStats`, the Stats lamp of the second page at 939,689): a table at 80,32
+880×540 with a label column and Last Mission, Current Session and Career columns (widths
+34:22:22:22), 24 rows: rounds fired, hits on aircraft and their per cent, hits on other things
+(rounds that struck something not the ground, less the aircraft hits) and per cent, bombs released,
+struck and per cent, rockets fired, struck and per cent (guided bombs count as rockets), air kills
+(shared ones a half), ground kills, then by score type tanks, cars, artillery, AAA, trains, parked
+aircraft, ships, bridges, bailouts, deaths and score. Per cents are cut, not rounded, to two
+decimals; floats print with at least one decimal. A bomb or rocket counts as struck when it hit a
+map object, or came down on a ground unit (within 6 m) or a ship. Back (85,689) and Reset (370,689;
+`q.RES`) under labels at 0 and 285, 633. Reset zeroes all three columns. After each builder flight
+its debriefing is shown and its figures go into the three columns (`qmbMissionComplete`); the
+session lives as long as the menu, the career in the pilot's `QMB.ini` (`[MAIN]`, keys
+`qmbTotal<Name>`; the original encrypts the file, OpenIL2 writes it plain). The flight reports
+`shots <fired> <hit> <hit air> <bombs> <bombs hit> <rockets> <rockets hit>` and
+`fate <dead> <bailed>` for this.
 
 ## Dogfight (1 on 1) (OpenIL2)
 Not in the original. The main menu's "Dogfight (1 on 1)" (in the original look, a lamp at 56,524
