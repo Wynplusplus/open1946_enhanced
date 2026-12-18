@@ -531,4 +531,18 @@ Roster (`GUIDGenRoster`, panel 0,32 1024×736):
   (384 wide), values at 576.
 - A separator at 32,640 (962 wide); Back at 56,680 returns to the briefing.
 
-Not ported: the pilot profile and documents screens, awards, and choosing the squadron.
+The roster's squadron table takes a click to choose a pilot (the first at the start); Awards
+(label right-aligned at 608,656 320 wide, lamp 968,680, lit when the pilot holds medals) opens the
+Awards screen with that pilot's medals (`GUIDGenPilot`'s Awards). Not ported: the pilot profile and
+documents screens, and choosing the squadron.
+
+## Awards
+`GUIAwards` (panel 0,32 1024×736): up to eight awards in two rows of four, each its picture at
+40 + 240·column, 40 + 288·row, 224×192 in a sunken frame, and its name centred under it at +208
+(wrapped to 224, at most four lines). The pictures are `missions/campaign/<country>/award<n>.mat`,
+the names `award.properties` there (key `n`). A separator at 32,624 (960 wide); Back
+(`awards.Back`, label 96,658, lamp 56,680, or Esc) returns. It opens from the career record's Awards
+lamp (label right-aligned at 568,576 200 wide, lamp 808,600 in the record's panel; lit when the
+career holds awards, by its best score: `Campaign.getAwards`) and from the dynamic campaign roster.
+(The original shows a German or Finnish career's `awardh<n>` pictures when the install allows them;
+OpenIL2 shows `award<n>`.)

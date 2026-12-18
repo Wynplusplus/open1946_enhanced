@@ -4,6 +4,8 @@
 
 #[path = "menu_arming.rs"]
 mod arming_screen;
+#[path = "menu_awards.rs"]
+mod awards_screen;
 #[path = "menu_controls.rs"]
 mod controls_screen;
 #[path = "menu_credits.rs"]
@@ -273,6 +275,8 @@ enum Screen {
     ViewTypes,
     ObjInfo,
     ObjView,
+    /// `GUIAwards`: a career's award pictures.
+    Awards,
 }
 
 /// The dynamic campaign's choices and progress.
@@ -293,6 +297,8 @@ struct Dynamic {
     /// last sortie generated, and the news from the last flight.
     roster: Vec<crate::roster::Pilot>,
     roster_key: String,
+    /// The squadron table's chosen pilot.
+    roster_sel: usize,
     date: String,
     news: Vec<String>,
     /// The chosen dynamic campaign's theaters (`DGen/campaigns…dat`; empty: all), the
@@ -423,6 +429,17 @@ fn gui_art(vfs: &Vfs, root: &Path) -> Vec<(String, il2_render::Image)> {
         .collect();
     out.append(&mut icons);
     // The briefing map's place (`blit_image`) and the map icons (`icons/<name>.mat`).
+    // Places for the Awards screen's pictures (`blit_image`).
+    for k in 0..awards_screen::SLOTS {
+        out.push((
+            format!("award_slot{k}"),
+            il2_render::Image {
+                width: awards_screen::SLOT,
+                height: awards_screen::SLOT,
+                rgba: vec![0; (awards_screen::SLOT * awards_screen::SLOT * 4) as usize],
+            },
+        ));
+    }
     out.push((
         "map2d".into(),
         il2_render::Image {
@@ -857,6 +874,10 @@ pub struct Menu {
     /// The debriefing shown after a flight from the briefing.
     debrief: Option<Debrief>,
     atlas_dirty: bool,
+    /// The Awards screen: per award its picture's size in its atlas place and its name, and
+    /// the screen Back returns to.
+    awards_view: Vec<(Option<(u32, u32)>, String)>,
+    awards_back: Screen,
     /// The left button is held (dragging the briefing map), and the cursor at the last frame.
     held: bool,
     last_cursor: (f32, f32),
@@ -968,6 +989,8 @@ impl Menu {
             brief: None,
             debrief: None,
             atlas_dirty: false,
+            awards_view: Vec::new(),
+            awards_back: Screen::Main,
             held: false,
             last_cursor: (0.0, 0.0),
             pending: None,
@@ -1255,6 +1278,7 @@ impl Menu {
             Screen::NetServer => return self.draw_net_server(w, h),
             Screen::Training => return self.draw_training(w, h),
             Screen::Credits => return self.draw_credits(w, h),
+            Screen::Awards => return self.draw_awards(w, h),
             Screen::Pilots => return self.draw_pilots(w, h),
             Screen::ViewTypes => return self.draw_view_types(w, h),
             Screen::ObjInfo => return self.draw_objects(w, h),
@@ -1361,6 +1385,7 @@ impl Menu {
             | Screen::SetupNet => self.s("setup.info", "Setup"),
             Screen::Training => self.s("training.infoSelect", "Training"),
             Screen::Credits => self.s("credits.info", "Credits"),
+            Screen::Awards => self.s("awards.info", "Awards"),
             Screen::Pilots => self.s("player.info", "Pilots"),
             Screen::ViewTypes => self.s("view.info", "View Objects"),
             Screen::ObjInfo => self.s("obj.infoI", "Object Information"),
@@ -1397,6 +1422,7 @@ impl Menu {
             | Screen::NetServer
             | Screen::Training
             | Screen::Credits
+            | Screen::Awards
             | Screen::Pilots
             | Screen::ViewTypes
             | Screen::ObjInfo
@@ -3128,6 +3154,23 @@ impl Menu {
         if self.lamp(px + x1024(56.0), py + y1024(600.0), size, 96.0, true) {
             self.screen = Screen::Career;
         }
+        // Awards (`camps.Awards`): the awards the career holds, as pictures.
+        let awards = self.career_awards(&c.campaign);
+        let t = self.s("camps.Awards", "Awards");
+        self.label(
+            px + x1024(568.0),
+            py + y1024(576.0),
+            x1024(200.0),
+            y1024(48.0),
+            2,
+            &t,
+            gray,
+        );
+        let ok = !awards.is_empty();
+        if self.lamp(px + x1024(808.0), py + y1024(600.0), size, 48.0, ok) && ok {
+            let branch = Self::career_country(&c.campaign);
+            self.open_awards(&branch, &awards, Screen::CareerStats);
+        }
     }
 
     fn load_roster(&mut self, theater: &str) {
@@ -3178,6 +3221,26 @@ impl Menu {
             .unwrap_or_default()
     }
 
+    /// The awards the current career holds (`Campaign.getAwards(best score)`), cached.
+    fn career_awards(&mut self, dir: &str) -> Vec<i32> {
+        let key = (dir.to_owned(), self.career.score_award);
+        if let Some(a) = self.awards_cache.as_ref().filter(|a| a.0 == key) {
+            return a.1.clone();
+        }
+        if self.fms.is_none() {
+            self.fms = il2_data::FlightModels::open(&self.vfs).ok();
+        }
+        let got = match (&self.fms, awards_class(&self.root.join(dir))) {
+            (Some(f), Some(class)) => il2_data::Classes::new(&self.vfs, &f.keys)
+                .awards(&class, key.1)
+                .map(|(_, idx)| idx)
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        self.awards_cache = Some((key, got.clone()));
+        got
+    }
+
     /// The career's rank, score, kills and awards (names from the country folder's
     /// `rank.properties` and `award.properties`, awards from the campaign's `awardsClass`).
     fn career_lines(&mut self, dir: &str) -> Vec<String> {
@@ -3198,29 +3261,7 @@ impl Menu {
                 c.air, c.ground, c.friendly
             ),
         ];
-        let key = (dir.to_owned(), c.score_award);
-        let cached = self
-            .awards_cache
-            .as_ref()
-            .filter(|a| a.0 == key)
-            .map(|a| a.1.clone());
-        let awards = match cached {
-            Some(a) => a,
-            None => {
-                if self.fms.is_none() {
-                    self.fms = il2_data::FlightModels::open(&self.vfs).ok();
-                }
-                let got = match (&self.fms, awards_class(&path)) {
-                    (Some(f), Some(class)) => il2_data::Classes::new(&self.vfs, &f.keys)
-                        .awards(&class, key.1)
-                        .map(|(_, idx)| idx)
-                        .unwrap_or_default(),
-                    _ => Vec::new(),
-                };
-                self.awards_cache = Some((key, got.clone()));
-                got
-            }
-        };
+        let awards = self.career_awards(dir);
         if !awards.is_empty() {
             let names: Vec<String> = awards
                 .iter()
@@ -3708,7 +3749,17 @@ impl Menu {
             x1024(832.0),
             y1024(240.0),
         );
-        self.table(1, area, &[17.0, 17.0, 23.0, 23.0], &heads, &cells, Some(0));
+        let sel = self.dynamic.roster_sel.min(pilots.len().saturating_sub(1));
+        if let Some(i) = self.table(
+            1,
+            area,
+            &[17.0, 17.0, 23.0, 23.0],
+            &heads,
+            &cells,
+            Some(sel),
+        ) {
+            self.dynamic.roster_sel = i;
+        }
         let gone_t = self.s("dgenroster.Gone", "Gone");
         self.label(
             px + x1024(112.0),
@@ -3799,6 +3850,27 @@ impl Menu {
         );
         self.sep1024(px, py, w, h, [32.0, 640.0, 962.0, 2.0]);
         let size = 48.0 * h / 768.0;
+        // Awards (`GUIDGenPilot`'s): the chosen pilot's medals.
+        let medals: Vec<i32> = pilots
+            .get(sel)
+            .map(|p| p.medals.iter().map(|&m| m as i32).collect())
+            .unwrap_or_default();
+        let t = self.s("camps.Awards", "Awards");
+        self.label(
+            px + x1024(608.0),
+            py + y1024(656.0),
+            x1024(320.0),
+            y1024(48.0),
+            2,
+            &t,
+            gray,
+        );
+        let ok = !medals.is_empty();
+        if self.lamp(px + x1024(968.0), py + y1024(680.0), size, 48.0, ok) && ok {
+            let branch: String = cc.chars().take(2).collect();
+            self.open_awards(&branch, &medals, Screen::Roster);
+            return;
+        }
         if self.lamp(px + x1024(56.0), py + y1024(680.0), size, 96.0, true) {
             self.screen = if self.brief.as_ref().is_some_and(|b| b.dgen) {
                 Screen::Briefing
@@ -5381,6 +5453,11 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
         "setup-sound" => Screen::SetupSound,
         "net" => Screen::Net,
         "net-join" => Screen::NetJoin,
+        "awards" => {
+            // A Russian career's first five awards.
+            menu.open_awards("ru", &[1, 2, 3, 4, 5], Screen::Main);
+            Screen::Awards
+        }
         "net-server" => {
             menu.net_missions = net_screen::missions_for_shot(&menu.root);
             Screen::NetServer
