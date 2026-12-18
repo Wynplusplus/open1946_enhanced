@@ -53,6 +53,18 @@ pub struct Tally {
     /// The difficulty's Shared Kills: off, a kill has no assister (`World.onActorDied`), so the
     /// killer gets it whole and an assisting player nothing.
     pub no_shared: bool,
+    /// Shared Kills Historical, and the player's regiment country.
+    pub historical: bool,
+    pub player_country: String,
+}
+
+/// Shared Kills Historical (`World.sharedKillUsers`): only aircraft of these countries' air forces
+/// shared victories (Finland, Britain, Hungary, Poland, Romania, Russia, New Zealand, the USA).
+pub fn shares_historically(country: &str) -> bool {
+    matches!(
+        country,
+        "fi" | "gb" | "hu" | "pl" | "ro" | "ru" | "rz" | "us"
+    )
 }
 
 impl Tally {

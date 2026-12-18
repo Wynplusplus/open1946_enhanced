@@ -107,8 +107,11 @@ What the runtime does with each flag, and what OpenIL2 does so far:
 - Shared Kills (`World.onActorDied`): on, a kill also names an assister (the friendly aircraft
   that did the most other damage, at least half the killer's), and a player who killed with an
   assister or assisted gets half the kill and half its score; off, there is no assister: the
-  killer's kill is whole. (Shared Kills Historical, which limits sharing to some countries'
-  aircraft, is not ported.) Done.
+  killer's kill is whole. Done.
+- Shared Kills Historical (`World.sharedKillUsers`): with Shared Kills on, a kill of an aircraft by
+  an aircraft is shared only when both the killer's and the assister's regiments belong to Finland,
+  Britain, Hungary, Poland, Romania, Russia, New Zealand or the USA (countries `fi gb hu pl ro ru rz
+  us`, the air forces that counted shared victories); otherwise the killer's kill is whole. Done.
 - No Padlock: the padlock key does nothing (docs/behavior/cockpit.md "Padlock"). Done.
 - Realistic Navigation Instruments: the cockpits' instrument code reads it
   (`useRealisticNavigationInstruments`: e.g. compass repeaters showing the course to the waypoint)

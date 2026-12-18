@@ -51,6 +51,8 @@ pub struct AiPlane {
     /// Its regiment's branch (`Regiment.branch`: `de`, `un`, `in`, …), for the debriefing's
     /// kill marks.
     pub branch: String,
+    /// Its regiment's country (`Regiment.country`: Shared Kills Historical).
+    pub country: String,
     class: usize,
     pub sim: Sim,
     pub pilot: AiPilot,
@@ -416,15 +418,15 @@ impl Traffic {
                     &a.hidden,
                     a.gear_chunks.clone(),
                 );
+                let reg = il2_data::markings::Regiment::load(
+                    vfs,
+                    &wing.name[..wing.name.len().saturating_sub(2)],
+                );
                 t.planes.push(AiPlane {
                     name: format!("{}{}", wing.name, i),
                     army: wing_army(&armies, &wing.name),
-                    branch: il2_data::markings::Regiment::load(
-                        vfs,
-                        &wing.name[..wing.name.len().saturating_sub(2)],
-                    )
-                    .map(|r| r.branch)
-                    .unwrap_or_default(),
+                    branch: reg.as_ref().map(|r| r.branch.clone()).unwrap_or_default(),
+                    country: reg.map(|r| r.country).unwrap_or_default(),
                     class,
                     sim,
                     pilot,
@@ -600,6 +602,7 @@ impl Traffic {
                 name: "target".into(),
                 army: 1,
                 branch: String::new(),
+                country: String::new(),
                 class: 0,
                 sim,
                 pilot,

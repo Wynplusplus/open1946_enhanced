@@ -671,6 +671,25 @@ fn credit_deaths(
             if trace && (killer == Some(0) || assist == Some(0)) {
                 eprintln!("score: aircraft {n} destroyed (killer {killer:?}, assist {assist:?})");
             }
+            // Shared Kills Historical: both killer and assister of such a country.
+            let country = |who: usize| {
+                if who == 0 {
+                    tally.player_country.clone()
+                } else {
+                    t.planes
+                        .get(who - 1)
+                        .map(|p| p.country.clone())
+                        .unwrap_or_default()
+                }
+            };
+            let assist = assist.filter(|&s| {
+                !tally.historical
+                    || killer.is_some_and(|k| {
+                        k != usize::MAX
+                            && score::shares_historically(&country(k))
+                            && score::shares_historically(&country(s))
+                    })
+            });
             tally.victim = branch;
             tally.credit(entry, a != army && a != 0, killer, assist);
         }
@@ -5858,6 +5877,18 @@ fn main() {
             let mut c = Combat::new(guns.clone(), stores.clone());
             c.arcade = !diff.has(difficulty::Flag::RealisticGunnery);
             c.tally.no_shared = !diff.has(difficulty::Flag::SharedKills);
+            c.tally.historical = diff.has(difficulty::Flag::SharedKillsHistorical);
+            c.tally.player_country = mission
+                .as_ref()
+                .and_then(|m| m.player())
+                .and_then(|w| {
+                    il2_data::markings::Regiment::load(
+                        &vfs,
+                        &w.name[..w.name.len().saturating_sub(2)],
+                    )
+                })
+                .map(|r| r.country)
+                .unwrap_or_default();
             c
         },
         collisions: Default::default(),
