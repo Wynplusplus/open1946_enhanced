@@ -329,8 +329,8 @@ one) and Max. Players (`netns.Max.Players`; OpenIL2 moves it right: label right-
 `--server-name`/`--password` when given, the callsign, and the builder's aircraft for a dogfight
 or `--coop-wing <flight>` for co-op (docs/behavior/multiplayer.md). A connection that would bring the players to the limit is refused
 with `limit users = <n>` (`Connect`, counting the hosting pilot; a dedicated `--serve` server does
-not count itself). Not ported: the original's lobby screens (the co-op briefing where each pilot
-picks a place in any flight; OpenIL2 gives places in the host's flight in joining order).
+not count itself). Joining an OpenIL2 co-op host opens its briefing and lobby, where the pilot
+picks a place in any flight (docs/behavior/multiplayer.md "Lobby").
 
 ## Video Options (Setup)
 `GUISetup3D1`. Simple: a dialog at 0,512 480×256 with "setup3d.Common" and one combo at 80,56 (320

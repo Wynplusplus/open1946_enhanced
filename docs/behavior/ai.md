@@ -927,6 +927,11 @@ The attack ends when every aircraft is waiting, any pilot has made 7 passes
 (`gattackCounter`), or the targets ran out after some were found. The flight then returns to
 the route, past the attack waypoint.
 
+An aircraft attacking runs dry (`Pilot`, task `ATTACK_GROUND`) when its first gun has no rounds
+over 50 g left and under 15 kg of weapons remain aboard, or under 1 kg in any case: it returns to
+its route, past the waypoint it was at unless that is the landing, and a fighter or attack
+aircraft says it is out of ammunition (docs/behavior/sound.md).
+
 **Weapons** (`setTaskAndManeuver`, task `ATTACK_GROUND`):
 - a `GATTACK` as the last waypoint: kamikaze (46);
 - out of weapons: everything left aboard (`getWeaponMass`, bombs and rounds) under 1 kg, or

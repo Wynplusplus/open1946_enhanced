@@ -827,6 +827,35 @@ impl MapObjects {
         self.bridges.get(i).map(|b| b.damaged)
     }
 
+    /// A ship of radius `r` at `p` against the bridges (`BridgeSegment.msgCollision`): the
+    /// first segment still standing whose deck, seen from above and widened by `r`, holds `p`
+    /// takes TNT of its full life + 1 from the ship's side. True when one was hit (the ship
+    /// sinks).
+    pub fn ship_rams(&mut self, p: DVec3, r: f64, rng: &mut crate::weapons::Rng) -> bool {
+        let mut hit = None;
+        'all: for (bi, br) in self.bridges.iter().enumerate() {
+            let u = br.step.truncate().normalize_or_zero();
+            let half = br.step.truncate().length() / 2.0;
+            for (s, c) in br.pos.iter().enumerate() {
+                if br.life[s].iter().all(|&l| l <= 0.0) {
+                    continue;
+                }
+                let rel = (p - *c).truncate();
+                let along = rel.dot(u).abs();
+                let across = rel.perp_dot(u).abs();
+                if along <= half + r && across <= br.width / 2.0 + r {
+                    hit = Some((bi, s, br.max_life as f64 + 1.0));
+                    break 'all;
+                }
+            }
+        }
+        let Some((b, s, tnt)) = hit else {
+            return false;
+        };
+        self.bridge_tnt(b, s, p, tnt, rng);
+        true
+    }
+
     /// `tnt` kg reaching segment `s` of bridge `b` from `from` (`damagedByTNT`).
     fn bridge_tnt(
         &mut self,
@@ -1196,6 +1225,40 @@ mod tests {
         // A rifle round does nothing.
         let far = objects.bridges[bi].objects[0];
         assert!(!objects.shot(far, at, 3500.0, 0, 800.0, &mut rng));
+    }
+
+    /// A ship under a standing segment rams it: the half facing it takes at least
+    /// 0.8 × (life + 1) − ignore/2; open water beside the bridge is clear.
+    #[test]
+    #[ignore]
+    fn ship_rams_bridge() {
+        let vfs = il2_vfs::Vfs::open_install(std::env::var("IL2_ROOT").unwrap()).unwrap();
+        let ini = "maps/Smolensk/load.ini";
+        let field = crate::world::load_heights(&vfs, ini).unwrap();
+        let mut objects = super::MapObjects::load(&vfs, ini, &field).unwrap();
+        let (bi, b) = objects
+            .bridges
+            .iter()
+            .enumerate()
+            .find(|(_, b)| b.pos.len() >= 5)
+            .expect("a bridge");
+        let s = b.pos.len() / 2;
+        let u = b.step.truncate().normalize();
+        let side = glam::DVec2::new(-u.y, u.x);
+        let at = b.pos[s];
+        let away = at + (side * (b.width / 2.0 + 60.0)).extend(0.0);
+        let (max, ignore) = (b.max_life, b.ignore_tnt);
+        let mut rng = crate::weapons::Rng::new(3);
+        assert!(!objects.ship_rams(away, 30.0, &mut rng));
+        // From the begin side of the segment's centre.
+        let near = at - (u * 2.0).extend(0.0);
+        assert!(objects.ship_rams(near, 30.0, &mut rng));
+        let left = objects.bridges[bi].life[s][0];
+        assert!(
+            left <= max - (0.8 * (max + 1.0) - ignore / 2.0) + 1e-3,
+            "{left} of {max}"
+        );
+        assert_eq!(objects.bridges[bi].life[s][1], max);
     }
 
     /// Every shipped map: static files parse and every class except `Furniture$*` gets a mesh.

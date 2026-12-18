@@ -58,6 +58,8 @@ pub struct Radio {
     /// The orders menu's Frequency Enemy: only the other side is heard, and all that is said
     /// here is the player's side.
     pub enemy_freq: bool,
+    /// When each aircraft may say each kind again.
+    per_aircraft: std::collections::HashMap<(&'static str, usize), f64>,
 }
 
 impl Radio {
@@ -89,6 +91,32 @@ impl Radio {
         actor: usize,
         choices: &[&[&str]],
     ) {
+        self.say_with(now, kind, cooldown, country, actor, &[], choices);
+    }
+
+    /// Whether `who` may say `kind` again (`cooldown` s since it last did, e.g. `SpeakNiceKill`
+    /// per aircraft); marks it said.
+    pub fn ready(&mut self, kind: &'static str, who: usize, now: f64, cooldown: f64) -> bool {
+        let t = self.per_aircraft.entry((kind, who)).or_insert(f64::MIN);
+        if now < *t {
+            return false;
+        }
+        *t = now + cooldown;
+        true
+    }
+
+    /// As `say`, with `prefix` words before the chosen phrase (a callsign, `speakThisIs`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn say_with(
+        &mut self,
+        now: f64,
+        kind: &'static str,
+        cooldown: f64,
+        country: &str,
+        actor: usize,
+        prefix: &[String],
+        choices: &[&[&str]],
+    ) {
         if !self.on
             || self.enemy_freq
             || choices.is_empty()
@@ -98,9 +126,16 @@ impl Radio {
         }
         self.next_ok.insert(kind, now + cooldown);
         let pick = choices[self.rnd(choices.len())];
+        if std::env::var_os("IL2_TRACE").is_some() {
+            eprintln!("radio: {country}/Actor{actor} {prefix:?} {pick:?}");
+        }
         self.queue.push_back(Phrase {
             dir: format!("Speech/{country}/Actor{}", actor.clamp(1, 9)),
-            words: pick.iter().map(|w| w.to_string()).collect(),
+            words: prefix
+                .iter()
+                .cloned()
+                .chain(pick.iter().map(|w| w.to_string()))
+                .collect(),
         });
     }
 
@@ -135,6 +170,47 @@ impl Radio {
                 .join(" "),
         )
     }
+}
+
+const PLACES: [&str; 16] = [
+    "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven",
+    "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen",
+];
+const FLIGHTS: [&str; 4] = ["First", "Second", "Third", "Fourth"];
+
+/// The height word (`altitudes`): hundreds of metres in 500 m steps ("05" for 500–999 m),
+/// "01" below 500 m, "100" from 10 km.
+pub fn height_word(z: f64) -> String {
+    let k = (z.clamp(1.0, 10_000.0) as usize) / 500;
+    match k {
+        0 => "01".to_owned(),
+        _ => format!("{:02}", k * 5),
+    }
+}
+
+/// "This is <n>" for the aircraft at `place` in its squadron (4 × flight + place;
+/// `speakThisIs`), none past 15.
+pub fn this_is(place: usize) -> Option<String> {
+    PLACES.get(place).map(|p| format!("This_is_{p}"))
+}
+
+/// "This is …" as a flight's leader says it (`speakIAm`): a leader of two names its pair
+/// (Allies "Para", Axis "Rotte"), of more its flight ("Wing", "Swarm"), by the flight's place;
+/// otherwise as `this_is`.
+pub fn i_am(place: usize, army: u8, planes: usize) -> Option<String> {
+    if place > 15 {
+        return None;
+    }
+    let (flight, slot) = (place / 4, place % 4);
+    let allies = army.wrapping_sub(1) & 1 == 0;
+    let unit = match (slot, planes, allies) {
+        (0, 2, true) => "Para",
+        (0, 2, false) => "Rotte",
+        (0, n, true) if n > 2 => "Wing",
+        (0, n, false) if n > 2 => "Swarm",
+        _ => return this_is(place),
+    };
+    Some(format!("This_is_{}_{unit}", FLIGHTS[flight]))
 }
 
 /// The clock position of `to` seen from `from` heading `heading` (degrees), with high/low
@@ -177,6 +253,16 @@ mod tests {
             "3_o_clock_low"
         );
         assert_eq!(speech_country("gb01", 1), "GB");
+        assert_eq!(this_is(5).as_deref(), Some("This_is_Six"));
+        assert_eq!(height_word(300.0), "01");
+        assert_eq!(height_word(750.0), "05");
+        assert_eq!(height_word(3200.0), "30");
+        assert_eq!(height_word(12_000.0), "100");
+        assert_eq!(this_is(16), None);
+        assert_eq!(i_am(4, 1, 2).as_deref(), Some("This_is_Second_Para"));
+        assert_eq!(i_am(8, 2, 4).as_deref(), Some("This_is_Third_Swarm"));
+        assert_eq!(i_am(9, 2, 4).as_deref(), Some("This_is_Ten"));
+        assert_eq!(i_am(0, 1, 1).as_deref(), Some("This_is_One"));
         assert_eq!(speech_country("", 2), "DE");
     }
 }

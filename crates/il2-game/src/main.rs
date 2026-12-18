@@ -782,6 +782,10 @@ fn credit_deaths(
             if puppet {
                 continue;
             }
+            // For the radio: who shot it down (`speakNiceKill`).
+            if let Some(k) = killer.filter(|&k| k < traffic::REMOTE) {
+                news.kills.push((k, a, n));
+            }
             let enemy_of = |pilot_army: u8| a != pilot_army && a != 0;
             for (to, is_killer) in [(remote(killer), true), (remote(assist), false)] {
                 let (Some(to), Some(entry)) = (to, entry) else {
@@ -841,6 +845,9 @@ fn credit_deaths(
                 eprintln!("score: ground unit destroyed, entry {entry:?}");
             }
             news.ground.push((col, unit, killer == Some(0)));
+            if let Some(k) = killer.filter(|&k| k < traffic::REMOTE) {
+                news.targets.push((k, a));
+            }
             tally.credit(entry, a != army && a != 0, local(killer), None);
         }
     }
@@ -854,6 +861,10 @@ struct CoopNews {
     credits: Vec<(u32, net::Credit)>,
     /// Ground units destroyed: column, unit, by us.
     ground: Vec<(usize, usize, bool)>,
+    /// For the radio: aircraft and ground units destroyed (who did it, as `hit_by` codes them,
+    /// and the victim's side).
+    kills: Vec<(usize, u8, usize)>,
+    targets: Vec<(usize, u8)>,
 }
 
 impl CoopNews {
@@ -1469,6 +1480,8 @@ struct Game {
     player_reg: Option<(String, String)>,
     /// Ground control's replies waiting to be said: when, speech country, actor and words.
     radio_later: Vec<(f64, &'static str, usize, Vec<String>)>,
+    /// Kills and ground units destroyed since the radio last looked (`kill_calls`).
+    call_news: (Vec<(usize, u8, usize)>, Vec<(usize, u8)>),
     /// Radio chatter of the player's flight.
     radio: radio::Radio,
     hud_order: std::collections::HashMap<String, String>,
@@ -2119,6 +2132,356 @@ impl Game {
         }
     }
 
+    /// As `say_by`, with `prefix` words first (a callsign).
+    fn say_by_with(
+        &mut self,
+        i: usize,
+        kind: &'static str,
+        prefix: Option<String>,
+        choices: &[&[&str]],
+    ) {
+        if let Some((branch, army, actor)) = self.traffic.as_ref().and_then(|t| t.voice_of(i)) {
+            let c = radio::speech_country(&branch, army);
+            let prefix: Vec<String> = prefix.into_iter().collect();
+            self.radio
+                .say_with(self.clock, kind, 0.5, c, actor, &prefix, choices);
+        }
+    }
+
+    /// The flight's and squadron's calls on kills and empty guns: `speakNiceKill` for enemy
+    /// aircraft shot down (two in three), `speakTargetDestroyed` for enemy ground units,
+    /// `speakEndOfAmmo` for AI aircraft out of ammunition. Only the player's side is heard.
+    fn kill_calls(&mut self, kills: &[(usize, u8, usize)], targets: &[(usize, u8)]) {
+        let Some(t) = self.traffic.as_mut() else {
+            return;
+        };
+        let out: Vec<usize> = std::mem::take(&mut t.out_of_ammo);
+        let shouts = std::mem::take(&mut t.shouts);
+        let now = self.clock;
+        let alive = !self.sim.structure.destroyed;
+        let me = alive.then_some(self.sim.pos);
+        let army = self.player_army;
+        let mut said: Vec<(String, usize, Vec<String>)> = Vec::new();
+        let t = self.traffic.as_ref().unwrap();
+        for &(killer, victim, n) in kills {
+            // `testTargDestr`: a bomber shot down by a fighter; with a friend of the bomber's
+            // about (not the player), its side calls for help, at most every 25 minutes.
+            if victim == army && t.is_fighter(killer) && !t.is_fighter(1 + n) {
+                let friend = t.nearest_friend(1 + n, me).filter(|&f| f != 0);
+                if friend.is_some()
+                    && self
+                        .radio
+                        .ready("bombers_attacked1", army as usize, now, 1500.0)
+                {
+                    if let Some((_, branch)) = t.side_of(1 + n) {
+                        let w = if t.on_target(n) {
+                            "We_are_under_attack_requesting_immediate_assistance"
+                        } else {
+                            "Where_are_you_fighters_We_need_immediate_assistance"
+                        };
+                        let c = radio::speech_country(&branch, army).to_owned();
+                        said.push((c, 2, vec![w.to_owned()]));
+                    }
+                }
+            }
+            let Some((side, branch)) = t.side_of(killer) else {
+                continue;
+            };
+            if side == victim || side != army || self.combat.rng.uniform() >= 0.66 {
+                continue;
+            }
+            if !self.radio.ready("nicekill", killer, now, 5.0) {
+                continue;
+            }
+            let Some(place) = t.squadron_place(killer) else {
+                continue;
+            };
+            // The nearest friend's voice (none for the player or in a dogfight).
+            let friend = t
+                .nearest_friend(killer, me)
+                .filter(|&f| f != 0)
+                .and_then(|f| t.voice_of_pilot(f));
+            let r = if killer == 0 {
+                0.0
+            } else if friend.is_none() {
+                1.0
+            } else {
+                self.combat.rng.uniform()
+            };
+            let c = radio::speech_country(&branch, side).to_owned();
+            if r > 0.5 {
+                if let (Some((_, _, v)), Some(ti)) =
+                    (t.own_voice(killer, alive), radio::this_is(place))
+                {
+                    let w = ["I_got_I_got_one", "He_s_going_down"]
+                        [(self.combat.rng.uniform() * 2.0) as usize % 2];
+                    said.push((c, v, vec![ti, w.to_owned()]));
+                }
+            } else if let (Some(v), Some(o)) = (friend, orders::place_word(place / 4, place % 4)) {
+                let w = ["Good_shooting", "Good_kill_The_way_in_hell", "Nice_shot"]
+                    [(self.combat.rng.uniform() * 3.0) as usize % 3];
+                said.push((c, v, vec![o.to_owned(), w.to_owned()]));
+            }
+        }
+        for &(killer, unit) in targets {
+            let Some((side, branch)) = t.side_of(killer) else {
+                continue;
+            };
+            if side == unit || side != army || killer == 0 {
+                continue;
+            }
+            let (Some((_, _, v)), Some(ti)) = (
+                t.own_voice(killer, alive),
+                t.squadron_place(killer).and_then(radio::this_is),
+            ) else {
+                continue;
+            };
+            if !self.radio.ready("targetdestroyed", killer, now, 60.0) {
+                continue;
+            }
+            let w = [
+                "Target_destroyed",
+                "Direct_hit_Target_destroyed",
+                "Target_in_fire_Direct_hit",
+            ][(self.combat.rng.uniform() * 3.0) as usize % 3];
+            let c = radio::speech_country(&branch, side).to_owned();
+            said.push((c, v, vec![ti, w.to_owned()]));
+        }
+        for m in out {
+            let who = 1 + m;
+            let Some((side, branch)) = t.side_of(who) else {
+                continue;
+            };
+            let (Some((_, _, v)), Some(ti)) = (
+                t.own_voice(who, alive),
+                t.squadron_place(who).and_then(radio::this_is),
+            ) else {
+                continue;
+            };
+            if side != army || !self.radio.ready("endofammo", who, now, 300.0) {
+                continue;
+            }
+            let w = ["I_ve_gone_my_guns", "I_m_out_of_ammo"]
+                [(self.combat.rng.uniform() * 2.0) as usize % 2];
+            let c = radio::speech_country(&branch, side).to_owned();
+            said.push((c, v, vec![ti, w.to_owned()]));
+        }
+        for (m, from, shout) in shouts {
+            let who = 1 + m;
+            let Some((_, army, v)) = t.own_voice(who, alive) else {
+                continue;
+            };
+            let Some((_, branch)) = t.side_of(who) else {
+                continue;
+            };
+            if army != self.player_army {
+                continue;
+            }
+            let c = radio::speech_country(&branch, army).to_owned();
+            match shout {
+                traffic::Shout::CheckFire => {
+                    // `speakCheckFire`: the shooter's place, then the complaint.
+                    let Some(o) = t
+                        .squadron_place(from)
+                        .and_then(|k| orders::place_word(k / 4, k % 4))
+                    else {
+                        continue;
+                    };
+                    if from == who || !self.radio.ready("checkfire", who, now, 15.0) {
+                        continue;
+                    }
+                    let w = [
+                        "Cease_fire_shooting_at_friendly",
+                        "Watch_it_You_re_shooting_at_one_of_ours",
+                    ][(self.combat.rng.uniform() * 2.0) as usize % 2];
+                    said.push((c, v, vec![o.to_owned(), w.to_owned()]));
+                }
+                traffic::Shout::ClearTail => {
+                    // `speakDanger` (27 s) → `speakClearTail` (37 s).
+                    let Some(ti) = t.squadron_place(who).and_then(radio::this_is) else {
+                        continue;
+                    };
+                    if !self.radio.ready("danger", who, now, 27.0)
+                        || !self.radio.ready("cleartail", who, now, 37.0)
+                    {
+                        continue;
+                    }
+                    let r = self.combat.rng.uniform();
+                    let a = if r < 0.33 {
+                        "Damn"
+                    } else if r < 0.66 {
+                        "Anybody"
+                    } else {
+                        "Somebody"
+                    };
+                    let b = if self.combat.rng.uniform() < 0.5 {
+                        "get_him_off_me"
+                    } else {
+                        "Clear_my_tail"
+                    };
+                    said.push((c, v, vec![ti, a.to_owned(), b.to_owned()]));
+                }
+            }
+        }
+        for (c, v, words) in said {
+            let w: Vec<&str> = words.iter().map(|s| s.as_str()).collect();
+            self.radio.say(now, "flight", 0.0, &c, v, &[&w]);
+        }
+    }
+
+    /// The AI flight leaders of the player's regiment on their way (`Traffic::leader_calls`):
+    /// time to target, and mission accomplished with the way home, the height and a bomber's
+    /// thanks to its escort. Spoken by the squadron's first voice (`actorVoice` 3).
+    fn leader_calls(&mut self) {
+        use traffic::LeaderCall as L;
+        let alive = !self.sim.structure.destroyed;
+        let Some(t) = self.traffic.as_mut() else {
+            return;
+        };
+        let calls = t.leader_calls();
+        if calls.is_empty() {
+            return;
+        }
+        let t = self.traffic.as_ref().unwrap();
+        let now = self.clock;
+        let mut said: Vec<(String, Vec<String>)> = Vec::new();
+        let mut bombers: Vec<(String, Vec<String>)> = Vec::new();
+        let pick = |rng: &mut weapons::Rng, w: &[&str]| -> String {
+            w[(rng.uniform() * w.len() as f64) as usize % w.len()].to_owned()
+        };
+        for call in calls {
+            let n = match call {
+                L::FiveMinutes(n)
+                | L::OneMinute(n)
+                | L::Accomplished { n, .. }
+                | L::Mayday(n)
+                | L::UnderAttack { n, .. }
+                | L::Escort(n) => n,
+            };
+            if let L::Mayday(n) = call {
+                // `speakMayday`: a second later, at most once a minute, our side only.
+                let (Some((branch, army, voice)), Some(ti)) = (
+                    t.own_voice(1 + n, alive),
+                    t.squadron_place(1 + n).and_then(radio::this_is),
+                ) else {
+                    continue;
+                };
+                if army != self.player_army || !self.radio.ready("mayday", 1 + n, now, 60.0) {
+                    continue;
+                }
+                let w = pick(
+                    &mut self.combat.rng,
+                    &[
+                        "I_m_hit_I_m_hit",
+                        "Damn_I_m_hit",
+                        "Mayday_Mayday_I_m_going_down",
+                    ],
+                );
+                let c = radio::speech_country(&branch, army);
+                self.radio_later.push((now + 1.0, c, voice, vec![ti, w]));
+                continue;
+            }
+            let Some((branch, army, _)) = t.own_voice(1 + n, alive) else {
+                continue;
+            };
+            let c = radio::speech_country(&branch, army).to_owned();
+            let side = army as usize;
+            match call {
+                L::Mayday(_) => {}
+                // Bombers speak in the second voice (`actorVoice` 6).
+                L::UnderAttack { on_target, .. } => {
+                    if army == self.player_army
+                        && self.radio.ready("bombers_attacked", side, now, 25.0 * 60.0)
+                    {
+                        let w = if on_target {
+                            "We_are_coming_under_attack_request_assistance_over"
+                        } else {
+                            "We_are_under_attack_requesting_immediate_assistance"
+                        };
+                        bombers.push((c, vec![w.to_owned()]));
+                    }
+                }
+                L::Escort(_) => {
+                    if army == self.player_army
+                        && self.radio.ready("near_bombers", side, now, 300.0 * 60.0)
+                    {
+                        let w = [
+                            "Hello_guys",
+                            "Nice_to_see_you",
+                            "Thanks_for_joining_us",
+                            "Over",
+                        ];
+                        bombers.push((c, w.iter().map(|s| s.to_string()).collect()));
+                    }
+                }
+                L::FiveMinutes(_) => {
+                    if self.radio.ready("5min", side, now, 40.0) {
+                        let w = pick(
+                            &mut self.combat.rng,
+                            &[
+                                "5_minutes_to_target",
+                                "Approaching_our_target_5_minutes_out",
+                            ],
+                        );
+                        said.push((c, vec!["Attention".into(), w]));
+                    }
+                }
+                L::OneMinute(_) => {
+                    if self.radio.ready("1min", side, now, 40.0) {
+                        let w = pick(
+                            &mut self.combat.rng,
+                            &["1_minute_to_target", "Approaching_our_target_1_minute_out"],
+                        );
+                        said.push((c, vec!["Attention".into(), w]));
+                    }
+                }
+                L::Accomplished { clean, .. } => {
+                    let done = if clean {
+                        "Mission_accomplished_Excellent_Just_like_the_movies"
+                    } else {
+                        "Mission_accomplished"
+                    };
+                    let home = pick(
+                        &mut self.combat.rng,
+                        &[
+                            "Return_to_base_I_repeat_return_to_home_base",
+                            "Everyone_let_s_go_home",
+                            "We_are_heading_home",
+                        ],
+                    );
+                    said.push((c.clone(), vec!["Attention".into(), done.into(), home]));
+                    if let Some((track, z)) = t.track(n) {
+                        // `speakHeading` names the track turned about.
+                        if self.radio.ready("heading", side, now, 20.0) {
+                            let h = orders::heading_word(track.trunc() + 180.0);
+                            said.push((c.clone(), vec!["Vector".into(), h.into()]));
+                        }
+                        if self.radio.ready("height", side, now, 20.0) {
+                            said.push((c.clone(), vec!["Height".into(), radio::height_word(z)]));
+                        }
+                    }
+                    let (escort, fighter) = t.escorted(n, 50_000.0);
+                    if !fighter && escort && self.radio.ready("endbombing", side, now, 1.0e9) {
+                        let w = match t.bombers_lost(n) {
+                            0 => "Thanks_for_the_support_have_a_good_trip_home",
+                            1 => "Thanks_for_the_cover_see_you_back_at_home_base",
+                            _ => "Thanks_for_the_cover",
+                        };
+                        said.push((c, vec!["Fighters".into(), w.into()]));
+                    }
+                }
+            }
+        }
+        for (c, words) in said {
+            let w: Vec<&str> = words.iter().map(|s| s.as_str()).collect();
+            self.radio.say(now, "leader", 0.0, &c, 1, &[&w]);
+        }
+        for (c, words) in bombers {
+            let w: Vec<&str> = words.iter().map(|s| s.as_str()).collect();
+            self.radio.say(now, "bombers", 0.0, &c, 2, &[&w]);
+        }
+    }
+
     /// Ground control (`actor` 4 home base, 6 the tower) says `words`, after `delay` s.
     fn ground_says(&mut self, delay: f64, actor: usize, words: &[&str]) {
         let (c, _) = self.player_voice();
@@ -2241,7 +2604,19 @@ impl Game {
                 .as_mut()
                 .map_or(0, |t| t.radio_set(order, &set));
             if let (Some(i), true) = (first, n > 0) {
-                self.say_by(i, "ack", ack);
+                // The callsign before it (`speakThisIs`; a leader's `speakIAm` for Break and
+                // Rejoin).
+                let prefix = self.traffic.as_ref().and_then(|t| {
+                    let place = t.squadron_place(1 + i)?;
+                    match a {
+                        CoverMe | TargetAll | AttackFighters | AttackBombers => {
+                            radio::this_is(place)
+                        }
+                        Break | Rejoin => radio::i_am(place, self.player_army, t.flight_size(i)),
+                        _ => None,
+                    }
+                });
+                self.say_by_with(i, "ack", prefix, ack);
             }
             return;
         }
@@ -3816,6 +4191,10 @@ impl Game {
                 );
             }
         }
+        // Kills, targets destroyed and empty guns.
+        let (kills, targets) = std::mem::take(&mut self.call_news);
+        self.kill_calls(&kills, &targets);
+        self.leader_calls();
         // Drop Bombs On My Command: the flight drops with the player, once.
         if std::mem::take(&mut self.combat.bombs_away) && self.drop_with_me {
             self.drop_with_me = false;
@@ -4193,16 +4572,24 @@ impl Game {
                 &mut self.trails,
             );
             self.objectives.update(&self.sim, TICK);
-            credit_deaths(
+            let mut news = credit_deaths(
                 &mut self.combat.tally,
                 self.traffic.as_mut(),
                 self.ground.as_mut(),
                 self.player_army,
-            )
-            .send(self.net.as_mut());
+            );
+            self.call_news.0.append(&mut news.kills);
+            self.call_news.1.append(&mut news.targets);
+            news.send(self.net.as_mut());
             self.combat.count_impacts(self.ground.as_ref());
             if let Some(g) = self.ground.as_mut() {
                 ground_hits(&mut self.combat, g, &mut self.view);
+                // Ships running into bridges.
+                for (col, unit, at, r) in g.moving_ships() {
+                    if self.view.objects.ship_rams(at, r, &mut self.combat.rng) {
+                        g.ram(col, unit);
+                    }
+                }
                 g.step(field, Some(&self.view.objects), TICK);
             }
             if let Some(t) = self.traffic.as_mut() {
@@ -6780,6 +7167,7 @@ fn main() {
         drop_with_me: false,
         player_reg: None,
         radio_later: Vec::new(),
+        call_news: Default::default(),
         radio: radio::Radio::new(video_setup.misc[0]),
         hud_order: menu::properties_vfs(&vfs, "i18n/hud_order", &menu::language()),
         head_motion: head_shake::Head::default(),

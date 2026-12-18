@@ -80,8 +80,15 @@ threshold of 100 kg TNT on highway and railway bridges, 120 and 10 kg on country
 - Destruction spreads: half 0 down brings down half 1 of the previous segment, half 1 down half 0 of the
   next; the first segment loses both halves when its half 0 goes, the last when its half 1 goes.
 - The bridge counts as destroyed (objectives, `campaign.md`) once any segment is damaged.
-- Not yet in OpenIL2: ships ramming segments (TNT `life + 1`), columns and trains stopping or falling at
-  broken segments, damaged bridges in DGen's saved state.
+- Columns and trains halt short of a broken segment, and units on a segment that goes down are
+  lost with it (`docs/behavior/ground.md`).
+- A ship running into a segment still standing (`BridgeSegment.msgCollision`, `ShipGeneric`) sinks,
+  unless already sinking, and the segment takes TNT of its full life + 1 (`damagedByTNT` above:
+  at least 0.8 × (life + 1) − ignore/2) on the half facing the ship. The original finds the contact
+  with its meshes; OpenIL2 takes a ship of a moving column whose footprint circle (half its hull's
+  diagonal from above) reaches the segment's deck rectangle (its span along the bridge by the
+  bridge's width) seen from above.
+- Not yet in OpenIL2: damaged bridges in DGen's saved state.
 
 ## Aircraft
 

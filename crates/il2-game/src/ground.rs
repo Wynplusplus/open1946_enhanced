@@ -1279,6 +1279,39 @@ impl Ground {
             .is_some_and(|c| c.units.iter().any(|u| u.alive))
     }
 
+    /// Ships under way (living ships of columns that move): column, unit, position and
+    /// collision radius, for ramming bridges.
+    pub fn moving_ships(&self) -> Vec<(usize, usize, DVec3, f64)> {
+        let mut out = Vec::new();
+        for (ci, c) in self.columns.iter().enumerate() {
+            if c.fixed {
+                continue;
+            }
+            for (ui, u) in c.units.iter().enumerate() {
+                let (r, ship) = self.unit_size(u);
+                if ship && u.alive && !u.ship.dying {
+                    out.push((ci, ui, u.pos, r));
+                }
+            }
+        }
+        out
+    }
+
+    /// A ship that ran into a bridge sinks (`ShipGeneric.msgCollision`: `Die`).
+    pub fn ram(&mut self, col: usize, unit: usize) {
+        let clock = self.clock;
+        if let Some(u) = self
+            .columns
+            .get_mut(col)
+            .and_then(|c| c.units.get_mut(unit))
+        {
+            if std::env::var_os("IL2_TRACE").is_some() {
+                eprintln!("ground: ship {col}/{unit} rammed a bridge");
+            }
+            kill_ship(u, clock);
+        }
+    }
+
     /// A unit's collision radius (half its footprint's diagonal) and whether it is a ship.
     pub fn unit_size(&self, u: &Unit) -> (f64, bool) {
         let c = &self.classes[u.class];

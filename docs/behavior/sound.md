@@ -48,12 +48,70 @@ and its place in the wing (`pilotVoice`: 6 9 8 7 / 7 9 8 6 / 8 9 7 6 / 9 8 7 6, 
 OpenIL2 says, as the original:
 - the flight's acknowledgement of a radio order (`speakCoverMe`, `speakTargetAll`,
   `speakAttackFighters`, `speakAttackBombers`, `speakBreak`, `speakRejoin`, `speakToReturn`): one of
-  the order's phrases, by the first living aircraft of the flight;
+  the order's phrases, by the first living aircraft of the flight. Cover Me, Target All, Attack
+  Fighters and Attack Bombers open with its callsign, "This is <n>" (`speakThisIs`: `This_is_One` …
+  `This_is_Sixteen` for 4 × the wing's place in the squadron + its place in the wing; none past
+  16). Break and Rejoin open with `speakIAm`: the same, except that a wing's leader names its unit by
+  the wing's place, the Allies' "Para" when the wing has two aircraft and "Wing" when more, the Axis'
+  "Rotte" and "Swarm" (`This_is_Second_Para`, `This_is_First_Swarm`…);
 - a flight mate bailing out (`speakBailOut`): "I'm bailing out" or a variant, by its own voice;
 - enemies sighted (`speakEnemyDetected`): when the flight is led by the AI, the leader's
   "Attention" + "Fighters"/"Bombers"/"bandits" + the clock position (`n_o_clock`, `_high`/`_low`
   more than 14° up or down) of the nearest enemy aircraft within 3 km, at most every 40 s.
 - replies to the player's radio orders and ground control's answers (docs/behavior/controls.md
   "Radio orders"); on the enemy frequency none of these is heard.
-The original's other calls (bombing runs, damage, mission accomplished…) and its "this is …"
-callsigns are not ported.
+- kills (`speakNiceKill`): when an enemy aircraft is shot down by an aircraft of our side, two times
+  in three, at most every 5 s per shooter. Either the shooter itself, "This is <n>" + "I got one" or
+  "He's going down", or its nearest friend (the voice of the aircraft nearest to it, never the
+  player's) naming it, its place word (`First` … `Sixteenth`) + "Good shooting", "Good kill" or
+  "Nice shot". The player's own kills are always praised by the friend; an AI shooter with no
+  friend to praise it speaks itself, otherwise it is even odds;
+- ground units destroyed by an AI aircraft of our side (`speakTargetDestroyed`): "This is <n>" +
+  "Target destroyed", "Direct hit, target destroyed" or "Target in fire, direct hit", at most every
+  60 s per aircraft;
+- out of ammunition (`speakEndOfAmmo`): an AI fighter or attack aircraft attacking the ground stops
+  when its first gun has no cannon rounds (over 50 g) left and under 15 kg of weapons remains, or
+  under 1 kg in any case; it goes on along its route past the attack waypoint (not past a landing)
+  and says "This is <n>" + "I've gone my guns" or "I'm out of ammo", at most every 5 minutes;
+- check fire (`speakCheckFire`, from `setAsDanger`): an AI aircraft of our side shot at by a friend
+  (another AI aircraft or the player) names the shooter by its place word + "Cease fire, shooting
+  at friendly" or "Watch it, you're shooting at one of ours", at most every 15 s;
+- clear my tail (`speakDanger` → `speakClearTail`): an AI aircraft of our side that notices an
+  enemy fighter shooting at it (`setAsDanger`, after its skill's chance to notice; the player's
+  aircraft counts as a fighter) says "This is <n>" + "Damn", "Anybody" or "Somebody" + "get him off
+  me" or "Clear my tail", at most every 27 s (and 37 s for the words). The original's gunner call
+  when the player's own aircraft is attacked, and its call as a wing turns to defend itself, are
+  not ported;
+- mayday (`speakMayday`): an AI aircraft of our side giving up (`setReadyToDie`, three times in
+  four; the original also calls it, a time in four, when an aircraft can no longer maneuver hard,
+  and when a tank catches fire) says a second later "This is <n>" + "I'm hit, I'm hit", "Damn, I'm
+  hit" or "Mayday, mayday, I'm going down", at most once a minute per aircraft;
+- the AI wing leaders of the player's regiment, flying their route (`Maneuver`), in the squadron's
+  first voice (Actor1), at most every 40 s per side: "Attention" + "5 minutes to target" (or
+  "Approaching our target, 5 minutes out") between 22 and 30 km from an attack waypoint, the
+  current or the next one, and "Attention" + "1 minute to target" (or "…1 minute out") within
+  10 km, once each. Once the wing has fought (attacked aircraft or the ground) and flown its route
+  for 5 s with no attack waypoint or waypoint with a target left: "Attention" + "Mission
+  accomplished" ("Mission accomplished, excellent, just like the movies" when the regiment has lost
+  no aircraft) + "Return to base", "Everyone, let's go home" or "We are heading home"; then
+  "Vector" + the heading word, which in the original is the wing's track turned through 180°, and
+  "Height" + the height word (hundreds of metres in 500 m steps: `01` under 500 m, `05`, `10` …
+  `100`), each at most every 20 s; and a bomber leader with a friendly fighter within 50 km thanks
+  the escort once: "Fighters" + "Thanks for the support, have a good trip home" when the regiment
+  has lost no bombers, "Thanks for the cover, see you back at home base" for one, "Thanks for the
+  cover" for more. With attack waypoints still ahead after a fight the distance calls may come
+  again.
+- bombers (`AIFlightModel`, every 44 ticks, a time in four, for an AI bomber or other aircraft that
+  is not a fighter leading its wing), in the second voice (Actor2): with an enemy fighter or attack
+  aircraft within 6 km, "We are coming under attack, request assistance, over" when within 20 km
+  of its attack waypoint, else "We are under attack, requesting immediate assistance", at most
+  every 25 minutes per side (`speakBombersUnderAttack`); with a friendly fighter within 4 km, "Hello
+  guys" "Nice to see you" "Thanks for joining us" "Over", once in 300 minutes per side
+  (`speakNearBombers`). When a fighter (or the player) shoots down an aircraft that is not a
+  fighter and a friend of it other than the player is about (`testTargDestr`), its side says "We
+  are under attack, requesting immediate assistance" (on its way to the target) or "Where are you,
+  fighters? We need immediate assistance", at most every 25 minutes. (The original's further
+  "Hell" + assistance branch can never run as written.)
+The speakers must be fit to speak (`actorVoice`): flying, not the player, the pilot not badly
+wounded and at least two aircraft of its squadron about.
+The original's other calls (bombing runs, check your six, help…) are not ported.

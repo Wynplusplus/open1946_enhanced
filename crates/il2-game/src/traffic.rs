@@ -99,6 +99,14 @@ pub struct AiPlane {
     /// Its loss has been reported to the player (Kill Info), and its bail-out on the radio.
     kill_logged: bool,
     bail_said: bool,
+    /// The leader's calls (`Maneuver`): it has fought (`WeWereInAttack`/`WeWereInGAttack`);
+    /// "5 minutes", "1 minute" and "mission accomplished" said.
+    fought: bool,
+    said: [bool; 3],
+    /// Whether its giving up (`setReadyToDie`) has been seen, for the mayday.
+    dying_seen: bool,
+    /// When a bomber leader next looks about for its calls (`AIFlightModel`, every 44 ticks).
+    chat_next: f64,
     /// Co-op: the aircraft is flown by pilot `id` on another machine (or by the host): no AI
     /// and no physics here, its pose follows that pilot's states; not drawn or hit here (the
     /// pilot's own aircraft is).
@@ -154,6 +162,12 @@ pub struct Traffic {
     known: HashMap<String, std::collections::HashSet<String>>,
     /// Explosions of aircraft flown into their targets this step (point, kg TNT).
     pub booms: Vec<(DVec3, f64)>,
+    /// AI aircraft that broke off a ground attack out of ammunition this step, for the radio
+    /// (`speakEndOfAmmo`).
+    pub out_of_ammo: Vec<usize>,
+    /// AI aircraft shot at this step that call out: index, shooter (0 the player, 1 + m) and
+    /// what they say.
+    pub shouts: Vec<(usize, usize, Shout)>,
     /// The opening-attack network (from the install's `DT.dll`), the flights that have made
     /// their opening attack (`bInitAttack` cleared), and the cloud type and base.
     love: Option<std::sync::Arc<crate::group_love::LoveNet>>,
@@ -308,6 +322,8 @@ impl Traffic {
             player_slot: Some(m.player_num as usize),
             known: HashMap::new(),
             booms: Vec::new(),
+            out_of_ammo: Vec::new(),
+            shouts: Vec::new(),
             love: None,
             opened: Default::default(),
             clouds: (0, 1000.0),
@@ -507,6 +523,10 @@ impl Traffic {
                     kill_logged: false,
                     radio: None,
                     bail_said: false,
+                    fought: false,
+                    said: [false; 3],
+                    dying_seen: false,
+                    chat_next: 0.0,
                     human: None,
                     drop_with_player: false,
                     lineage: Vec::new(),
@@ -616,6 +636,8 @@ impl Traffic {
             player_slot: None,
             known: HashMap::new(),
             booms: Vec::new(),
+            out_of_ammo: Vec::new(),
+            shouts: Vec::new(),
             love: None,
             opened: Default::default(),
             clouds: (0, 1000.0),
@@ -674,6 +696,10 @@ impl Traffic {
                 kill_logged: false,
                 radio: None,
                 bail_said: false,
+                fought: false,
+                said: [false; 3],
+                dying_seen: false,
+                chat_next: 0.0,
                 human: None,
                 drop_with_player: false,
                 lineage: Vec::new(),
@@ -1453,6 +1479,298 @@ impl Traffic {
             .iter()
             .find(|p| p.wing == w && p.slot == 0 && !p.removed && !p.sim.structure.destroyed)
             .map(|p| (p.branch.clone(), p.army))
+    }
+
+    /// Who speaks for `who` (0 the player, 1 + m AI aircraft m) as `actorVoice(a, 0)`: an AI
+    /// aircraft flying, its pilot not badly hurt, with at least two aircraft of its squadron
+    /// about; its branch, side and voice.
+    pub fn own_voice(&self, who: usize, player_alive: bool) -> Option<(String, u8, usize)> {
+        let p = self.planes.get(who.checked_sub(1)?)?;
+        if p.removed
+            || p.sim.structure.destroyed
+            || p.sim.systems.bailing_out
+            || p.human.is_some()
+            || p.sim.systems.crew[0] > 50
+        {
+            return None;
+        }
+        let sq = &p.wing[..p.wing.len().saturating_sub(1)];
+        let mut ready = self
+            .planes
+            .iter()
+            .filter(|q| {
+                q.wing.len() == p.wing.len()
+                    && q.wing.starts_with(sq)
+                    && !q.removed
+                    && !q.sim.structure.destroyed
+            })
+            .count();
+        if player_alive
+            && self
+                .player_wing
+                .as_deref()
+                .is_some_and(|w| w.starts_with(sq))
+        {
+            ready += 1;
+        }
+        (ready >= 2).then(|| {
+            (
+                p.branch.clone(),
+                p.army,
+                crate::radio::pilot_actor(Self::wing_index(&p.wing), p.slot),
+            )
+        })
+    }
+
+    /// An AI aircraft's mayday as it gives up (any aircraft), and the calls of the AI flight
+    /// leaders of the player's regiment while on their route
+    /// (`Maneuver`, flying waypoints): "5 minutes to target" between 22 and 30 km from an attack
+    /// waypoint (the current one, or the next), "1 minute" within 10 km; once they have fought
+    /// and been 5 s on their way with no attack or target waypoint left, "mission
+    /// accomplished". Each once per leader; after a fight with targets still ahead, the
+    /// distance calls may come again.
+    pub fn leader_calls(&mut self) -> Vec<LeaderCall> {
+        use crate::maneuver::{TASK_ATTACK_AIR, TASK_ATTACK_GROUND, TASK_FLY_WAYPOINT};
+        let Some(pw) = self.player_wing.clone() else {
+            return Vec::new();
+        };
+        let regiment = pw[..pw.len().saturating_sub(2)].to_owned();
+        let lost = self
+            .planes
+            .iter()
+            .filter(|q| q.wing.starts_with(&regiment) && q.sim.structure.destroyed)
+            .count();
+        let mut out = Vec::new();
+        // Who is about: position, side, fighter, attack aircraft.
+        let about: Vec<(DVec3, u8, bool, bool)> = self
+            .planes
+            .iter()
+            .filter(|q| !q.removed && !q.sim.structure.destroyed)
+            .map(|q| (q.sim.pos, q.army, q.man.fighter, q.stormovik))
+            .collect();
+        let clock = self.clock;
+        for (n, p) in self.planes.iter_mut().enumerate() {
+            if p.removed || p.sim.structure.destroyed || p.human.is_some() {
+                continue;
+            }
+            if matches!(p.man.task, TASK_ATTACK_AIR | TASK_ATTACK_GROUND) {
+                p.fought = true;
+            }
+            // `AIFlightModel`: every 44 ticks, a time in four, a bomber leader with an enemy
+            // fighter or attack aircraft within 6 km calls for help; with a friendly fighter
+            // within 4 km, it greets its escort.
+            if p.slot == 0 && !p.man.fighter && clock >= p.chat_next {
+                p.chat_next = clock + 0.44;
+                if p.man.rnd.range(0.0, 1.0) < 0.25 {
+                    let near = |r: f64, f: &dyn Fn(&(DVec3, u8, bool, bool)) -> bool| {
+                        about
+                            .iter()
+                            .any(|q| f(q) && (q.0 - p.sim.pos).length() <= r && q.0 != p.sim.pos)
+                    };
+                    let army = p.army;
+                    if near(6000.0, &|q| q.1 != army && q.1 != 0 && (q.2 || q.3)) {
+                        let on_target = p.pilot.way.get(p.pilot.cur).is_some_and(|w| {
+                            w.kind.starts_with("GATTACK")
+                                && (DVec3::new(w.x, w.y, w.z) - p.sim.pos).length() < 20_000.0
+                        });
+                        out.push(LeaderCall::UnderAttack { n, on_target });
+                    }
+                    if near(4000.0, &|q| q.1 == army && q.2) {
+                        out.push(LeaderCall::Escort(n));
+                    }
+                }
+            }
+            // `setReadyToDie`: three times in four, a mayday.
+            if p.man.ready_to_die && !p.dying_seen {
+                p.dying_seen = true;
+                if p.man.rnd.range(0.0, 1.0) < 0.75 {
+                    out.push(LeaderCall::Mayday(n));
+                }
+            }
+            if p.slot != 0
+                || !p.wing.starts_with(&regiment)
+                || p.man.ready_to_return
+                || p.pilot.phase != Phase::Cruise
+                || p.man.task != TASK_FLY_WAYPOINT
+            {
+                continue;
+            }
+            let way = &p.pilot.way;
+            let cur = p.pilot.cur;
+            let attack = |k: usize| way.get(k).is_some_and(|w| w.kind.starts_with("GATTACK"));
+            let at = |k: usize| {
+                way.get(k)
+                    .map(|w| (DVec3::new(w.x, w.y, w.z) - p.sim.pos).truncate().length())
+            };
+            let d = if attack(cur) {
+                at(cur)
+            } else if attack(cur + 1) {
+                at(cur + 1)
+            } else {
+                None
+            }
+            .unwrap_or(f64::INFINITY);
+            if !p.said[0] && d > 22_000.0 && d < 30_000.0 {
+                p.said[0] = true;
+                out.push(LeaderCall::FiveMinutes(n));
+            }
+            if !p.said[1] && d < 10_000.0 {
+                p.said[0] = true;
+                p.said[1] = true;
+                out.push(LeaderCall::OneMinute(n));
+            }
+            if p.fought && p.man.mn_time > 5.0 && !p.said[2] {
+                let target = |k: usize| way.get(k).is_some_and(|w| w.target.is_some());
+                if attack(cur) || target(cur) {
+                    continue;
+                }
+                if (cur + 1..way.len()).any(|k| attack(k) || target(k)) {
+                    p.said[0] = false;
+                    p.said[1] = false;
+                } else {
+                    p.said[2] = true;
+                    out.push(LeaderCall::Accomplished {
+                        n,
+                        clean: lost == 0,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// The regiment's bombers lost (`diedBombers`), for a bomber leader's thanks to its escort.
+    pub fn bombers_lost(&self, i: usize) -> usize {
+        let Some(p) = self.planes.get(i) else {
+            return 0;
+        };
+        let regiment = &p.wing[..p.wing.len().saturating_sub(2)];
+        self.planes
+            .iter()
+            .filter(|q| q.wing.starts_with(regiment) && q.sim.structure.destroyed && !q.man.fighter)
+            .count()
+    }
+
+    /// Whether a friendly fighter other than `i` flies within `reach` of AI aircraft `i`
+    /// (`War.getNearestFriendlyFighter`), and whether `i` is a fighter.
+    pub fn escorted(&self, i: usize, reach: f64) -> (bool, bool) {
+        let Some(p) = self.planes.get(i) else {
+            return (false, true);
+        };
+        let near = self.planes.iter().enumerate().any(|(m, q)| {
+            m != i
+                && !q.removed
+                && !q.sim.structure.destroyed
+                && q.army == p.army
+                && q.man.fighter
+                && (q.sim.pos - p.sim.pos).length() <= reach
+        });
+        (near, p.man.fighter)
+    }
+
+    /// Whether `who` (0 the player, whose aircraft counts as one; 1 + m AI aircraft m) is a
+    /// fighter.
+    pub fn is_fighter(&self, who: usize) -> bool {
+        match who.checked_sub(1) {
+            None => true,
+            Some(m) => self.planes.get(m).is_some_and(|p| p.man.fighter),
+        }
+    }
+
+    /// Whether AI aircraft `i` is on its way to an attack waypoint within 20 km.
+    pub fn on_target(&self, i: usize) -> bool {
+        self.planes.get(i).is_some_and(|p| {
+            p.pilot.way.get(p.pilot.cur).is_some_and(|w| {
+                w.kind.starts_with("GATTACK")
+                    && (DVec3::new(w.x, w.y, w.z) - p.sim.pos).length() < 20_000.0
+            })
+        })
+    }
+
+    /// AI aircraft `i`'s ground track (degrees from north) and height.
+    pub fn track(&self, i: usize) -> Option<(f64, f64)> {
+        let p = self.planes.get(i)?;
+        let v = p.sim.vel;
+        Some((v.x.atan2(v.y).to_degrees(), p.sim.pos.z))
+    }
+
+    /// `who`'s place in its squadron (4 × the flight's place + its place in the flight).
+    pub fn squadron_place(&self, who: usize) -> Option<usize> {
+        let (wing, slot) = match who.checked_sub(1) {
+            None => (self.player_wing.clone()?, self.player_slot?),
+            Some(m) => {
+                let p = self.planes.get(m)?;
+                (p.wing.clone(), p.slot)
+            }
+        };
+        Some(Self::wing_index(&wing) * 4 + slot)
+    }
+
+    /// The number of aircraft in AI aircraft `i`'s flight (`aircNumber`), the player's own
+    /// included when it flies in it.
+    pub fn flight_size(&self, i: usize) -> usize {
+        let Some(p) = self.planes.get(i) else {
+            return 0;
+        };
+        let ai = self
+            .planes
+            .iter()
+            .filter(|q| q.wing == p.wing && !q.removed && !q.sim.structure.destroyed)
+            .count();
+        ai + usize::from(self.player_wing.as_deref() == Some(p.wing.as_str()))
+    }
+
+    /// `who`'s side and branch (the player's: `player_army` and its flight's branch).
+    pub fn side_of(&self, who: usize) -> Option<(u8, String)> {
+        match who.checked_sub(1) {
+            None => {
+                let w = self.player_wing.as_deref()?;
+                let b = self
+                    .planes
+                    .iter()
+                    .find(|p| p.wing == w)
+                    .map(|p| p.branch.clone())
+                    .unwrap_or_default();
+                Some((self.player_army, b))
+            }
+            Some(m) => self.planes.get(m).map(|p| (p.army, p.branch.clone())),
+        }
+    }
+
+    /// The nearest living friendly aircraft to `who` (`War.getNearestFriend`), as `who` is
+    /// coded; the player at `player` counts when alive.
+    pub fn nearest_friend(&self, who: usize, player: Option<DVec3>) -> Option<usize> {
+        let (army, _) = self.side_of(who)?;
+        let at = match who.checked_sub(1) {
+            None => player?,
+            Some(m) => self.planes.get(m)?.sim.pos,
+        };
+        let mut best: Option<(f64, usize)> = None;
+        for (m, q) in self.planes.iter().enumerate() {
+            if 1 + m == who || q.removed || q.sim.structure.destroyed || q.army != army {
+                continue;
+            }
+            let d = (q.sim.pos - at).length();
+            if best.is_none_or(|b| d < b.0) {
+                best = Some((d, 1 + m));
+            }
+        }
+        if let (Some(p), true) = (player, who != 0 && self.player_army == army) {
+            let d = (p - at).length();
+            if best.is_none_or(|b| d < b.0) {
+                best = Some((d, 0));
+            }
+        }
+        best.map(|b| b.1)
+    }
+
+    /// The voice of AI aircraft `who` (its pilot's, by its place), while it flies.
+    pub fn voice_of_pilot(&self, who: usize) -> Option<usize> {
+        let p = self.planes.get(who.checked_sub(1)?)?;
+        if p.removed || p.sim.structure.destroyed || p.human.is_some() {
+            return None;
+        }
+        Some(crate::radio::pilot_actor(Self::wing_index(&p.wing), p.slot))
     }
 
     /// A wing's place in its squadron: the last digit of its name (`r0102` → 2).
@@ -2474,6 +2792,30 @@ impl Traffic {
                     p.pilot.ct = ct;
                 }
                 man_fire = p.man.triggers;
+                // `Pilot` task 7: out of ammunition (the first gun of the first trigger without
+                // cannon rounds and under 15 kg aboard, or under 1 kg) the attack is over: on
+                // along the route, past the waypoint unless it is the landing.
+                if p.man.task == crate::maneuver::TASK_ATTACK_GROUND {
+                    let cannon = p.guns.iter().find(|g| g.trigger == 0).is_some_and(|g| {
+                        g.ammo > 0 && g.spec.bullets.first().is_some_and(|b| b.mass > 0.05)
+                    });
+                    let left = weapon_mass(p);
+                    if (!cannon && left < 15.0) || left < 1.0 {
+                        if p.man.fighter || p.stormovik {
+                            self.out_of_ammo.push(n);
+                        }
+                        p.man.set_task(crate::maneuver::TASK_FLY_WAYPOINT);
+                        p.man.set_maneuver(crate::maneuver::NONE);
+                        let landing = p
+                            .pilot
+                            .way
+                            .get(p.pilot.cur)
+                            .is_some_and(|w| w.kind.starts_with("LANDING"));
+                        if !landing && p.pilot.cur + 1 < p.pilot.way.len() {
+                            p.pilot.cur += 1;
+                        }
+                    }
+                }
                 // Done with a ground-attack or bombing waypoint: on to the next one.
                 if std::mem::take(&mut p.man.next_waypoint) {
                     if p.pilot.cur + 1 < p.pilot.way.len() {
@@ -2896,9 +3238,17 @@ impl Traffic {
                     } else {
                         self.planes.get(from - 1).map(|q| q.army)
                     };
+                    // The player's aircraft counts as a fighter.
+                    let from_fighter = from == 0
+                        || self
+                            .planes
+                            .get(from - 1)
+                            .is_some_and(|q| self.classes[q.class].assets.fighter);
                     if let (Some(q), Some(army)) = (self.planes.get_mut(target - 1), army_from) {
                         let fighter = self.classes[q.class].assets.fighter;
-                        set_as_danger(q, from, army, fighter);
+                        if let Some(s) = set_as_danger(q, from, army, fighter, from_fighter) {
+                            self.shouts.push((target - 1, from, s));
+                        }
                     }
                 }
                 _ => {}
@@ -3407,6 +3757,28 @@ fn in_corridor(p: &AiPlane) -> bool {
     side.abs() <= r && d.dot(me - pb) <= r
 }
 
+/// A flight leader's route call (`Traffic::leader_calls`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LeaderCall {
+    FiveMinutes(usize),
+    OneMinute(usize),
+    /// Mission accomplished, without losses in the regiment when `clean`.
+    Accomplished {
+        n: usize,
+        clean: bool,
+    },
+    /// Any AI aircraft giving up, hit (`speakMayday`).
+    Mayday(usize),
+    /// A bomber leader under attack by fighters (`speakBombersUnderAttack`), on its way in to the
+    /// target (within 20 km of its attack waypoint) or not.
+    UnderAttack {
+        n: usize,
+        on_target: bool,
+    },
+    /// A bomber leader greets its escort (`speakNearBombers`).
+    Escort(usize),
+}
+
 /// `CT.getWeaponMass`: what is left on the racks and in the guns, kg.
 fn weapon_mass(p: &AiPlane) -> f64 {
     p.stores
@@ -3617,20 +3989,28 @@ fn defence(p: &mut AiPlane, d: &crate::maneuver::Other, fighter: bool) {
 }
 
 /// `Pilot.setAsDanger`: being shot at by `from`. Skill decides whether the pilot notices.
-fn set_as_danger(p: &mut AiPlane, from: usize, army: u8, fighter: bool) {
+/// Returns what the pilot says: a friend's fire (`speakCheckFire`), or an enemy fighter on its
+/// tail (`speakDanger`).
+fn set_as_danger(
+    p: &mut AiPlane,
+    from: usize,
+    army: u8,
+    fighter: bool,
+    from_fighter: bool,
+) -> Option<Shout> {
     use crate::maneuver::*;
     let m = &mut p.man;
     if m.get_maneuver() == PILOT_DEAD || m.get_maneuver() == TAKEOFF {
-        return;
+        return None;
     }
     if army == p.army {
         m.set_maneuver(8);
-        return;
+        return Some(Shout::CheckFire);
     }
     match m.skill {
-        0 if m.rnd.int(0, 99) < 98 => return,
-        1 if m.rnd.int(0, 99) < 97 => return,
-        2 | 3 if m.mn_time < 1.0 => return,
+        0 if m.rnd.int(0, 99) < 98 => return None,
+        1 if m.rnd.int(0, 99) < 97 => return None,
+        2 | 3 if m.mn_time < 1.0 => return None,
         _ => {}
     }
     if m.task == TASK_STAY_FORMATION {
@@ -3644,6 +4024,16 @@ fn set_as_danger(p: &mut AiPlane, from: usize, army: u8, fighter: bool) {
         m.set_maneuver(NONE);
         m.clear_stack();
     }
+    from_fighter.then_some(Shout::ClearTail)
+}
+
+/// What an AI pilot shot at says (`set_as_danger`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shout {
+    /// A friend hit it: it names the shooter.
+    CheckFire,
+    /// An enemy fighter: "clear my tail".
+    ClearTail,
 }
 
 /// What an aircraft shows to the eye (`VisCheck`): (conspicuous, bright). Bright is fire on
@@ -4050,5 +4440,70 @@ mod score_tests {
         let mut tally = crate::score::Tally::default();
         tally.credit(entry, true, killer, assist);
         assert_eq!(tally.kills(), (0.5, 0));
+    }
+
+    /// A wing leader of the player's regiment calls the time to target, then the mission
+    /// accomplished once it has fought and has no attack waypoint left.
+    #[test]
+    fn leader_route_calls() {
+        use super::LeaderCall as L;
+        use crate::maneuver::{TASK_ATTACK_AIR, TASK_FLY_WAYPOINT};
+        let Ok(root) = std::env::var("IL2_ROOT") else {
+            return;
+        };
+        let vfs = il2_vfs::Vfs::open_install(root).unwrap();
+        let fms = il2_data::FlightModels::open(&vfs).unwrap();
+        let pos = glam::DVec3::new(0.0, 0.0, 1000.0);
+        let mut t = super::Traffic::single(
+            &vfs,
+            &fms,
+            "air.LAGG_3SERIES29",
+            pos,
+            pos + glam::DVec3::X,
+            100.0,
+        )
+        .unwrap();
+        let wp = |kind: &str, x: f64| il2_formats::mission::Waypoint {
+            kind: kind.into(),
+            x,
+            y: 0.0,
+            z: 1000.0,
+            speed: 300.0,
+            target: None,
+        };
+        t.player_wing = Some("r0100".into());
+        let p = &mut t.planes[0];
+        p.wing = "r0101".into();
+        p.slot = 0;
+        p.pilot.way = vec![
+            wp("NORMFLY", 0.0),
+            wp("GATTACK", 25_000.0),
+            wp("NORMFLY", 0.0),
+        ];
+        p.pilot.cur = 0;
+        p.pilot.phase = super::Phase::Cruise;
+        p.man.set_task(TASK_FLY_WAYPOINT);
+        assert_eq!(t.leader_calls(), vec![L::FiveMinutes(0)]);
+        assert!(t.leader_calls().is_empty());
+        t.planes[0].sim.pos.x = 18_000.0;
+        assert_eq!(t.leader_calls(), vec![L::OneMinute(0)]);
+        // Not before a fight.
+        t.planes[0].pilot.cur = 2;
+        t.planes[0].man.mn_time = 6.0;
+        assert!(t.leader_calls().is_empty());
+        t.planes[0].man.set_task(TASK_ATTACK_AIR);
+        assert!(t.leader_calls().is_empty());
+        t.planes[0].man.set_task(TASK_FLY_WAYPOINT);
+        t.planes[0].man.mn_time = 6.0;
+        assert_eq!(
+            t.leader_calls(),
+            vec![L::Accomplished { n: 0, clean: true }]
+        );
+        assert!(t.leader_calls().is_empty());
+        // Another flight of the squadron, not of the player's regiment: silent.
+        let mut u = t;
+        u.player_wing = Some("g0100".into());
+        u.planes[0].said = [false; 3];
+        assert!(u.leader_calls().is_empty());
     }
 }
