@@ -1663,17 +1663,34 @@ impl Ground {
 
     /// Units destroyed since the last call: army, score entry (`ScoreRegister`) and who
     /// destroyed it.
-    pub fn take_deaths(&mut self) -> Vec<(u8, Option<(i32, f64, f64)>, Option<usize>)> {
+    pub fn take_deaths(
+        &mut self,
+    ) -> Vec<(u8, Option<(i32, f64, f64)>, Option<usize>, usize, usize)> {
         let mut out = Vec::new();
-        for col in &mut self.columns {
-            for u in &mut col.units {
+        for (ci, col) in self.columns.iter_mut().enumerate() {
+            for (ui, u) in col.units.iter_mut().enumerate() {
                 if !u.alive && !u.credited {
                     u.credited = true;
-                    out.push((col.army, self.classes[u.class].score, u.hit_by));
+                    out.push((col.army, self.classes[u.class].score, u.hit_by, ci, ui));
                 }
             }
         }
         out
+    }
+
+    /// Co-op: another machine destroyed unit (column, unit), `by` whom (see `hit_by`); a unit
+    /// already dead stays as it is.
+    pub fn destroy_remote(&mut self, col: usize, unit: usize, by: Option<usize>) {
+        let alive = self
+            .columns
+            .get(col)
+            .and_then(|c| c.units.get(unit))
+            .is_some_and(|u| u.alive);
+        if !alive {
+            return;
+        }
+        self.columns[col].units[unit].hit_by = by;
+        self.destroy(Victim::Unit(col, unit));
     }
 
     /// Places the units relative to the camera and returns the meshes to draw.

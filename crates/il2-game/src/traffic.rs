@@ -125,6 +125,9 @@ pub struct AiPlane {
     trails: crate::smoke::Trails,
 }
 
+/// Damage owners from `REMOTE` on are co-op client pilots (`REMOTE` + their pilot number).
+pub const REMOTE: usize = 2_000_000;
+
 pub struct Traffic {
     classes: Vec<ClassAssets>,
     /// Per class: each turret's watch side (`obsDir`), turret 1 first.
@@ -893,7 +896,8 @@ impl Traffic {
         self.player_slot
     }
 
-    /// AI aircraft `n` was damaged by `owner` (0 the player, 1 + m AI aircraft m).
+    /// AI aircraft `n` was damaged by `owner` (0 the player, 1 + m AI aircraft m, `REMOTE` + id
+    /// a co-op client pilot).
     pub fn hit_by(&mut self, n: usize, owner: usize) {
         let Some(p) = self.planes.get_mut(n) else {
             return;

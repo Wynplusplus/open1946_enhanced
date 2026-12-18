@@ -47,6 +47,8 @@ and joining pilots take the places of the host's flight.
 |---|---|---|
 | 9 co-op states | count (u16), then per aircraft: state (id = 1 + AI index), triggers held (u8) | host → all, at the Network speed |
 | 10 AI damage | AI id (u32), chunk, levels | client → host |
+| 11 credit | AI index (u32), score type (u32), points (f64), friendly points (f64), enemy (u8), killer (u8: 1 the receiver), assister (u8: 0 none, 1 the receiver, 2 someone else), victim branch | host → that client, twice |
+| 12 ground unit lost | column (u16), unit (u16) | a client's kill → host; host → all, twice |
 
 The pilot message (3) gains, in co-op, the flight's name and the pilot's place (u8) after the
 army; readers that do not know them ignore the rest.
@@ -54,9 +56,17 @@ army; readers that do not know them ignore the rest.
 Damage: the host's AI hitting a pilot works as any shooter's hit on a remote aircraft (worked out
 by the host, sent to the owner). A client's rounds hitting an AI aircraft damage its copy, and the
 chunks and levels are sent to the host, which applies them to its aircraft (OpenIL2's own rule;
-system damage such as engines and crew follows from the host's own model only). Not done: kills
-credited to client pilots, ground units destroyed by clients (only on that client), the
-original's co-op lobby (`GUINetServerCBrief`), and co-op over the original's protocol.
+system damage such as engines and crew follows from the host's own model only).
+
+Kills: the host keeps who damaged each AI aircraft last and before (`hit_by`), a client counting
+from its AI damage messages (as pilot number + 2 000 000). When one goes down the host credits
+its own player as usual (a client counting as someone else, so a shared kill is halved) and sends
+each client with a part a credit, which it scores as its own kill or share (each aircraft once).
+A client's AI copies follow the host and score nothing themselves. Ground units: each client's
+weapons destroy units of its own copy and score them there; it tells the host, which destroys its
+unit (counted as that client's) and tells everyone of every unit lost, so that all copies agree.
+Not done: the original's co-op lobby (`GUINetServerCBrief`), and co-op over the original's
+protocol.
 
 Messages (first byte the type, then fields as in the track format, `docs/formats/track.md`):
 

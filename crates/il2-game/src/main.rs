@@ -682,10 +682,50 @@ fn credit_deaths(
     traffic: Option<&mut traffic::Traffic>,
     ground: Option<&mut ground::Ground>,
     army: u8,
-) {
+) -> CoopNews {
+    let mut news = CoopNews::default();
     let trace = std::env::var_os("IL2_TRACE").is_some();
+    // Co-op client pilots (`REMOTE` + number): their part goes to them; here they count as
+    // someone else.
+    let remote = |w: Option<usize>| {
+        w.and_then(|k| k.checked_sub(traffic::REMOTE))
+            .map(|k| k as u32)
+    };
+    let local = |w: Option<usize>| w.map(|k| if k >= traffic::REMOTE { usize::MAX } else { k });
     if let Some(t) = traffic {
+        // A co-op client's aircraft follow the host's, which credits the kills.
+        let puppet = t.puppet;
         for (n, a, entry, killer, assist, branch) in t.take_deaths() {
+            if puppet {
+                continue;
+            }
+            let enemy_of = |pilot_army: u8| a != pilot_army && a != 0;
+            for (to, is_killer) in [(remote(killer), true), (remote(assist), false)] {
+                let (Some(to), Some(entry)) = (to, entry) else {
+                    continue;
+                };
+                // The client is on the host's side in co-op.
+                news.credits.push((
+                    to,
+                    net::Credit {
+                        n,
+                        entry,
+                        enemy: enemy_of(army),
+                        killer: is_killer,
+                        assist: if is_killer {
+                            if assist.is_some() {
+                                2
+                            } else {
+                                0
+                            }
+                        } else {
+                            1
+                        },
+                        branch: branch.clone(),
+                    },
+                ));
+            }
+            let (killer, assist) = (local(killer), local(assist));
             if trace && (killer == Some(0) || assist == Some(0)) {
                 eprintln!("score: aircraft {n} destroyed (killer {killer:?}, assist {assist:?})");
             }
@@ -713,11 +753,41 @@ fn credit_deaths(
         }
     }
     if let Some(g) = ground {
-        for (a, entry, killer) in g.take_deaths() {
+        for (a, entry, killer, col, unit) in g.take_deaths() {
             if trace && killer == Some(0) {
                 eprintln!("score: ground unit destroyed, entry {entry:?}");
             }
-            tally.credit(entry, a != army && a != 0, killer, None);
+            news.ground.push((col, unit, killer == Some(0)));
+            tally.credit(entry, a != army && a != 0, local(killer), None);
+        }
+    }
+    news
+}
+
+/// What the co-op pilots are to hear of the deaths credited this step.
+#[derive(Default)]
+struct CoopNews {
+    /// Kills of the host's AI aircraft to credit to client pilots (pilot number, credit).
+    credits: Vec<(u32, net::Credit)>,
+    /// Ground units destroyed: column, unit, by us.
+    ground: Vec<(usize, usize, bool)>,
+}
+
+impl CoopNews {
+    /// Sends it: the host credits its clients and tells everyone of every ground unit lost; a
+    /// client tells the host of the units it destroyed.
+    fn send(self, net: Option<&mut net::Net>) {
+        let Some(net) = net.filter(|n| n.is_coop()) else {
+            return;
+        };
+        let host = net.is_coop_host();
+        for (to, c) in &self.credits {
+            net.coop_credit(*to, c);
+        }
+        for (col, unit, ours) in self.ground {
+            if host || ours {
+                net.ground_dead(col, unit);
+            }
         }
     }
 }
@@ -2910,15 +2980,38 @@ impl Game {
                         t.coop_left(id);
                     }
                 }
-                net::Event::AiDamage(n, chunk, levels) => {
-                    if let Some(p) = self
-                        .traffic
-                        .as_mut()
-                        .and_then(|t| t.planes.get_mut(n.wrapping_sub(1)))
-                        .filter(|p| p.human.is_none())
-                    {
-                        p.airframe
-                            .next_dmg_levels(&mut p.sim, levels as usize, &chunk);
+                net::Event::AiDamage(who, n, chunk, levels) => {
+                    if let Some(t) = self.traffic.as_mut() {
+                        if let Some(p) = t
+                            .planes
+                            .get_mut(n.wrapping_sub(1))
+                            .filter(|p| p.human.is_none())
+                        {
+                            p.airframe
+                                .next_dmg_levels(&mut p.sim, levels as usize, &chunk);
+                            // The client gets the kill if this brings it down.
+                            t.hit_by(n - 1, traffic::REMOTE + who as usize);
+                        }
+                    }
+                }
+                net::Event::Credit(c) => {
+                    self.combat.tally.victim = c.branch.clone();
+                    self.combat.tally.credit(
+                        Some(c.entry),
+                        c.enemy,
+                        Some(if c.killer { 0 } else { usize::MAX }),
+                        match c.assist {
+                            1 => Some(0),
+                            2 => Some(usize::MAX),
+                            _ => None,
+                        },
+                    );
+                    eprintln!("net: kill credited by the host");
+                }
+                net::Event::GroundDead(who, col, unit) => {
+                    if let Some(g) = self.ground.as_mut() {
+                        let by = (who != 0).then_some(traffic::REMOTE + who as usize);
+                        g.destroy_remote(col, unit, by);
                     }
                 }
                 net::Event::Fire(spawns) => {
@@ -4024,7 +4117,8 @@ impl Game {
                 self.traffic.as_mut(),
                 self.ground.as_mut(),
                 self.player_army,
-            );
+            )
+            .send(self.net.as_mut());
             self.combat.count_impacts(self.ground.as_ref());
             if let Some(g) = self.ground.as_mut() {
                 ground_hits(&mut self.combat, g, &mut self.view);
@@ -7496,5 +7590,43 @@ mod engine_select_tests {
             || !e.events.is_empty()
             || sim.systems.oil.iter().any(|&o| o > 0);
         assert!(healthy && changed, "stage before {before}");
+    }
+}
+
+#[cfg(test)]
+mod coop_credit_tests {
+    /// A co-op client's kill of a host AI aircraft goes to that client, the host's own share
+    /// halved; a client's ground kill is announced, the host announces all.
+    #[test]
+    fn client_kills_go_to_the_client() {
+        let Ok(root) = std::env::var("IL2_ROOT") else {
+            return;
+        };
+        let vfs = il2_vfs::Vfs::open_install(root).unwrap();
+        let fms = il2_data::FlightModels::open(&vfs).unwrap();
+        let pos = glam::DVec3::new(0.0, 0.0, 1000.0);
+        let mut t = super::traffic::Traffic::single(
+            &vfs,
+            &fms,
+            "air.LAGG_3SERIES29",
+            pos,
+            pos + glam::DVec3::X,
+            100.0,
+        )
+        .unwrap();
+        t.hit_by(0, 0);
+        t.hit_by(0, super::traffic::REMOTE + 3);
+        t.planes[0].sim.structure.destroyed = true;
+        let mut tally = super::score::Tally::default();
+        let news = super::credit_deaths(&mut tally, Some(&mut t), None, 2);
+        assert_eq!(news.credits.len(), 1);
+        let (to, c) = &news.credits[0];
+        assert_eq!((*to, c.killer, c.assist, c.enemy), (3, true, 2, true));
+        // The host assisted: half a kill.
+        assert_eq!(tally.kills(), (0.5, 0));
+        // The client's side of it.
+        let mut client = super::score::Tally::default();
+        client.credit(Some(c.entry), c.enemy, Some(0), Some(usize::MAX));
+        assert_eq!(client.kills(), (0.5, 0));
     }
 }

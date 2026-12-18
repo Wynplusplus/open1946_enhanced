@@ -27,6 +27,10 @@ const CHAT: u8 = 8;
 const COOP_STATES: u8 = 9;
 /// Co-op: damage a client did to one of the host's AI aircraft.
 const AI_DAMAGE: u8 = 10;
+/// Co-op: a kill credited to a client (host → that client).
+const CREDIT: u8 = 11;
+/// Co-op: a ground unit destroyed (a client's kill → host; host → all).
+const GROUND_DEAD: u8 = 12;
 
 /// The reason our own protocol's host gives the original's connect: joiners then use ours.
 pub const OWN_PROTOCOL: &str = "openil2 own protocol";
@@ -126,11 +130,32 @@ pub enum Event {
     CoopJoined(u32, usize),
     /// A pilot left.
     Left(u32),
-    /// Co-op host: a client damaged AI aircraft `n` (chunk, levels).
-    AiDamage(usize, String, u8),
+    /// Co-op host: client `from` damaged AI aircraft `n` (chunk, levels).
+    AiDamage(u32, usize, String, u8),
+    /// Co-op client: the host credits us with (a share of) AI aircraft `n` destroyed.
+    Credit(Credit),
+    /// Co-op: ground unit (column, unit) destroyed, by pilot `from` (0 the host's side).
+    GroundDead(u32, usize, usize),
+}
+
+/// A kill the host credits to a client pilot (`Tally::credit` as the client sees it).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Credit {
+    /// The AI aircraft (index), to take each credit once.
+    pub n: usize,
+    pub entry: (i32, f64, f64),
+    pub enemy: bool,
+    /// The client made the kill (else someone else did and it assisted).
+    pub killer: bool,
+    /// 0 no assister, 1 the client, 2 someone else.
+    pub assist: u8,
+    /// The victim's regiment branch.
+    pub branch: String,
 }
 
 pub struct Net {
+    /// Co-op client: the AI aircraft the host credited to us already.
+    credited: std::collections::HashSet<u32>,
     socket: Option<UdpSocket>,
     role: Role,
     pub id: u32,
@@ -159,6 +184,7 @@ impl Net {
         socket.set_nonblocking(true)?;
         eprintln!("net: hosting on port {port}");
         Ok(Net {
+            credited: Default::default(),
             socket: Some(socket),
             role: Role::Host {
                 clients: Vec::new(),
@@ -213,6 +239,7 @@ impl Net {
                     socket.set_nonblocking(true).map_err(|e| e.to_string())?;
                     eprintln!("net: joined {server} as pilot {id}");
                     let net = Net {
+                        credited: Default::default(),
                         socket: Some(socket),
                         role: Role::Client { server },
                         id,
@@ -310,6 +337,7 @@ impl Net {
         loadout: &str,
     ) -> Net {
         Net {
+            credited: Default::default(),
             socket: None,
             role: Role::Original(Box::new(Original {
                 server,
@@ -629,9 +657,40 @@ impl Net {
                     let (Some(n), Some(chunk), Some(levels)) = (r.u32(), r.str(), r.u8()) else {
                         continue;
                     };
-                    if matches!(self.role, Role::Host { .. }) {
-                        events.push(Event::AiDamage(n as usize, chunk, levels));
+                    if let Role::Host { clients, .. } = &self.role {
+                        let who = clients.iter().find(|c| c.1 == from).map_or(0, |c| c.0);
+                        events.push(Event::AiDamage(who, n as usize, chunk, levels));
                     }
+                }
+                CREDIT => {
+                    let (Some(n), Some(kind), Some(e), Some(f), Some(enemy), Some(k), Some(a)) =
+                        (r.u32(), r.u32(), r.f64(), r.f64(), r.u8(), r.u8(), r.u8())
+                    else {
+                        continue;
+                    };
+                    let branch = r.str().unwrap_or_default();
+                    if matches!(self.role, Role::Client { .. }) && self.credited.insert(n) {
+                        events.push(Event::Credit(Credit {
+                            n: n as usize,
+                            entry: (kind as i32, e, f),
+                            enemy: enemy != 0,
+                            killer: k != 0,
+                            assist: a,
+                            branch,
+                        }));
+                    }
+                }
+                GROUND_DEAD => {
+                    let (Some(c), Some(u)) = (r.u16(), r.u16()) else {
+                        continue;
+                    };
+                    let who = match &self.role {
+                        Role::Host { clients, .. } => {
+                            clients.iter().find(|x| x.1 == from).map_or(0, |x| x.0)
+                        }
+                        _ => 0,
+                    };
+                    events.push(Event::GroundDead(who, c, u));
                 }
                 BYE => {
                     let Some(id) = r.u32() else { continue };
@@ -1080,6 +1139,11 @@ impl Net {
         self.coop.is_some()
     }
 
+    /// Hosting co-op (the host decides kills and ground units).
+    pub fn is_coop_host(&self) -> bool {
+        self.coop.is_some() && matches!(self.role, Role::Host { .. })
+    }
+
     /// Co-op host: a pilot's place is free again.
     pub fn coop_free(&mut self, slot: usize) {
         if let Some(c) = self.coop.as_mut() {
@@ -1145,6 +1209,45 @@ impl Net {
                 })
                 .collect(),
         )
+    }
+
+    /// Co-op host: credits client `to` with AI aircraft `c.n` destroyed (sent twice: there is
+    /// no resending).
+    pub fn coop_credit(&mut self, to: u32, c: &Credit) {
+        let Role::Host { clients, .. } = &self.role else {
+            return;
+        };
+        let Some(addr) = clients.iter().find(|x| x.0 == to).map(|x| x.1) else {
+            return;
+        };
+        let p = packet(CREDIT, |w| {
+            w.u32(c.n as u32);
+            w.u32(c.entry.0 as u32);
+            w.f64(c.entry.1);
+            w.f64(c.entry.2);
+            w.u8(c.enemy as u8);
+            w.u8(c.killer as u8);
+            w.u8(c.assist);
+            w.str(&c.branch);
+        });
+        if let Some(s) = &self.socket {
+            let _ = s.send_to(&p, addr);
+            let _ = s.send_to(&p, addr);
+        }
+    }
+
+    /// Co-op: ground unit (column, unit) was destroyed: a client tells the host, the host
+    /// everyone (sent twice; destroying it again does nothing).
+    pub fn ground_dead(&mut self, col: usize, unit: usize) {
+        if self.coop.is_none() {
+            return;
+        }
+        let p = packet(GROUND_DEAD, |w| {
+            w.u16(col);
+            w.u16(unit);
+        });
+        self.send(&p, None);
+        self.send(&p, None);
     }
 
     /// Co-op client: damage we did to the host's AI aircraft `n`.
