@@ -104,11 +104,13 @@ impl Menu {
         }
         self.bevel("combo_down", x, y, w, h);
         let lh = self.hud.line_height() * self.fs;
-        let shown = if focused {
-            format!("{value}|")
+        // Password fields (slots 2 and 3) show stars.
+        let plain = if slot == 2 || slot == 3 {
+            "*".repeat(value.chars().count())
         } else {
             value.clone()
         };
+        let shown = if focused { format!("{plain}|") } else { plain };
         self.hud.text_sized(
             x + 6.0,
             y + (h - lh) / 2.0,
@@ -205,6 +207,28 @@ impl Menu {
             false,
         );
         self.net_addr = addr;
+        // The server's password, when it asks for one (`netns.Password`).
+        let t = self.s("netns.Password", "Password");
+        self.label(
+            px + x1024(32.0),
+            py + y1024(192.0),
+            x1024(104.0),
+            y1024(32.0),
+            2,
+            &t,
+            gray,
+        );
+        let mut pw = std::mem::take(&mut self.net_password);
+        self.text_field(
+            2,
+            px + x1024(144.0),
+            py + y1024(192.0),
+            x1024(256.0),
+            y1024(32.0),
+            &mut pw,
+            false,
+        );
+        self.net_password = pw;
         let t = self.s("netnc.Join", "Join");
         self.label(
             px + x1024(288.0),
@@ -241,7 +265,17 @@ impl Menu {
                 format!("{}:21000", self.net_addr)
             };
             let name = self.roster.pilot().callsign.clone();
-            let mut args = vec!["--join".into(), addr, "--name".into(), name];
+            // The original's protocol: original servers and OpenIL2's hosted dogfights alike.
+            let mut args = vec![
+                "--join".into(),
+                addr,
+                "--original".into(),
+                "--name".into(),
+                name,
+            ];
+            if !self.net_password.is_empty() {
+                args.extend(["--password".into(), self.net_password.clone()]);
+            }
             if let Some(c) = self.net_aircraft() {
                 args.extend(["--aircraft".into(), c]);
             }
@@ -267,9 +301,52 @@ impl Menu {
         if open.is_some() {
             self.clicked = false;
         }
+        // The server's name (`netns.Name`, the host's callsign when empty) and password.
+        let t = self.s("netns.Name", "Name");
         self.label(
             px + x1024(32.0),
             py + y1024(32.0),
+            x1024(160.0),
+            y1024(32.0),
+            2,
+            &t,
+            gray,
+        );
+        let mut name = std::mem::take(&mut self.net_server_name);
+        self.text_field(
+            4,
+            px + x1024(208.0),
+            py + y1024(32.0),
+            x1024(288.0),
+            y1024(32.0),
+            &mut name,
+            false,
+        );
+        self.net_server_name = name;
+        let t = self.s("netns.Password", "Password");
+        self.label(
+            px + x1024(512.0),
+            py + y1024(32.0),
+            x1024(120.0),
+            y1024(32.0),
+            2,
+            &t,
+            gray,
+        );
+        let mut pw = std::mem::take(&mut self.net_password);
+        self.text_field(
+            3,
+            px + x1024(640.0),
+            py + y1024(32.0),
+            x1024(192.0),
+            y1024(32.0),
+            &mut pw,
+            false,
+        );
+        self.net_password = pw;
+        self.label(
+            px + x1024(32.0),
+            py + y1024(88.0),
             x1024(160.0),
             y1024(32.0),
             2,
@@ -280,7 +357,7 @@ impl Menu {
         self.text_field(
             1,
             px + x1024(208.0),
-            py + y1024(32.0),
+            py + y1024(88.0),
             x1024(160.0),
             y1024(32.0),
             &mut port,
@@ -289,7 +366,7 @@ impl Menu {
         self.net_port = port;
         self.label(
             px + x1024(32.0),
-            py + y1024(120.0),
+            py + y1024(144.0),
             x1024(160.0),
             y1024(32.0),
             2,
@@ -307,12 +384,27 @@ impl Menu {
             .collect();
         let (mx, my, mw, mh) = (
             px + x1024(208.0),
-            py + y1024(120.0),
+            py + y1024(144.0),
             x1024(560.0),
             y1024(32.0),
         );
         let cur = names.get(self.net_mission).cloned().unwrap_or_default();
         self.combo(0, mx, my, mw, mh, &cur);
+        // Max. Players (`netns.Max.Players`): 2–32, the host included.
+        let t = self.s("netns.Max.Players", "Max. Players");
+        self.label(
+            px + x1024(144.0),
+            py + y1024(200.0),
+            x1024(400.0),
+            y1024(32.0),
+            2,
+            &t,
+            gray,
+        );
+        let counts: Vec<String> = (2..=32).map(|n| n.to_string()).collect();
+        let (cx, cy, cw) = (px + x1024(560.0), py + y1024(200.0), x1024(272.0));
+        let players = self.net_players.clamp(2, 32);
+        self.combo(1, cx, cy, cw, mh, &players.to_string());
         let t = self.s("netns.MainMenu", "Back");
         self.label(
             px + x1024(96.0),
@@ -337,6 +429,16 @@ impl Menu {
         let back = self.lamp(px + x1024(56.0), py + y1024(304.0), size, 96.0, true);
         let ready = !names.is_empty() && self.net_port.parse::<u16>().is_ok();
         let create = self.lamp(px + x1024(808.0), py + y1024(304.0), size, 48.0, ready);
+        if open == Some(1) {
+            match self.combo_list(cx, cy, mh, cw, &counts, &[], players - 2, click, 14, h) {
+                Some(i) => {
+                    self.net_players = i + 2;
+                    self.combo_open = None;
+                }
+                None if click => self.combo_open = None,
+                None => {}
+            }
+        }
         if open == Some(0) {
             match self.combo_list(mx, my, mh, mw, &names, &[], self.net_mission, click, 14, h) {
                 Some(i) => {
@@ -357,7 +459,18 @@ impl Menu {
                 mission,
                 "--name".into(),
                 name,
+                "--max-players".into(),
+                self.net_players.clamp(2, 32).to_string(),
             ];
+            if !self.net_server_name.trim().is_empty() {
+                args.extend([
+                    "--server-name".into(),
+                    self.net_server_name.trim().to_owned(),
+                ]);
+            }
+            if !self.net_password.is_empty() {
+                args.extend(["--password".into(), self.net_password.clone()]);
+            }
             if let Some(c) = self.net_aircraft() {
                 args.extend(["--aircraft".into(), c]);
             }

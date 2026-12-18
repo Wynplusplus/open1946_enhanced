@@ -260,6 +260,10 @@ pub struct Channel {
 pub struct Listener {
     pub max_channels: usize,
     pub accepting: bool,
+    /// The server's player limit (`NetServerParams.maxUsers`) and whether the server itself
+    /// flies (then it counts as one): a connection that would reach the limit is refused.
+    pub max_users: usize,
+    pub host_flies: bool,
     next_id: i32,
     channels: HashMap<(SocketAddr, i32), Channel>,
 }
@@ -282,6 +286,8 @@ impl Listener {
         Self {
             max_channels,
             accepting: true,
+            max_users: usize::MAX,
+            host_flies: false,
             next_id: 1,
             channels: HashMap::new(),
         }
@@ -337,6 +343,9 @@ impl Listener {
         }
         if self.channels.len() >= self.max_channels {
             return reject(format!("limit connections = {}", self.max_channels));
+        }
+        if self.channels.len() + self.host_flies as usize >= self.max_users {
+            return reject(format!("limit users = {}", self.max_users));
         }
         let ch = Channel {
             peer: from,
@@ -426,6 +435,33 @@ mod tests {
         // The sum that cannot be negated still gives a valid key.
         let k = ChannelKey::derive(i32::MIN, 0, 0, &table);
         assert!(k.table.len() >= 10);
+    }
+
+    #[test]
+    fn listener_user_limit() {
+        let mut l = Listener::new(31);
+        l.max_users = 2;
+        l.host_flies = true;
+        let req = |port: u16| {
+            let a: SocketAddr = format!("10.0.0.2:{port}").parse().unwrap();
+            let d = Oob::Connect {
+                version: VERSION.into(),
+                client_id: 0,
+                stamp: 7,
+            }
+            .encode();
+            (a, d)
+        };
+        let (a, d) = req(1);
+        assert!(matches!(l.on_datagram(a, &d), Event::Opened(..)));
+        let (b, d) = req(2);
+        let Event::Reply(r) = l.on_datagram(b, &d) else {
+            panic!("not refused")
+        };
+        let Some(Oob::Reject { reason, .. }) = Oob::decode(&r) else {
+            panic!("no reject")
+        };
+        assert_eq!(reason, "limit users = 2");
     }
 
     #[test]

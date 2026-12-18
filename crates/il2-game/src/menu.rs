@@ -823,6 +823,11 @@ pub struct Menu {
     net_missions: Vec<String>,
     net_mission: usize,
     net_focus: Option<u8>,
+    /// Multiplay: the password (to join with, or to host with), the server's name and its
+    /// player limit (2–32).
+    net_password: String,
+    net_server_name: String,
+    net_players: usize,
     /// The Misc Settings page shown (0 General, 1 HUD).
     misc_page: usize,
     renderer: Option<Renderer>,
@@ -941,6 +946,9 @@ impl Menu {
             net_missions: Vec::new(),
             net_mission: 0,
             net_focus: None,
+            net_password: String::new(),
+            net_server_name: String::new(),
+            net_players: 8,
             misc_page: 0,
             renderer: None,
             cursor: (0.0, 0.0),

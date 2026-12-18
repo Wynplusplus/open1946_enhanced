@@ -130,6 +130,12 @@ struct Args {
     /// OpenIL2 hosting a dogfight mission).
     #[arg(long)]
     original: bool,
+    /// Hosting over the original protocol: the server's name shown to clients (default: the
+    /// host's callsign) and its player limit, 2–32 (the hosting pilot counts).
+    #[arg(long)]
+    server_name: Option<String>,
+    #[arg(long, default_value_t = 32)]
+    max_players: usize,
     /// Side in a multiplayer dogfight: 1 red, 2 blue (picks the born place).
     #[arg(long, default_value_t = 1)]
     army: u8,
@@ -911,6 +917,9 @@ fn record_options() -> Vec<String> {
         "--host",
         "--join",
         "--name",
+        "--password",
+        "--server-name",
+        "--max-players",
     ])
 }
 
@@ -4745,7 +4754,15 @@ fn main() {
             .clone()
             .unwrap_or_else(|| fail("--serve needs --mission"));
         let m = m.trim_start_matches("Missions/").to_owned();
-        net_server::run(&vfs, &fms, port, &m, args.password.clone());
+        net_server::run(
+            &vfs,
+            &fms,
+            port,
+            &m,
+            args.password.clone(),
+            args.server_name.clone(),
+            args.max_players,
+        );
     }
     if args.survey {
         survey(&vfs, &fms);
@@ -4869,6 +4886,8 @@ fn main() {
             &args.aircraft,
             &loadout,
             args.password.as_deref(),
+            args.server_name.as_deref(),
+            args.max_players,
         )
         .unwrap_or_else(|e| fail(e));
         net_conn = Some(n);

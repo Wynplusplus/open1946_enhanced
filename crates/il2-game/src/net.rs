@@ -211,10 +211,13 @@ impl Net {
         key: &str,
         loadout: &str,
         password: Option<&str>,
+        server_name: Option<&str>,
+        max_players: usize,
     ) -> Result<Net, String> {
         let mut server = crate::net_server::Server::open(vfs, fms, port, mission, name)?;
         server.log = std::env::var_os("IL2_NET_LOG").is_some();
         server.set_password(password.map(str::to_owned));
+        server.set_server(server_name.map(str::to_owned), max_players, true);
         eprintln!("net: hosting {mission} on port {port} (original protocol)");
         Ok(Net::original(Box::new(server), name, army, key, loadout))
     }

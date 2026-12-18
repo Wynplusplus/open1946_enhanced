@@ -209,6 +209,8 @@ pub struct Server {
     /// Log filtered messages nobody takes.
     pub log_filtered: bool,
     name: String,
+    /// The server's name for clients, when not the host's (`--server-name`).
+    server_name: Option<String>,
     /// Chat notice texts by key (`i18n/netmessages.properties`).
     texts: HashMap<String, String>,
     /// The password clients must answer for (`--password`), with the tables to check it.
@@ -291,6 +293,7 @@ impl Server {
             next_client: 0,
             log_filtered: false,
             name: name.to_owned(),
+            server_name: None,
             password: None,
             fingers,
             texts: vfs
@@ -326,7 +329,12 @@ impl Server {
                 class: class_id(NET_SERVER_PARAMS),
                 id: ID_PARAMS,
                 data: {
-                    let mut p = ServerParams::dedicated(ID_USER | 0x8000, &self.name, 32);
+                    let name = self.server_name.as_deref().unwrap_or(&self.name);
+                    let mut p = ServerParams::dedicated(
+                        ID_USER | 0x8000,
+                        name,
+                        self.listener.max_users.min(32) as u8,
+                    );
                     if self.password.is_some() {
                         p.flags |= il2_net::objects::FLAG_PROTECTED;
                     }
@@ -967,6 +975,14 @@ impl Server {
         self.send(out);
     }
 
+    /// The server's name shown to clients (`None`: the host's), and its player limit
+    /// (`GUINetNewServer` Max. Players, 2–32; the hosting pilot counts when `host_flies`).
+    pub fn set_server(&mut self, name: Option<String>, max_users: usize, host_flies: bool) {
+        self.server_name = name.filter(|n| !n.trim().is_empty());
+        self.listener.max_users = max_users.clamp(2, 32);
+        self.listener.host_flies = host_flies;
+    }
+
     /// Clients must give this password to join (`None`: anyone may).
     pub fn set_password(&mut self, password: Option<String>) {
         self.password = password.filter(|p| !p.is_empty());
@@ -1087,6 +1103,8 @@ pub fn run(
     port: u16,
     mission: &str,
     password: Option<String>,
+    server_name: Option<String>,
+    max_players: usize,
 ) -> ! {
     let mut s = match Server::open(vfs, fms, port, mission, "OpenIL2") {
         Ok(s) => s,
@@ -1096,6 +1114,7 @@ pub fn run(
         }
     };
     s.set_password(password);
+    s.set_server(server_name, max_players, false);
     println!("serving {mission} on UDP port {port}");
     loop {
         s.poll();

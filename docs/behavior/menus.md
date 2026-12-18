@@ -254,14 +254,23 @@ Server (`net.Client`, lamp 56,56), Create new Server (`net.Server`, 56,136), a s
 
 Join (`GUINetNewClient` without the LAN search): a dialog at 240,240 544×320, "netnc.Server" centred
 at 96,96 (352 wide) over the address field at 144,144 (256 wide; `host:port`, port 21000 when left
-out), Back (56,264) and Join (488,264, label right-aligned at 288,240). Join starts a flight with
-`--join <address> --name <pilot's callsign>` and the Quick Mission Builder's player aircraft.
+out), the password (label right-aligned at 32,192, 104 wide; field 144,192, 256 wide, shown as
+stars), Back (56,264) and Join (488,264, label right-aligned at 288,240). Join starts a flight with
+`--join <address> --original --name <pilot's callsign>` (the original's protocol, which both
+original servers and OpenIL2's hosted dogfights speak), `--password` when one is typed, and the
+Quick Mission Builder's player aircraft.
 
-Create (`GUINetNewServer`, OpenIL2 keeps only what it hosts): a dialog at 80,216 864×360 with the UDP
-port and a dogfight mission from `Missions/Net/dogfight` (any depth); Main Menu (56,304) and Create
-(808,304). Create starts a flight with `--host <port> --mission <mission>`, the callsign and the
-builder's aircraft (docs/behavior/multiplayer.md). Not ported: server name, password, game type
-(co-op), player count, the LAN search and the original's lobby screens.
+Create (`GUINetNewServer`): a dialog at 80,216 864×360 with the server's name (`netns.Name`, label
+right-aligned at 32,32 160 wide, field 208,32 288 wide; the host's callsign when empty), the password
+(label right-aligned at 512,32, field 640,32 192 wide; OpenIL2 types it in place where the original
+opens a password dialog), the UDP port (208,88), a dogfight mission from `Missions/Net/dogfight` (any
+depth; combo 208,144 560 wide) and Max. Players (`netns.Max.Players`, label right-aligned at
+144,200 400 wide, combo 560,200 272 wide: 2 to 32, the host included); Main Menu (56,304) and Create
+(808,304). Create starts a flight with `--host <port> --mission <mission> --max-players <n>`, and
+`--server-name`/`--password` when given, the callsign and the builder's aircraft
+(docs/behavior/multiplayer.md). A connection that would bring the players to the limit is refused
+with `limit users = <n>` (`Connect`, counting the hosting pilot; a dedicated `--serve` server does
+not count itself). Not ported: the game type (co-op), the LAN search and the original's lobby screens.
 
 ## Video Options (Setup)
 `GUISetup3D1`. Simple: a dialog at 0,512 480×256 with "setup3d.Common" and one combo at 80,56 (320
