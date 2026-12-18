@@ -124,6 +124,30 @@ pub struct Loader<'a> {
     /// name (`overlay6`): decal textures relative to `PaintSchemes/Decals/`, one or two layers,
     /// with their colour scales; `null.tga` hides the material.
     pub paint: HashMap<String, (Vec<String>, Vec<[f32; 3]>)>,
+    /// A custom skin (`PaintSchemes/Skins`): its colours replace the aircraft's `skin1o.tga`,
+    /// `skin1p.tga` and `skin1q.tga`, whose alpha (the shine) is kept
+    /// (`BMPLoader.bmp24PalTo4TGA4`).
+    pub skin: Option<Image>,
+}
+
+/// A custom skin's colours with the default skin's alpha, at the skin's size (the default is
+/// stretched to it).
+pub fn skin_over(skin: &Image, base: &Image) -> Image {
+    let (w, h) = (skin.width, skin.height);
+    let mut rgba = skin.rgba.clone();
+    for y in 0..h {
+        let by = (y as u64 * base.height as u64 / h.max(1) as u64) as u32;
+        for x in 0..w {
+            let bx = (x as u64 * base.width as u64 / w.max(1) as u64) as u32;
+            let a = base.rgba[((by * base.width + bx) * 4 + 3) as usize];
+            rgba[((y * w + x) * 4 + 3) as usize] = a;
+        }
+    }
+    Image {
+        width: w,
+        height: h,
+        rgba,
+    }
 }
 
 /// Resolves `.` and `..` in a `/`-separated path.
@@ -147,6 +171,7 @@ impl<'a> Loader<'a> {
             vfs,
             season: None,
             fallback_seasons: Vec::new(),
+            skin: None,
             textures: HashMap::new(),
             images: vec![Image::solid([255, 0, 255, 255])],
             materials: HashMap::new(),
@@ -207,6 +232,14 @@ impl<'a> Loader<'a> {
             } else if let Err(e) = self.vfs.read(path).map_err(|e| e.to_string()) {
                 img = Err(e);
             }
+        }
+        let lower = file.to_ascii_lowercase();
+        if let (Some(skin), Ok(base), true) = (
+            &self.skin,
+            &img,
+            matches!(lower.as_str(), "skin1o.tga" | "skin1p.tga" | "skin1q.tga"),
+        ) {
+            img = Ok(skin_over(skin, base));
         }
         let idx = match img {
             Ok(img) => {

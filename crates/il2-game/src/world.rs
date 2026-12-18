@@ -269,7 +269,7 @@ pub fn load_aircraft_with(
     class: &str,
     with_cockpit: bool,
 ) -> Result<AircraftAssets, String> {
-    load_aircraft_painted(vfs, fms, class, with_cockpit, &Paint::new())
+    load_aircraft_painted(vfs, fms, class, with_cockpit, &Paint::new(), None)
 }
 
 /// Paint-scheme materials for the loader (`Loader::paint`).
@@ -324,6 +324,7 @@ pub fn load_aircraft_painted(
     class: &str,
     with_cockpit: bool,
     paint: &Paint,
+    skin: Option<&il2_render::render::Image>,
 ) -> Result<AircraftAssets, String> {
     let classes = il2_data::Classes::new(vfs, &fms.keys);
     let info = classes
@@ -339,6 +340,7 @@ pub fn load_aircraft_painted(
     let mut loader = Loader::new(vfs);
     loader.season = Some("summer".into());
     loader.paint = paint.clone();
+    loader.skin = skin.cloned();
     // Every node is loaded, hidden damage states too; `hidden` says which show at first.
     let mut mesh = loader.load_hier(&him, true)?;
     let rig = loader.hier_rig(&him)?;
@@ -486,7 +488,7 @@ pub fn load_aircraft_painted(
     .unwrap_or((num("H", 2.0), num("Pitch", 10.0)));
     let hook_frames = loader.hier_hook_frames(&him, &rest).unwrap_or_default();
     let cockpit = with_cockpit
-        .then(|| crate::cockpit::Cockpit::load(vfs, &classes, class, &him, paint))
+        .then(|| crate::cockpit::Cockpit::load(vfs, &classes, class, &him, paint, skin))
         .flatten();
     let owners = loader.hier_hook_owners(&him).unwrap_or_default();
     // Where the tanks and engines sit: the chunks carrying their effect hooks.

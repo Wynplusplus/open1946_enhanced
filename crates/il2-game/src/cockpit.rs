@@ -145,11 +145,13 @@ impl Cockpit {
         class: &str,
         aircraft_him: &str,
         paint: &crate::world::Paint,
+        skin: Option<&il2_render::render::Image>,
     ) -> Option<Cockpit> {
         let (cockpit_class, path) = classes.cockpit(class)?;
         let mut loader = Loader::new(vfs);
         // Markings on the parts of the aircraft the cockpit carries (wings), as outside.
         loader.paint = paint.clone();
+        loader.skin = skin.cloned();
         // The aircraft's skin, as it's loaded for the outside view.
         loader.season = Some("summer".into());
         loader.skip_suffix = Some("_night".into());

@@ -26,6 +26,10 @@ pub(super) struct ArmScreen {
     contents: Vec<Vec<String>>,
     weapon: usize,
     fuel: usize,
+    /// The aircraft's `air.ini` key, its custom skins and the chosen one (0: Default).
+    air: String,
+    skins: Vec<String>,
+    skin: usize,
     /// Loadout and fuel may change (`bEnableWeaponChange`): not with `WEAPONSCONSTANT 1`, and
     /// in a career only for the flight leader.
     can_change: bool,
@@ -151,6 +155,10 @@ impl Menu {
             .find(|a| a.class.eq_ignore_ascii_case(&class))
             .map_or_else(|| class.trim_start_matches("air.").to_owned(), |a| a.key);
         let planes = super::properties_vfs(&self.vfs, "i18n/plane", &lang);
+        let skins = crate::skins::list(self.vfs.root(), &key);
+        let skin = crate::skins::chosen(&crate::pilots::pilot_dir(), &key)
+            .and_then(|c| skins.iter().position(|s| *s == c))
+            .map_or(0, |i| i + 1);
         let weapons = super::properties_vfs(&self.vfs, "i18n/weapons", &lang);
         let shown = loadouts
             .iter()
@@ -182,6 +190,9 @@ impl Menu {
             country,
             regiment: reg_id.to_owned(),
             weapon,
+            skins: skins.clone(),
+            skin,
+            air: key.clone(),
             fuel: fuel_index(w.fuel_percent.round() as i32),
             loadouts,
             shown,
@@ -290,14 +301,7 @@ impl Menu {
                 st.regiment.clone(),
                 black,
             ),
-            // Custom skins and pilot faces are not ported: the default only.
-            (
-                "neta.Skin",
-                "Skin",
-                140.0,
-                self.s("neta.Default", "Default"),
-                dim,
-            ),
+            // Pilot faces are not ported: the default only.
             (
                 "neta.Pilot",
                 "Pilot",
@@ -314,6 +318,31 @@ impl Menu {
             self.bevel("combo_down", fx, fy, x1024(364.0), fh);
             let ty = fy + (fh - lh) * 0.5;
             self.hud.text_sized(fx + 6.0, ty, &v, self.fs, col);
+        }
+        // Skin: Default and the aircraft's custom skins.
+        let default = self.s("neta.Default", "Default");
+        let skin_items: Vec<String> = std::iter::once(default)
+            .chain(st.skins.iter().cloned())
+            .collect();
+        let t = self.s("neta.Skin", "Skin");
+        let (lx, lyy) = at(628.0, 140.0);
+        self.label(lx, lyy, x1024(344.0), 2.0 * lh, 1, &t, gray);
+        let (sx, sy) = at(628.0, 172.0);
+        let sw = x1024(364.0);
+        if st.skins.is_empty() {
+            self.bevel("combo_down", sx, sy, sw, fh);
+            let ty = sy + (fh - lh) * 0.5;
+            self.hud
+                .text_sized(sx + 6.0, ty, &skin_items[0], self.fs, dim);
+        } else {
+            self.combo(
+                2,
+                sx,
+                sy,
+                sw,
+                fh,
+                &skin_items[st.skin.min(skin_items.len() - 1)],
+            );
         }
         let t = self.s("neta.NumberOn", "Number On");
         let (lx, ly) = at(628.0, 291.0);
@@ -447,9 +476,20 @@ impl Menu {
         if let Some(slot) = open {
             let (x, y, wd, items, sel) = match slot {
                 0 => (wx, wy, x1024(582.0), st.shown.clone(), st.weapon),
+                2 => (sx, sy, sw, skin_items.clone(), st.skin),
                 _ => (fx, fy, x1024(200.0), fuels.clone(), st.fuel),
             };
             match self.combo_list(x, y, fh, wd, &items, &[], sel, click, 14, h) {
+                Some(i) if slot == 2 => {
+                    st.skin = i;
+                    let file = i.checked_sub(1).and_then(|k| st.skins.get(k));
+                    crate::skins::choose(
+                        &crate::pilots::pilot_dir(),
+                        &st.air,
+                        file.map(|s| s.as_str()),
+                    );
+                    self.combo_open = None;
+                }
                 Some(i) => {
                     if slot == 0 {
                         st.weapon = i;

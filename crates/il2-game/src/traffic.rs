@@ -338,6 +338,7 @@ impl Traffic {
                     &wing.class,
                     false,
                     &world::markings(vfs, fms, &wing.class, &wing.name, 0, false),
+                    None,
                 ) {
                     Ok(mut assets) => {
                         let mesh = std::mem::take(&mut assets.mesh);

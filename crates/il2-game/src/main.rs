@@ -50,6 +50,7 @@ mod roads;
 mod roster;
 mod score;
 mod setup;
+mod skins;
 mod sky;
 mod smoke;
 mod track;
@@ -5078,8 +5079,11 @@ fn main() {
             )
         })
         .unwrap_or_default();
-    let assets = world::load_aircraft_painted(&vfs, &fms, &args.aircraft, true, &paint)
-        .unwrap_or_else(|e| fail(e));
+    // The pilot's custom skin for this type, chosen on the Arming screen.
+    let skin = skins::for_class(&vfs, &args.aircraft);
+    let assets =
+        world::load_aircraft_painted(&vfs, &fms, &args.aircraft, true, &paint, skin.as_ref())
+            .unwrap_or_else(|e| fail(e));
     let fmd_name = il2_data::Classes::new(&vfs, &fms.keys)
         .aircraft(&args.aircraft)
         .map(|c| c.flight_model)

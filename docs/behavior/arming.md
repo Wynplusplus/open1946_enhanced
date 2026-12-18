@@ -31,7 +31,14 @@ state 1; online states (2, 3) and the Quick Mission Builder's (4) are not ported
   rockets 186,590 (m), rocket delay 495,590 (s), bomb delay 822,537 (s). Fuel: label right
   aligned in 607…819 at 590, list at 822,590.
 - Separator at 32,640 962 wide; Back lamp at 56,680 with the label "Apply" at 96,656.
-- Skin, Pilot and nose art (custom skins) are not ported: the fields show "Default".
+- Skin (`fillSkins`, `UserCfg.getSkin`): "Default" and the `.bmp` files of the install's
+  `PaintSchemes/Skins/<aircraft>/` (the folder is the aircraft's `air.ini` key, any letter case, with
+  `\`, `/` and `?` read as `_`) that are 512 or 1024 pixels square, by name. The choice is kept per
+  pilot and aircraft type (OpenIL2: `skins.ini` in the pilot's folder, `key=file`); the field is dim
+  when the type has no skins. In flight the player's aircraft (and the parts of it its cockpit shows)
+  takes the skin's colours in place of the default `skin1o.tga`, `skin1p.tga` and `skin1q.tga`, keeping
+  the default's alpha, its shine (`BMPLoader.bmp24PalTo4TGA4`); markings are drawn over it as usual.
+- Pilot faces and nose art are not ported: the Pilot field shows "Default".
 
 ## In the flight
 - Convergence (`setConvDistance`, player only): see weapons.md "Convergence". Rocket
