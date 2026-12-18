@@ -141,6 +141,12 @@ struct Args {
     /// Co-op: the host's place in the player's flight.
     #[arg(long)]
     coop_host_slot: Option<usize>,
+    /// Co-op client: the host's flight, when it is not ours (set by the host).
+    #[arg(long, hide = true)]
+    coop_host_wing: Option<String>,
+    /// Co-op client: the place chosen in the lobby (`<flight>,<place>`), asked of the host.
+    #[arg(long)]
+    coop_place: Option<String>,
     /// Hosting over the original protocol: the server's name shown to clients (default: the
     /// host's callsign) and its player limit, 2–32 (the hosting pilot counts).
     #[arg(long)]
@@ -2965,18 +2971,16 @@ impl Game {
                 }
                 net::Event::State(code, a, b) => net::apply_state_change(&mut self.sim, code, a, b),
                 net::Event::Message(m) => self.hud.message(m),
-                net::Event::CoopJoined(id, slot) => {
+                net::Event::CoopJoined(id, wing, slot) => {
                     if let Some(t) = self.traffic.as_mut() {
-                        if let Some(i) = t.coop_slot_index(slot) {
+                        if let Some(i) = t.coop_place_index(&wing, slot) {
                             t.coop_human(i, id);
                         }
                     }
                 }
                 net::Event::Left(id) => {
                     if let Some(t) = self.traffic.as_mut() {
-                        if let Some(p) = t.planes.iter().find(|p| p.human == Some(id)) {
-                            net.coop_free(p.slot);
-                        }
+                        net.coop_free(id);
                         t.coop_left(id);
                     }
                 }
@@ -5519,8 +5523,17 @@ fn main() {
         }
     }
     if let (Some(addr), false) = (args.join.clone(), args.original || net_conn.is_some()) {
-        let (n, options) =
-            net::Net::join(&addr, &pilot, &args.aircraft, 1).unwrap_or_else(|e| fail(e));
+        let (n, options) = net::Net::join(
+            &addr,
+            &pilot,
+            &args.aircraft,
+            1,
+            args.coop_place.as_deref().and_then(|p| {
+                let (w, k) = p.rsplit_once(',')?;
+                Some((w, k.trim().parse().ok()?))
+            }),
+        )
+        .unwrap_or_else(|e| fail(e));
         let old = std::mem::replace(
             &mut args,
             Args::parse_from(std::iter::once("openil2".to_owned()).chain(options)),
@@ -5853,6 +5866,10 @@ fn main() {
             Some(h) if args.coop_slot.is_some() => {
                 host_view = il2_formats::mission::Mission {
                     player_num: h as u32,
+                    player_wing: args
+                        .coop_host_wing
+                        .clone()
+                        .or_else(|| m.player_wing.clone()),
                     ..m.clone()
                 };
                 &host_view
@@ -5873,7 +5890,11 @@ fn main() {
         if let Some(k) = args.coop_slot {
             n.coop_client();
             t.puppet = true;
-            if let Some(i) = t.coop_slot_index(k) {
+            let own = mission
+                .as_ref()
+                .and_then(|m| m.player_wing.clone())
+                .unwrap_or_default();
+            if let Some(i) = t.coop_place_index(&own, k) {
                 // We start where the mission puts our place (the AI's start for it).
                 let p = &t.planes[i].sim;
                 let f = p.ori * DVec3::X;
@@ -5894,20 +5915,79 @@ fn main() {
                 t.coop_human(i, n.id);
             }
         } else {
-            let w = t.player_wing.clone();
-            let free: Vec<usize> = t
-                .planes
-                .iter()
-                .filter(|p| Some(&p.wing) == w.as_ref())
-                .map(|p| p.slot)
-                .collect();
-            eprintln!("net: co-op, places {free:?} free for others");
-            let (wing, class) = mission
+            // The places (`GUINetAircraft.createListItems`): red flights, then blue, each
+            // aircraft of the flights that start at once, are not `OnlyAI` and have a cockpit.
+            let data = args
+                .mission
                 .as_ref()
-                .and_then(|m| m.player())
-                .map(|w| (w.name.clone(), w.class.clone()))
+                .and_then(|p| {
+                    if std::path::Path::new(p).is_absolute() {
+                        std::fs::read(p).ok()
+                    } else {
+                        vfs.read(p).ok()
+                    }
+                })
                 .unwrap_or_default();
-            n.coop_host(&wing, &class, t.player_army, me, free);
+            let mis = il2_formats::SectFile::parse(&data);
+            let classes = il2_data::Classes::new(&vfs, &fms.keys);
+            let armies = traffic::armies(&vfs);
+            let own_wing = mission
+                .as_ref()
+                .and_then(|m| m.player_wing.clone())
+                .unwrap_or_default();
+            let mut list = Vec::new();
+            let mut host_place = usize::MAX;
+            for army in [1u8, 2] {
+                for w in mission.iter().flat_map(|m| &m.wings) {
+                    let num = |k: &str| {
+                        mis.section_ci(&w.name)
+                            .and_then(|s| s.get_ci(k))
+                            .and_then(|v| v.trim().parse::<f64>().ok())
+                            .unwrap_or(0.0)
+                    };
+                    if traffic::wing_army(&armies, &w.name) != army
+                        || num("StartTime") > 0.0
+                        || num("OnlyAI") == 1.0
+                        || !classes.has_cockpit(&w.class)
+                    {
+                        continue;
+                    }
+                    for k in 0..w.planes.clamp(1, 4) as usize {
+                        let ours = w.name == own_wing && k == me;
+                        if !ours && t.coop_place_index(&w.name, k).is_none() {
+                            continue;
+                        }
+                        if ours {
+                            host_place = list.len();
+                        }
+                        list.push(net::Place {
+                            wing: w.name.clone(),
+                            slot: k,
+                            class: w.class.clone(),
+                            army,
+                        });
+                    }
+                }
+            }
+            if host_place == usize::MAX {
+                // Our own flight, whatever it is, is a place.
+                host_place = list.len();
+                if let Some(w) = mission.as_ref().and_then(|m| m.player()) {
+                    list.push(net::Place {
+                        wing: w.name.clone(),
+                        slot: me,
+                        class: w.class.clone(),
+                        army: t.player_army,
+                    });
+                }
+            }
+            eprintln!(
+                "net: co-op, {} places, ours {}",
+                list.len(),
+                list.get(host_place)
+                    .map_or(String::new(), |p| format!("{}{}", p.wing, p.slot))
+            );
+            n.coop_host(list, host_place);
         }
     }
     if let Some(t) = traffic.as_mut() {

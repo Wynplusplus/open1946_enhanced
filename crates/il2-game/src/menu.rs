@@ -269,6 +269,8 @@ enum Screen {
     Net,
     NetJoin,
     NetServer,
+    /// `GUINetAircraft`: an OpenIL2 co-op host's places, to pick one.
+    NetLobby,
     /// `GUITrainingSelect`.
     Training,
     /// `GUICredits`.
@@ -859,7 +861,7 @@ pub struct Menu {
     planes: Vec<Plane>,
     screen: Screen,
     sel: [usize; 3],
-    scroll: [usize; 3],
+    scroll: [usize; 5],
     qmb: Qmb,
     window: Option<Arc<Window>>,
     /// Pages shown over a flight (no hangar background).
@@ -884,6 +886,8 @@ pub struct Menu {
     net_password: String,
     /// The Join screen's LAN search, while it runs.
     net_search: Option<net_screen::LanSearch>,
+    /// Joining: the co-op lobby asked of the server, and its answer.
+    net_lobby: Option<net_screen::Lobby>,
     net_server_name: String,
     net_players: usize,
     /// The Misc Settings page shown (0 General, 1 HUD).
@@ -1006,7 +1010,7 @@ impl Menu {
             planes,
             screen: Screen::Main,
             sel: [0; 3],
-            scroll: [0; 3],
+            scroll: [0; 5],
             qmb: Qmb::default(),
             window: None,
             in_flight: false,
@@ -1022,6 +1026,7 @@ impl Menu {
             net_focus: None,
             net_password: String::new(),
             net_search: None,
+            net_lobby: None,
             net_server_name: String::new(),
             net_players: 8,
             misc_page: 0,
@@ -1328,6 +1333,7 @@ impl Menu {
             self.draw_controls(w, h);
             return;
         }
+        self.poll_lobby();
         match self.screen {
             Screen::Setup => return self.draw_setup(w, h),
             Screen::SetupVideo => return self.draw_setup_video(w, h),
@@ -1339,6 +1345,7 @@ impl Menu {
             Screen::Net => return self.draw_net(w, h),
             Screen::NetJoin => return self.draw_net_join(w, h),
             Screen::NetServer => return self.draw_net_server(w, h),
+            Screen::NetLobby => return self.draw_net_lobby(w, h),
             Screen::Training => return self.draw_training(w, h),
             Screen::Credits => return self.draw_credits(w, h),
             Screen::Awards => return self.draw_awards(w, h),
@@ -1444,6 +1451,7 @@ impl Menu {
             Screen::Arming => self.s("neta.info", "Arming"),
             Screen::Controls => self.s("ctrl.info", "Controls"),
             Screen::Net | Screen::NetJoin | Screen::NetServer => self.s("net.info", "Multiplay"),
+            Screen::NetLobby => self.s("netair.info", "Select Aircraft"),
             Screen::Setup
             | Screen::SetupVideo
             | Screen::SetupSound
@@ -1494,6 +1502,7 @@ impl Menu {
             | Screen::Net
             | Screen::NetJoin
             | Screen::NetServer
+            | Screen::NetLobby
             | Screen::Training
             | Screen::Credits
             | Screen::Awards
@@ -1545,17 +1554,17 @@ impl Menu {
                     1 => {
                         self.screen = Screen::Career;
                         self.sel = [0; 3];
-                        self.scroll = [0; 3];
+                        self.scroll = [0; 5];
                     }
                     2 => {
                         self.screen = Screen::Dynamic;
-                        self.scroll = [0; 3];
+                        self.scroll = [0; 5];
                     }
                     3 => self.screen = Screen::Quick,
                     4 => {
                         self.screen = Screen::Tracks;
                         self.sel = [0; 3];
-                        self.scroll = [0; 3];
+                        self.scroll = [0; 5];
                     }
                     5 => self.dogfight(),
                     6 => self.open_builder(),
@@ -1817,13 +1826,13 @@ impl Menu {
             Some(1) => {
                 self.screen = Screen::Career;
                 self.sel = [0; 3];
-                self.scroll = [0; 3];
+                self.scroll = [0; 5];
             }
             Some(3) => self.screen = Screen::Quick,
             Some(4) => {
                 self.screen = Screen::Tracks;
                 self.sel = [0; 3];
-                self.scroll = [0; 3];
+                self.scroll = [0; 5];
             }
             Some(5) => std::process::exit(0),
             Some(6) => self.dogfight(),
@@ -5724,6 +5733,7 @@ impl ApplicationHandler for Menu {
                             | Screen::Net
                             | Screen::NetJoin
                             | Screen::NetServer
+                            | Screen::NetLobby
                             | Screen::Training
                             | Screen::Credits
                             | Screen::Pilots
@@ -6122,6 +6132,34 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
         "net-search" => {
             menu.net_search = net_screen::LanSearch::start();
             Screen::NetJoin
+        }
+        "net-lobby" => {
+            // A co-op host's places, made up: a red flight of four (the host and one pilot in
+            // it), a blue pair.
+            let mut l = net_screen::Lobby::ask("127.0.0.1:9").expect("socket");
+            let place = |wing: &str, slot, class: &str, army| crate::net::Place {
+                wing: wing.into(),
+                slot,
+                class: class.into(),
+                army,
+            };
+            let mut v = Vec::new();
+            for k in 0..4 {
+                v.push(crate::net::LobbyPlace {
+                    place: place("r0100", k, "air.YAK_3", 1),
+                    pilot: ["Host", "", "Ivan", ""][k].into(),
+                });
+            }
+            for k in 0..2 {
+                v.push(crate::net::LobbyPlace {
+                    place: place("g0111", k, "air.BF_109G6", 2),
+                    pilot: String::new(),
+                });
+            }
+            l.places = Some(v);
+            l.sel = Some(1);
+            menu.net_lobby = Some(l);
+            Screen::NetLobby
         }
         "awards" => {
             // A Russian career's first five awards.

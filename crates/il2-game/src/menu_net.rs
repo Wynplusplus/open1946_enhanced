@@ -73,6 +73,53 @@ impl LanSearch {
     }
 }
 
+/// Joining: the co-op lobby's places asked of the server (`docs/behavior/multiplayer.md`,
+/// "Lobby"), once a second; an OpenIL2 co-op host answers.
+pub(super) struct Lobby {
+    sock: std::net::UdpSocket,
+    pub addr: String,
+    start: std::time::Instant,
+    next: f64,
+    /// The places, once the host answered; the chosen row.
+    pub places: Option<Vec<crate::net::LobbyPlace>>,
+    pub sel: Option<usize>,
+}
+
+impl Lobby {
+    pub fn ask(addr: &str) -> Option<Self> {
+        let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+        sock.set_nonblocking(true).ok()?;
+        Some(Lobby {
+            sock,
+            addr: addr.to_owned(),
+            start: std::time::Instant::now(),
+            next: 0.0,
+            places: None,
+            sel: None,
+        })
+    }
+
+    pub fn age(&self) -> f64 {
+        self.start.elapsed().as_secs_f64()
+    }
+
+    pub fn poll(&mut self) {
+        let now = self.age();
+        if now >= self.next {
+            self.next = now + 1.0;
+            let _ = self
+                .sock
+                .send_to(&crate::net::lobby_request(), self.addr.as_str());
+        }
+        let mut buf = [0u8; 16384];
+        while let Ok((n, _)) = self.sock.recv_from(&mut buf) {
+            if let Some(p) = crate::net::parse_lobby(&buf[..n]) {
+                self.places = Some(p);
+            }
+        }
+    }
+}
+
 /// The dogfight missions under `Missions/Net/dogfight`, as `--mission` takes them, sorted.
 fn dogfight_missions(root: &std::path::Path) -> Vec<String> {
     net_missions(root, "dogfight")
@@ -392,14 +439,48 @@ impl Menu {
         }
     }
 
-    /// Joins the server in the address field (port 21000 when none is given) over the
-    /// original's protocol: original servers and OpenIL2's hosted dogfights alike.
+    /// Joins the server in the address field (port 21000 when none is given): first asks it
+    /// for a co-op lobby; an OpenIL2 co-op host answers and its places are shown to pick from,
+    /// any other server is joined straight away (`poll_lobby`).
     fn net_join_launch(&mut self) {
-        let addr = if self.net_addr.contains(':') {
+        let addr = self.net_join_addr();
+        self.net_lobby = Lobby::ask(&addr);
+        if self.net_lobby.is_none() {
+            self.net_join_go(None);
+        }
+    }
+
+    fn net_join_addr(&self) -> String {
+        if self.net_addr.contains(':') {
             self.net_addr.clone()
         } else {
             format!("{}:21000", self.net_addr)
+        }
+    }
+
+    /// The lobby question's progress: the answer opens the lobby; none within 1.2 s joins as
+    /// before.
+    pub(super) fn poll_lobby(&mut self) {
+        let Some(l) = self.net_lobby.as_mut() else {
+            return;
         };
+        l.poll();
+        if self.screen == Screen::NetLobby {
+            return;
+        }
+        if l.places.is_some() {
+            l.sel = None;
+            self.screen = Screen::NetLobby;
+        } else if l.age() > 1.2 {
+            self.net_lobby = None;
+            self.net_join_go(None);
+        }
+    }
+
+    /// Over the original's protocol: original servers and OpenIL2's hosted games alike, with
+    /// the co-op place chosen in the lobby.
+    fn net_join_go(&mut self, place: Option<(String, usize)>) {
+        let addr = self.net_join_addr();
         let name = self.roster.pilot().callsign.clone();
         let mut args = vec![
             "--join".into(),
@@ -414,9 +495,131 @@ impl Menu {
         if let Some(c) = self.net_aircraft() {
             args.extend(["--aircraft".into(), c]);
         }
+        if let Some((w, k)) = place {
+            args.extend(["--coop-place".into(), format!("{w},{k}")]);
+        }
         self.net_focus = None;
         self.net_search = None;
+        self.net_lobby = None;
         self.launch(&args);
+    }
+
+    /// `GUINetAircraft`: the host's places, red then blue, numbered per side; a click picks a
+    /// free one; Fly joins in it, Back returns to Join.
+    pub(super) fn draw_net_lobby(&mut self, w: f32, h: f32) {
+        let x1024 = |v: f32| v * w / 1024.0;
+        let y1024 = |v: f32| v * h / 768.0;
+        self.background(w, h);
+        let (px, py) = (0.0, y1024(32.0));
+        self.panel(px, py, x1024(1024.0), y1024(736.0));
+        self.fs = (h / 768.0) * 0.62;
+        let gray = [207.0 / 255.0, 208.0 / 255.0, 208.0 / 255.0, 1.0];
+        let Some(places) = self.net_lobby.as_ref().and_then(|l| l.places.clone()) else {
+            self.screen = Screen::NetJoin;
+            return;
+        };
+        let sel = self.net_lobby.as_ref().and_then(|l| l.sel);
+        let lang = super::language();
+        let regs = super::properties_vfs(&self.vfs, "i18n/regShort", &lang);
+        let planes = super::properties_vfs(&self.vfs, "i18n/plane", &lang);
+        let air: Vec<crate::quick::Air> = self
+            .vfs
+            .read("com/maddox/il2/objects/air.ini")
+            .map(|d| crate::quick::air_list(&il2_formats::SectFile::parse(&d)))
+            .unwrap_or_default();
+        let pilot_t = self.s("netair.Pilot", "Pilot");
+        let mut per_army = [0usize; 3];
+        let rows: Vec<Vec<String>> = places
+            .iter()
+            .map(|l| {
+                let p = &l.place;
+                per_army[p.army.min(2) as usize] += 1;
+                let reg = &p.wing[..p.wing.len().saturating_sub(2)];
+                let key = air
+                    .iter()
+                    .find(|a| a.class.eq_ignore_ascii_case(&p.class))
+                    .map_or_else(
+                        || p.class.trim_start_matches("air.").to_owned(),
+                        |a| a.key.clone(),
+                    );
+                let digits: Vec<u32> = p
+                    .wing
+                    .chars()
+                    .rev()
+                    .take(2)
+                    .filter_map(|c| c.to_digit(10))
+                    .collect();
+                let number = match digits[..] {
+                    [f, s] => format!("{}", s * 16 + f * 4 + p.slot as u32 + 1),
+                    _ => (p.slot + 1).to_string(),
+                };
+                vec![
+                    per_army[p.army.min(2) as usize].to_string(),
+                    regs.get(reg).cloned().unwrap_or_else(|| reg.to_owned()),
+                    planes.get(&key).cloned().unwrap_or(key),
+                    number,
+                    pilot_t.clone(),
+                    l.pilot.clone(),
+                ]
+            })
+            .collect();
+        let heads = vec![
+            "N".to_owned(),
+            self.s("netair.Regiment", "Regiment"),
+            self.s("netair.Plane", "Plane"),
+            self.s("netair.Number", "Number"),
+            self.s("netair.Position", "Position"),
+            self.s("netair.Player", "Player"),
+        ];
+        if let Some(i) = self.table(
+            3,
+            (
+                px + x1024(32.0),
+                py + y1024(32.0),
+                x1024(960.0),
+                y1024(560.0),
+            ),
+            &[1.0, 4.0, 4.0, 4.0, 4.0, 4.0],
+            &heads,
+            &rows,
+            sel,
+        ) {
+            if places[i].pilot.is_empty() {
+                if let Some(l) = self.net_lobby.as_mut() {
+                    l.sel = Some(i);
+                }
+            }
+        }
+        self.sep1024(px, py, w, h, [32.0, 624.0, 924.0, 2.5]);
+        let m = self.hud.line_height() * self.fs * 2.0;
+        for (x, wd, k, d) in [
+            (15.0, 140.0, "netair.Brief", "Back"),
+            (427.0, 170.0, "netair.Fly", "Fly"),
+            (680.0, 176.0, "netair.Arming", "Arming"),
+        ] {
+            let t = self.s(k, d);
+            self.label(px + x1024(x), py + y1024(633.0), x1024(wd), m, 1, &t, gray);
+        }
+        let size = 48.0 * h / 768.0;
+        let back = self.lamp(px + x1024(85.0), py + y1024(689.0), size, 96.0, true);
+        let chosen = sel.filter(|&i| places.get(i).is_some_and(|l| l.pilot.is_empty()));
+        let fly = self.lamp(
+            px + x1024(512.0),
+            py + y1024(689.0),
+            size,
+            192.0,
+            chosen.is_some(),
+        );
+        self.lamp(px + x1024(768.0), py + y1024(689.0), size, 48.0, false);
+        if back || self.keys.contains(&KeyCode::Escape) {
+            self.net_lobby = None;
+            self.screen = Screen::NetJoin;
+        } else if fly {
+            if let Some(i) = chosen {
+                let p = places[i].place.clone();
+                self.net_join_go(Some((p.wing, p.slot)));
+            }
+        }
     }
 
     /// The LAN search's layout of `GUINetNewClient`: the servers that answered in a table,
@@ -603,7 +806,7 @@ impl Menu {
         );
         let mut pw = std::mem::take(&mut self.net_password);
         self.text_field(
-            3,
+            4,
             px + x1024(640.0),
             py + y1024(32.0),
             x1024(192.0),

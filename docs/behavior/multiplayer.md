@@ -24,14 +24,18 @@ host's callsign as the server name, the co-op flag when hosting co-op, and the p
 A host on this protocol with a mission that is not a dogfight (`--host <port> --mission <m>`, and
 `--coop-wing <flight>` for co-op missions, which name no player flight; without it the mission's
 player flight, else its first wing) hosts co-op: the mission's AI aircraft fly on the host only,
-and joining pilots take the places of the host's flight.
+and joining pilots take places in its flights.
 
-- The places other than the host's are free at the start, in order. A joining pilot is given the
-  first free one in its welcome's options (`--coop-slot k --coop-host-slot h`, besides the host's
-  own options, `--coop-wing` included) and flies the flight's aircraft from that place's start
-  (the place's start as the mission sets its AI up: in the takeoff queue, or in the air in
-  formation). A pilot leaving frees its place; its aircraft is taken away. With no place free, a
-  pilot joins as in a dogfight.
+- The places (as the original's `GUINetAircraft` lists them): the red flights, then the blue, in
+  the mission's order, each aircraft of the flights that start at once (no `StartTime` above 0),
+  are not `OnlyAI` and have a cockpit. The host's own place is among them, taken.
+- A joining pilot may name a place in its hello (flight and number, as the lobby below chose
+  it). It is given that place when free, else the first free place of the host's flight; its
+  welcome's options carry it (`--coop-wing w --coop-slot k`, replacing the host's own
+  `--coop-wing`, and the host's place, `--coop-host-wing hw --coop-host-slot h`). It flies the
+  place's aircraft, on its side, from that place's start (as the mission sets its AI up: in the
+  takeoff queue, or in the air in formation). A pilot leaving frees its place; its aircraft is
+  taken away. With no place free, a pilot joins as in a dogfight.
 - The host flies the place's aircraft no more: it is that pilot's, seen by the host's AI where
   the pilot's states put it (attacked, escorted, led), and not drawn or hit as an AI aircraft (the
   pilot's own aircraft is).
@@ -49,7 +53,28 @@ and joining pilots take the places of the host's flight.
 | 10 AI damage | AI id (u32), chunk, levels | client → host |
 | 11 credit | AI index (u32), score type (u32), points (f64), friendly points (f64), enemy (u8), killer (u8: 1 the receiver), assister (u8: 0 none, 1 the receiver, 2 someone else), victim branch | host → that client, twice |
 | 12 ground unit lost | column (u16), unit (u16) | a client's kill → host; host → all, twice |
+| 13 lobby question | (nothing) | anyone → host, no hello needed |
+| 14 lobby | count (u16), then per place: flight, number (u8), aircraft class, army (u8), pilot's name (empty when free) | host → the asker |
 
+The hello (1) gains, after the army, the place asked for: the flight's name and the number (u8);
+an empty name or none asks for no place.
+
+### Lobby
+
+The menu's Join first asks the server for its lobby (13, each second). An OpenIL2 co-op host
+answers within 1.2 s and the lobby screen opens; any other server (the original's, an OpenIL2
+dogfight) does not, and the pilot joins as before.
+
+The lobby screen is the original's `GUINetAircraft` layout: on the 1024×768 grid a table at
+32,32 (960×560) with the columns N, Squadron, Plane, Number, Position, Player (widths 1:4:4:4:4:4;
+N counts per side; the squadron is its `i18n/regShort` name, the plane its `i18n/plane` name, the
+number the flight's place number, 16 × squadron + 4 × flight + place + 1; Position is Pilot), a
+separator at 32,624, and lamps Brief (85,689), Fly (512,689) and Arming (768,689) with their
+labels above. A click picks a free place; Fly (lit once one is picked) joins asking for it; Brief
+or Esc returns to Join. Not done: the original's other crew positions (gunners), its colouring of
+N by side and its aircraft number from the paint scheme, the arming button (the pilot's arming
+comes from its own settings), and the server's briefing before the lobby
+(`GUINetServerCBrief`/`GUINetClientCBrief`).
 The pilot message (3) gains, in co-op, the flight's name and the pilot's place (u8) after the
 army; readers that do not know them ignore the rest.
 
@@ -65,8 +90,7 @@ each client with a part a credit, which it scores as its own kill or share (each
 A client's AI copies follow the host and score nothing themselves. Ground units: each client's
 weapons destroy units of its own copy and score them there; it tells the host, which destroys its
 unit (counted as that client's) and tells everyone of every unit lost, so that all copies agree.
-Not done: the original's co-op lobby (`GUINetServerCBrief`), and co-op over the original's
-protocol.
+Not done: co-op over the original's protocol.
 
 Messages (first byte the type, then fields as in the track format, `docs/formats/track.md`):
 

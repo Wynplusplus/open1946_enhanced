@@ -1370,10 +1370,15 @@ impl Traffic {
 
     /// The AI aircraft at place `slot` of the player's flight.
     pub fn coop_slot_index(&self, slot: usize) -> Option<usize> {
-        let w = self.player_wing.as_deref()?;
+        let w = self.player_wing.clone()?;
+        self.coop_place_index(&w, slot)
+    }
+
+    /// The AI aircraft at place `slot` of flight `wing`.
+    pub fn coop_place_index(&self, wing: &str, slot: usize) -> Option<usize> {
         self.planes
             .iter()
-            .position(|p| p.wing == w && p.slot == slot)
+            .position(|p| p.wing == wing && p.slot == slot)
     }
 
     /// A pilot left: its aircraft is taken away.

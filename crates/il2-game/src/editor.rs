@@ -542,7 +542,7 @@ impl Menu {
         if self.editor.is_none() {
             self.editor = Some(Editor::new(&self.vfs, &self.root));
         }
-        self.scroll = [0; 3];
+        self.scroll = [0; 5];
         self.screen = Screen::Builder;
     }
 
