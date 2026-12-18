@@ -2681,7 +2681,15 @@ impl Menu {
             ];
             self.hud.text_sized(x, q[1] - th, &n.text, fs, col);
         }
-        // The front line.
+        // The grid, then the front line.
+        crate::pad::grid(
+            &mut self.hud,
+            (vx, vy),
+            1.0 / mpp,
+            [r[0] as f64, r[1] as f64, bw, bh],
+            r,
+            (h / 768.0 * 0.5) as f32,
+        );
         crate::pad::front_tiles(
             &mut self.hud,
             &b.front,
@@ -2766,7 +2774,7 @@ impl Menu {
                 continue;
             }
             let (tx, ty) = (q[0] + ox as f32, q[1] - oy as f32);
-            let mut put = |row: f32, t: &str, hud: &mut crate::hud::Hud| {
+            let put = |row: f32, t: &str, hud: &mut crate::hud::Hud| {
                 let y = ty + row * 12.0 * h / 768.0 - lh;
                 if tx >= r[0] && y >= r[1] && tx <= r[2] && y + lh <= r[3] {
                     hud.text_sized(tx, y, t, self.fs, black);

@@ -531,7 +531,9 @@ The map:
   (`i18n/technics` of both halves of `Vehicles.Name`), a flight by its class's
   `iconFar_shortClassName`; bridges name nothing.
 
-Not ported: the briefing map's grid and its square labels.
+- The grid as on the map pad (`drawGrid2D`), after the place names and before the front line.
+
+Not ported: the grid squares' letter and number labels (`SquareLabels`).
 
 ## Debriefing
 After a flight started from the briefing, the runtime's statistics screen (`GUISingleStat`)

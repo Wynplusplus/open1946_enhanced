@@ -345,47 +345,9 @@ impl Pad {
                 hud.image("map2d", src, a[0], a[1], c[0], c[1], [0.9, 0.9, 0.9, 1.0]);
             }
         }
-        // The grid (`drawGrid2D`): a step of 100 km, 10 km… down to 1 km, the most whose three
-        // cells still fit the shorter side; every tenth line lighter, labelled in km.
-        let short = r[2].min(r[3]) / s;
-        let mut step = 100_000.0;
-        for _ in 0..5 {
-            if step * 3.0 <= short {
-                break;
-            }
-            step /= 10.0;
-        }
-        let (wx0, wy1) = self.world_at(w, h, r[0], r[1]);
-        let (wx1, wy0) = self.world_at(w, h, r[0] + r[2], r[1] + r[3]);
+        // The grid (`drawGrid2D`).
+        grid(hud, self.centre, s, r, rr, (h / 768.0 * 0.5) as f32);
         let fs = (h / 768.0 * 0.5) as f32;
-        let mut x = (wx0 / step).floor() * step;
-        while x <= wx1 {
-            let n = (x / step).round() as i64;
-            let major = n % 10 == 0;
-            let g = if major { 0.75 } else { 0.5 };
-            let p = to(x, 0.0)[0];
-            if p >= rr[0] && p <= rr[2] {
-                hud.line([p, rr[1]], [p, rr[3]], 1.0, [g, g, g, 1.0]);
-                if major && x > 0.0 {
-                    hud.text_sized(p + 2.0, rr[3] - 14.0, &km(x), fs, [0.75, 0.75, 0.75, 1.0]);
-                }
-            }
-            x += step;
-        }
-        let mut y = (wy0 / step).floor() * step;
-        while y <= wy1 {
-            let n = (y / step).round() as i64;
-            let major = n % 10 == 0;
-            let g = if major { 0.75 } else { 0.5 };
-            let p = to(0.0, y)[1];
-            if p >= rr[1] && p <= rr[3] {
-                hud.line([rr[0], p], [rr[2], p], 1.0, [g, g, g, 1.0]);
-                if major && y > 0.0 {
-                    hud.text_sized(rr[0] + 2.0, p - 14.0, &km(y), fs, [0.75, 0.75, 0.75, 1.0]);
-                }
-            }
-            y += step;
-        }
         self.draw_front(hud, w, h, rr);
         let isz = (32.0 * w / 1024.0 * (4.0 / 3.0) / (w / h)) as f32 * 0.75;
         // Airfields (`drawAirports`): the own side's in its colour, the others white.
@@ -678,6 +640,59 @@ pub fn front_tiles(
                 }
             }
         }
+    }
+}
+
+/// The map grid (`drawGrid2D`) in a view: `centre` (metres) at the middle of `r` (x, y, width,
+/// height in pixels), `s` pixels per metre, drawn inside `rr`, labels at font scale `fs`. A step
+/// of 100 km, 10 km… down to 1 km, the most whose three cells still fit the shorter side; every
+/// tenth line lighter, labelled in km.
+pub fn grid(hud: &mut Hud, centre: (f64, f64), s: f64, r: [f64; 4], rr: [f32; 4], fs: f32) {
+    // The grid (`drawGrid2D`): a step of 100 km, 10 km… down to 1 km, the most whose three
+    // cells still fit the shorter side; every tenth line lighter, labelled in km.
+    let short = r[2].min(r[3]) / s;
+    let mut step = 100_000.0;
+    for _ in 0..5 {
+        if step * 3.0 <= short {
+            break;
+        }
+        step /= 10.0;
+    }
+    let (wx0, wy1) = (centre.0 - r[2] / 2.0 / s, centre.1 + r[3] / 2.0 / s);
+    let (wx1, wy0) = (centre.0 + r[2] / 2.0 / s, centre.1 - r[3] / 2.0 / s);
+    let to = |x: f64, y: f64| -> [f32; 2] {
+        [
+            (r[0] + r[2] / 2.0 + (x - centre.0) * s) as f32,
+            (r[1] + r[3] / 2.0 - (y - centre.1) * s) as f32,
+        ]
+    };
+    let mut x = (wx0 / step).floor() * step;
+    while x <= wx1 {
+        let n = (x / step).round() as i64;
+        let major = n % 10 == 0;
+        let g = if major { 0.75 } else { 0.5 };
+        let p = to(x, 0.0)[0];
+        if p >= rr[0] && p <= rr[2] {
+            hud.line([p, rr[1]], [p, rr[3]], 1.0, [g, g, g, 1.0]);
+            if major && x > 0.0 {
+                hud.text_sized(p + 2.0, rr[3] - 14.0, &km(x), fs, [0.75, 0.75, 0.75, 1.0]);
+            }
+        }
+        x += step;
+    }
+    let mut y = (wy0 / step).floor() * step;
+    while y <= wy1 {
+        let n = (y / step).round() as i64;
+        let major = n % 10 == 0;
+        let g = if major { 0.75 } else { 0.5 };
+        let p = to(0.0, y)[1];
+        if p >= rr[1] && p <= rr[3] {
+            hud.line([rr[0], p], [rr[2], p], 1.0, [g, g, g, 1.0]);
+            if major && y > 0.0 {
+                hud.text_sized(rr[0] + 2.0, p - 14.0, &km(y), fs, [0.75, 0.75, 0.75, 1.0]);
+            }
+        }
+        y += step;
     }
 }
 
