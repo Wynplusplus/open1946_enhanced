@@ -2,7 +2,8 @@
 //! "Multiplay"): join a game by address or host one on a dogfight mission, launched as flights
 //! with `--join` / `--host` (docs/behavior/multiplayer.md).
 
-use super::{Menu, Screen};
+use super::{language, properties_file, Menu, Screen};
+use std::path::Path;
 use winit::keyboard::KeyCode;
 
 /// The LAN search (`GUINetNewClient` Search): an `rinfo` broadcast to port 21000 each second
@@ -83,6 +84,8 @@ pub(super) struct Lobby {
     /// The places, once the host answered; the chosen row.
     pub places: Option<Vec<crate::net::LobbyPlace>>,
     pub sel: Option<usize>,
+    /// The mission, as the host named it (empty when it did not).
+    pub mission: String,
 }
 
 impl Lobby {
@@ -96,6 +99,7 @@ impl Lobby {
             next: 0.0,
             places: None,
             sel: None,
+            mission: String::new(),
         })
     }
 
@@ -113,8 +117,9 @@ impl Lobby {
         }
         let mut buf = [0u8; 16384];
         while let Ok((n, _)) = self.sock.recv_from(&mut buf) {
-            if let Some(p) = crate::net::parse_lobby(&buf[..n]) {
+            if let Some((p, m)) = crate::net::parse_lobby(&buf[..n]) {
                 self.places = Some(p);
+                self.mission = m;
             }
         }
     }
@@ -465,21 +470,63 @@ impl Menu {
             return;
         };
         l.poll();
-        if self.screen == Screen::NetLobby {
+        if self.screen == Screen::NetLobby
+            || (self.screen == Screen::Briefing && self.brief.as_ref().is_some_and(|b| b.net))
+        {
             return;
         }
         if l.places.is_some() {
             l.sel = None;
-            self.screen = Screen::NetLobby;
+            // `GUINetClientCBrief`: the server's briefing first, when we have its mission.
+            if !self.open_net_briefing() {
+                self.screen = Screen::NetLobby;
+            }
         } else if l.age() > 1.2 {
             self.net_lobby = None;
             self.net_join_go(None);
         }
     }
 
+    /// The co-op server's briefing (`GUINetClientCBrief`), as the side of the place picked reads
+    /// it (before one is picked, the text for none). False when the mission is not at hand.
+    pub(super) fn open_net_briefing(&mut self) -> bool {
+        let Some(l) = self.net_lobby.as_ref() else {
+            return false;
+        };
+        let mut mission = l.mission.clone();
+        // A path from another machine: the same mission under our own `Missions/`.
+        if !Path::new(&mission).is_file() && !self.root.join(&mission).is_file() {
+            match mission.find("Missions/") {
+                Some(k) if self.root.join(&mission[k..]).is_file() => {
+                    mission = mission[k..].to_owned()
+                }
+                _ => return false,
+            }
+        }
+        let army = l
+            .sel
+            .and_then(|i| l.places.as_ref()?.get(i))
+            .map_or(0, |p| p.place.army);
+        let props = properties_file(
+            &self.root.join(mission.trim_end_matches(".mis")),
+            &language(),
+        );
+        let text = props.get("Description").cloned().unwrap_or_default();
+        // Split for our side before the briefing splits it for the mission's player.
+        let text = crate::briefing::army_text(&text, army);
+        self.open_briefing(&mission, text, false);
+        if let Some(b) = self.brief.as_mut() {
+            b.net = true;
+            if army != 0 {
+                b.army = army;
+            }
+        }
+        true
+    }
+
     /// Over the original's protocol: original servers and OpenIL2's hosted games alike, with
     /// the co-op place chosen in the lobby.
-    fn net_join_go(&mut self, place: Option<(String, usize)>) {
+    pub(super) fn net_join_go(&mut self, place: Option<(String, usize)>) {
         let addr = self.net_join_addr();
         let name = self.roster.pilot().callsign.clone();
         let mut args = vec![
@@ -616,7 +663,7 @@ impl Menu {
         self.sep1024(px, py, w, h, [32.0, 624.0, 924.0, 2.5]);
         let m = self.hud.line_height() * self.fs * 2.0;
         for (x, wd, k, d) in [
-            (15.0, 140.0, "netair.Brief", "Back"),
+            (15.0, 140.0, "netair.Brief", "Brief"),
             (427.0, 170.0, "netair.Fly", "Fly"),
             (680.0, 176.0, "netair.Arming", "Arming"),
         ] {
@@ -648,8 +695,11 @@ impl Menu {
             }
         }
         if back || self.keys.contains(&KeyCode::Escape) {
-            self.net_lobby = None;
-            self.screen = Screen::NetJoin;
+            // Back to the server's briefing; without its mission, to Join.
+            if !self.open_net_briefing() {
+                self.net_lobby = None;
+                self.screen = Screen::NetJoin;
+            }
         } else if fly {
             if let Some(i) = chosen {
                 let p = places[i].place.clone();

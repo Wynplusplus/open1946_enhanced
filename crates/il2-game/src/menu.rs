@@ -2275,6 +2275,8 @@ impl Menu {
     /// Shows the briefing of `mission` (as `--mission` takes it).
     fn open_briefing(&mut self, mission: &str, text: String, career: bool) {
         let mut b = crate::briefing::load(&self.vfs, &self.root, mission, text, career, MAP2D);
+        // The player's side's part of the text.
+        b.text = crate::briefing::army_text(&b.text, b.army);
         self.brief_extras(&mut b);
         if let Some(img) = &b.image {
             self.hud.blit_image("map2d", img);
@@ -2575,16 +2577,29 @@ impl Menu {
             self.sep1024(px, py, w, h, r);
         }
         let dgen = b.dgen;
+        let net = b.net;
         let (k0, d0, k1, d1) = if dgen {
             ("brief.MainMenu", "Main Menu", "brief.Roster", "Roster")
+        } else if net {
+            (
+                "brief.Disconnect",
+                "Disconnect",
+                "brief.Difficulty",
+                "Difficulty",
+            )
         } else {
             ("brief.Back", "Back", "brief.Difficulty", "Difficulty")
         };
+        let (x0, w0, k3, d3) = if net {
+            (5.0, 160.0, "brief.Aircraft", "Aircraft")
+        } else {
+            (0.0, 170.0, "brief.Arming", "Arming")
+        };
         for (x, wd, k, d) in [
-            (0.0, 170.0, k0, d0),
+            (x0, w0, k0, d0),
             (194.0, 208.0, k1, d1),
             (427.0, 170.0, "brief.Fly", "Fly"),
-            (680.0, 176.0, "brief.Arming", "Arming"),
+            (680.0, 176.0, k3, d3),
         ] {
             let t = self.s(k, d);
             self.label(
@@ -2599,7 +2614,9 @@ impl Menu {
         }
         let size = 48.0 * h / 768.0;
         let back = self.lamp(px + x1024(85.0), py + y1024(689.0), size, 96.0, true);
-        let second = self.lamp(px + x1024(298.0), py + y1024(689.0), size, 48.0, true);
+        // A co-op client's Difficulty shows the server's settings, which OpenIL2's lobby does not
+        // carry: dark.
+        let second = self.lamp(px + x1024(298.0), py + y1024(689.0), size, 48.0, !net);
         let fly = self.lamp(px + x1024(512.0), py + y1024(689.0), size, 192.0, true);
         let arming = self.lamp(px + x1024(768.0), py + y1024(689.0), size, 48.0, true);
         // The map.
@@ -2939,6 +2956,24 @@ impl Menu {
                 .map_or(b.mission.clone(), |p| p.display().to_string()),
         );
         self.brief = Some(b);
+        if net {
+            // `GUINetClientCBrief`: Disconnect, Aircraft (the lobby), Fly with the place picked
+            // (else the lobby).
+            let picked = self.net_lobby.as_ref().and_then(|l| {
+                let p = &l.places.as_ref()?.get(l.sel?)?.place;
+                Some((p.wing.clone(), p.slot))
+            });
+            if back || self.keys.contains(&KeyCode::Escape) {
+                self.net_lobby = None;
+                self.brief = None;
+                self.screen = Screen::NetJoin;
+            } else if arming || (fly && picked.is_none()) {
+                self.screen = Screen::NetLobby;
+            } else if fly {
+                self.net_join_go(picked);
+            }
+            return;
+        }
         if arming {
             self.open_arming(Screen::Briefing);
         }
@@ -6173,9 +6208,10 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
             menu.net_search = net_screen::LanSearch::start();
             Screen::NetJoin
         }
-        "net-lobby" => {
+        "net-lobby" | "net-brief" => {
             // A co-op host's places, made up: a red flight of four (the host and one pilot in
-            // it), a blue pair.
+            // it), a blue pair. `net-brief`: the server's briefing of a co-op mission for the
+            // red place picked.
             let mut l = net_screen::Lobby::ask("127.0.0.1:9").expect("socket");
             let place = |wing: &str, slot, class: &str, army| crate::net::Place {
                 wing: wing.into(),
@@ -6198,8 +6234,13 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
             }
             l.places = Some(v);
             l.sel = Some(1);
+            l.mission = "Missions/Net/coop/1/IBCo-op1-GulfEscort.mis".into();
             menu.net_lobby = Some(l);
-            Screen::NetLobby
+            if screen == "net-brief" && menu.open_net_briefing() {
+                Screen::Briefing
+            } else {
+                Screen::NetLobby
+            }
         }
         "arming-looks" => {
             // A P-51D of a US squadron: Pilot and Noseart lists.

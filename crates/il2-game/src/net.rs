@@ -40,8 +40,9 @@ pub fn lobby_request() -> Vec<u8> {
     vec![LOBBY_Q]
 }
 
-/// Reads a lobby answer: the places with their pilots.
-pub fn parse_lobby(data: &[u8]) -> Option<Vec<LobbyPlace>> {
+/// Reads a lobby answer: the places with their pilots, and the mission (empty when the host
+/// does not say).
+pub fn parse_lobby(data: &[u8]) -> Option<(Vec<LobbyPlace>, String)> {
     if data.first() != Some(&LOBBY) {
         return None;
     }
@@ -59,10 +60,11 @@ pub fn parse_lobby(data: &[u8]) -> Option<Vec<LobbyPlace>> {
             pilot: r.str()?,
         });
     }
-    Some(out)
+    let mission = r.str().unwrap_or_default();
+    Some((out, mission))
 }
 
-fn lobby_answer(list: &[LobbyPlace]) -> Vec<u8> {
+fn lobby_answer(list: &[LobbyPlace], mission: &str) -> Vec<u8> {
     packet(LOBBY, |w| {
         w.u16(list.len());
         for l in list {
@@ -72,6 +74,7 @@ fn lobby_answer(list: &[LobbyPlace]) -> Vec<u8> {
             w.u8(l.place.army);
             w.str(&l.pilot);
         }
+        w.str(mission);
     })
 }
 
@@ -535,7 +538,16 @@ impl Net {
             }
             if data[0] == LOBBY_Q {
                 if matches!(self.role, Role::Host { .. }) && self.coop.is_some() {
-                    let a = lobby_answer(&self.lobby());
+                    let mission = match &self.role {
+                        Role::Host { options, .. } => options
+                            .iter()
+                            .position(|o| o == "--mission")
+                            .and_then(|k| options.get(k + 1))
+                            .cloned()
+                            .unwrap_or_default(),
+                        _ => String::new(),
+                    };
+                    let a = lobby_answer(&self.lobby(), &mission);
                     if let Some(s) = &self.socket {
                         let _ = s.send_to(&a, from);
                     }
@@ -1608,7 +1620,8 @@ mod lobby_tests {
                 pilot: String::new(),
             },
         ];
-        assert_eq!(parse_lobby(&lobby_answer(&list)), Some(list));
+        let m = "Missions/Net/coop/1/a.mis".to_owned();
+        assert_eq!(parse_lobby(&lobby_answer(&list, &m)), Some((list, m)));
         assert_eq!(parse_lobby(&lobby_request()), None);
     }
 }

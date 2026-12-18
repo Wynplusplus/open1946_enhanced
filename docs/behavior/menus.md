@@ -97,7 +97,11 @@ pressed picture while the pointer is over it.
 ## Single missions
 `Missions/Single/<country>/<aircraft>/*.mis`, three lists (country, aircraft, mission). Each
 mission's `<name>.properties` (or `<name>_<lang>.properties`, Java properties in ISO-8859-1)
-gives `Name`, `Short` and `Description`. The description is shown as the briefing.
+gives `Name`, `Short` and `Description`. The description is shown as the briefing, as the player's
+side reads it (`prepareTextDescriptionArmy`): text outside `<ARMY …>…</ARMY>` blocks is kept; of
+the blocks only the one whose tag names the side (after `<ARMY` and any spaces, `NONE>`, `RED>` or
+`BLUE>` in capitals) is kept, without a line break straight after the tag; a line break straight
+after `</ARMY>` goes too, and a block without its end runs to the end of the text.
 
 ## Quick Mission Builder
 The runtime's `GUIQuick`, ported.

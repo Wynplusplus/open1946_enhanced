@@ -145,6 +145,9 @@ pub struct Brief {
     pub career: bool,
     /// A dynamic campaign sortie (`GUIDGenBriefing`: Main Menu and Roster buttons).
     pub dgen: bool,
+    /// A co-op server's briefing before the lobby (`GUINetClientCBrief`: Disconnect, Fly,
+    /// Aircraft).
+    pub net: bool,
     pub text: String,
     /// The world's size, metres.
     pub world: (f64, f64),
@@ -250,6 +253,40 @@ pub fn targets(m: &Mission) -> Vec<Target> {
 
 /// Reads the mission at `path` (as `--mission` takes it, relative to the install or absolute)
 /// for the briefing; `fit` is the atlas place's size.
+/// The description as side `army` (0 none, 1 red, 2 blue) reads it
+/// (`prepareTextDescriptionArmy`): text outside `<ARMY …>…</ARMY>` blocks is kept; of the blocks,
+/// only the one whose tag names the side (`<ARMY RED>`, after any spaces, in capitals) is kept,
+/// without the line break straight after the tag; a line break straight after `</ARMY>` goes too.
+/// A block without its end runs to the end of the text.
+pub fn army_text(text: &str, army: u8) -> String {
+    let name = match army {
+        1 => "RED>",
+        2 => "BLUE>",
+        _ => "NONE>",
+    };
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(k) = rest.find("<ARMY") {
+        out.push_str(&rest[..k]);
+        let block = &rest[k + "<ARMY".len()..];
+        let end = block.find("</ARMY>");
+        let inner = &block[..end.unwrap_or(block.len())];
+        let tag = inner.trim_start_matches(' ');
+        if let Some(body) = tag.strip_prefix(name) {
+            out.push_str(body.strip_prefix('\n').unwrap_or(body));
+        }
+        rest = match end {
+            Some(e) => {
+                let after = &block[e + "</ARMY>".len()..];
+                after.strip_prefix('\n').unwrap_or(after)
+            }
+            None => "",
+        };
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn load(vfs: &Vfs, root: &Path, path: &str, text: String, career: bool, fit: u32) -> Brief {
     let file = if Path::new(path).is_absolute() {
         Path::new(path).to_path_buf()
@@ -278,6 +315,7 @@ pub fn load(vfs: &Vfs, root: &Path, path: &str, text: String, career: bool, fit:
         mission: path.to_owned(),
         career,
         dgen: false,
+        net: false,
         text,
         world,
         image,
@@ -450,6 +488,17 @@ pub fn clip(a: [f32; 2], b: [f32; 2], r: [f32; 4]) -> Option<([f32; 2], [f32; 2]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_by_side() {
+        let t = "Intro\n<ARMY NONE>Pick a plane.</ARMY>\n<ARMY  RED>\nRed orders\n</ARMY>\n<ARMY BLUE>Blue orders</ARMY>\nEnd";
+        assert_eq!(army_text(t, 0), "Intro\nPick a plane.End");
+        assert_eq!(army_text(t, 1), "Intro\nRed orders\nEnd");
+        assert_eq!(army_text(t, 2), "Intro\nBlue ordersEnd");
+        assert_eq!(army_text("No tags", 1), "No tags");
+        assert_eq!(army_text("A<ARMY RED>open", 1), "Aopen");
+        assert_eq!(army_text("A<ARMY RED>open", 2), "A");
+    }
 
     #[test]
     fn route_and_targets() {

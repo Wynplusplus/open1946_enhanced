@@ -54,7 +54,7 @@ and joining pilots take places in its flights.
 | 11 credit | AI index (u32), score type (u32), points (f64), friendly points (f64), enemy (u8), killer (u8: 1 the receiver), assister (u8: 0 none, 1 the receiver, 2 someone else), victim branch | host → that client, twice |
 | 12 ground unit lost | column (u16), unit (u16) | a client's kill → host; host → all, twice |
 | 13 lobby question | (nothing) | anyone → host, no hello needed |
-| 14 lobby | count (u16), then per place: flight, number (u8), aircraft class, army (u8), pilot's name (empty when free) | host → the asker |
+| 14 lobby | count (u16), then per place: flight, number (u8), aircraft class, army (u8), pilot's name (empty when free); then the mission as the host's `--mission` names it (OpenIL2's addition; may be missing) | host → the asker |
 
 The hello (1) gains, after the army, the place asked for: the flight's name and the number (u8);
 an empty name or none asks for no place.
@@ -62,8 +62,17 @@ an empty name or none asks for no place.
 ### Lobby
 
 The menu's Join first asks the server for its lobby (13, each second). An OpenIL2 co-op host
-answers within 1.2 s and the lobby screen opens; any other server (the original's, an OpenIL2
+answers within 1.2 s and the server's briefing opens; any other server (the original's, an OpenIL2
 dogfight) does not, and the pilot joins as before.
+
+The server's briefing (`GUINetClientCBrief`) is the briefing screen (menus.md) of the mission the
+lobby names, found as given or, from another machine, from its `Missions/` part on under our own
+install (without it, the lobby opens straight away). Its text is the side's part of the mission's
+description (docs/behavior/menus.md: `<ARMY …>` blocks) for the side of the place picked, the
+part for none (`<ARMY NONE>`, "choose your plane…") before one is. Its buttons: Disconnect (5,633,
+160 wide; back to Join), Difficulty (the server's settings in the original; OpenIL2's lobby does not
+carry them, so its lamp is dark), Fly (flies the place picked, or opens the lobby without one) and
+Aircraft (680,633, 176 wide; lamp at 768,689), which opens the lobby.
 
 The lobby screen is the original's `GUINetAircraft` layout: on the 1024×768 grid a table at
 32,32 (960×560) with the columns N, Squadron, Plane, Number, Position, Player (widths 1:4:4:4:4:4;
@@ -71,10 +80,10 @@ N counts per side; the squadron is its `i18n/regShort` name, the plane its `i18n
 number the flight's place number, 16 × squadron + 4 × flight + place + 1; Position is Pilot), a
 separator at 32,624, and lamps Brief (85,689), Fly (512,689) and Arming (768,689) with their
 labels above. A click picks a free place; Fly (lit once one is picked) joins asking for it; Brief
-or Esc returns to Join. Arming opens the arming screen for the picked place (`arming.md`, state 3).
+or Esc returns to the server's briefing. Arming opens the arming screen for the picked place (`arming.md`, state 3).
 Not done: the original's other crew positions (gunners), its colouring of N by side and its
-aircraft number from the paint scheme, and the server's briefing before the lobby
-(`GUINetServerCBrief`/`GUINetClientCBrief`).
+aircraft number from the paint scheme, and the host's own briefing screen before it flies
+(`GUINetServerCBrief`).
 The pilot message (3) gains, in co-op, the flight's name and the pilot's place (u8) after the
 army; readers that do not know them ignore the rest.
 
