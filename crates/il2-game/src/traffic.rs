@@ -160,6 +160,8 @@ pub struct Traffic {
     /// out again every minute.
     sky: (f64, (u32, u32, u32), f64),
     light: crate::vis::Light,
+    /// The clouds, when drawn (the difficulty's Clouds), for sight.
+    pub cloud_sky: Option<std::sync::Arc<crate::clouds::Sky>>,
     light_t: f64,
     /// What the player's aircraft shows: smoke or fire, fire or gunfire, gunfire.
     pub player_look: (bool, bool, bool),
@@ -307,6 +309,7 @@ impl Traffic {
             opened: Default::default(),
             clouds: (0, 1000.0),
             sky: (12.0, (1943, 6, 15), 50.0),
+            cloud_sky: None,
             light: crate::vis::Light::new(12.0, (1943, 6, 15), 50.0, 0, 1000.0),
             light_t: 0.0,
             out_num: HashMap::new(),
@@ -596,6 +599,7 @@ impl Traffic {
             opened: Default::default(),
             clouds: (0, 1000.0),
             sky: (12.0, (1943, 6, 15), 50.0),
+            cloud_sky: None,
             light: crate::vis::Light::new(12.0, (1943, 6, 15), 50.0, 0, 1000.0),
             light_t: 0.0,
             out_num: HashMap::new(),
@@ -1280,6 +1284,21 @@ impl Traffic {
             .any(|p| !p.removed && (p.sim.pos - ahead).length() < 70.0)
     }
 
+    /// Complex Engine Management on or off: whether the AI's radiators work themselves
+    /// (`isSelectionAllowsAutoRadiator`). Without it every radiator is automatic; with it those
+    /// with a thermostat, a type 7 governor, or a type 8 one on an inline engine.
+    pub fn set_complex_engines(&mut self, cem: bool) {
+        use il2_fm::engine::RadiatorMode as R;
+        for p in &mut self.planes {
+            p.man.auto_radiator = !cem
+                || p.sim.ac.engines.iter().any(|e| {
+                    matches!(e.radiator_mode, R::OilThermostat | R::WaterThermostat)
+                        || e.governor == 7
+                        || (e.governor == 8 && !e.radial)
+                });
+        }
+    }
+
     /// Drop Tanks: the aircraft of `set` let their external fuel tanks go. Per aircraft:
     /// whether it had any.
     pub fn drop_tanks_set(&mut self, set: &[usize]) -> Vec<(usize, bool)> {
@@ -1789,6 +1808,7 @@ impl Traffic {
                     &seen_t,
                     roll,
                     &self.light,
+                    self.cloud_sky.as_deref(),
                 ) && !ray_hits(field, p.sim.pos, t.pos)
                 {
                     candidates.push((n, (*t).clone(), w.to_owned()));
@@ -2369,6 +2389,7 @@ impl Traffic {
                         .as_ref()
                         .map_or(0.0, |w| (DVec3::new(w.x, w.y, w.z) - p.sim.pos).length()),
                     light: &self.light,
+                    sky: self.cloud_sky.as_deref(),
                     out_num: self.out_num.get(&p.wing).copied().unwrap_or(0),
                     conv_points: self.conv.get(&p.wing),
                     others: &others,
@@ -2601,6 +2622,8 @@ impl Traffic {
                     }
                     _ => glam::DVec3::ZERO,
                 };
+                // Overheating harms only the player's engines (`Motor.updateRadiator`).
+                p.sim.engine_overheat = false;
                 p.sim.tick(&inputs, &crate::ground::Surface(field, ships));
             }
             // A kamikaze explodes with its load on the ship it reaches, or where it strikes
@@ -2659,6 +2682,7 @@ impl Traffic {
                             o.bright,
                             skill,
                             acquire,
+                            self.cloud_sky.as_deref(),
                         ) {
                             keep.push(o.id);
                         }
@@ -2768,10 +2792,13 @@ impl Traffic {
                     p.trace_t = 0.0;
                     let s = &p.sim;
                     eprintln!(
-                        "{} {:?} man {}/{:.0}s {:?} task {} lead {:?} tgt {:?} dng {:?}/{:.2} wp {} pos {:.0} {:.0} {:.0} agl {:.0} {:.0} km/h pitch {:+.1} bank {:+.0} aoa {:+.1} ct a{:+.2} e{:+.2} r{:+.2} t{:.2} fire {fire} player {:.0} m {} {}",
+                        "{} {:?} man {}/{:.0}s {:?} task {} lead {:?} tgt {:?} dng {:?}/{:.2} wp {} pos {:.0} {:.0} {:.0} agl {:.0} {:.0} km/h pitch {:+.1} bank {:+.0} aoa {:+.1} ct a{:+.2} e{:+.2} r{:+.2} t{:.2} fire {fire} oil {:.0} water {:.0} rad {:.2} player {:.0} m {} {}",
                         p.name, p.pilot.phase, p.man.get_maneuver(), p.man.mn_time, p.man.stack(), p.man.task, p.man.leader, p.man.target, p.man.danger, p.man.danger_aggressiveness, p.pilot.cur, s.pos.x, s.pos.y, s.pos.z, s.pos.z - g, s.vel.length() * 3.6,
                         (s.ori * DVec3::X).z.asin().to_degrees(), s.bank_deg(), s.aoa,
                         s.ct.aileron, s.ct.elevator, s.ct.rudder, s.ct.throttle,
+                        s.engines.first().map_or(0.0, |e| e.t_oil_out),
+                        s.engines.first().map_or(0.0, |e| e.t_water),
+                        s.engines.first().map_or(0.0, |e| e.radiator),
                         (player.0 - s.pos).length(), if player.3 { "flying" } else { "down" },
                         p.airframe.messages.join(", ")
                     );
@@ -3813,7 +3840,15 @@ impl Traffic {
                 let acquire = (!self.player_gun_seen.contains(&id))
                     .then(|| (rng.uniform(), known.is_some_and(|k| k.contains(&p.wing))));
                 let bright = looks(&p.sim.systems, p.guns.iter().any(|g| g.firing)).1;
-                if crate::vis::gunner_sees(&self.light, pos, p.sim.pos, bright, 2.0, acquire) {
+                if crate::vis::gunner_sees(
+                    &self.light,
+                    pos,
+                    p.sim.pos,
+                    bright,
+                    2.0,
+                    acquire,
+                    self.cloud_sky.as_deref(),
+                ) {
                     keep.push(id);
                 }
             }

@@ -53,5 +53,6 @@ OpenIL2 draws its own layer from that data (the native engine's rules are not po
 takes varies by square. CloudType 1–6 forms 3, 6, 9 or all 13 of the field's clouds (types 4–6
 all), darker with the type (shade 1, 0.95, 0.85, 0.75, 0.6, 0.5, brightened by 1.3 for the lit
 sprite). Each puff is a camera-facing `Cloud.mat` quad 3.2 times its radius across, so a cloud's
-puffs merge. Type 0 has none. The distant boards, cloud fog and the clouds' effect on sight and
-wind are not drawn or modelled by this layer.
+puffs merge. Type 0 has none. The same puffs hide what lies behind them from AI pilots, gunners
+and the padlock (docs/behavior/ai.md "Clouds"). The distant boards, cloud fog and the clouds' effect
+on wind are not drawn or modelled by this layer.

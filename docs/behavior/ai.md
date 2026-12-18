@@ -485,15 +485,25 @@ attacker is either:
 The pilot's danger level is then left unchanged.
 
 **Clouds.** The runtime's cloud test (`EffClouds.getVisibility`) projects the point with the
-render camera and looks it up in a 32×24 screen grid filled by the cloud renderer. It belongs
-to the renderer, and OpenIL2 draws no clouds yet, so sight is not blocked by clouds.
+render camera and looks it up in a 32×24 screen grid filled by the cloud renderer. That belongs to
+the renderer; OpenIL2 instead asks its own cloud layer (docs/behavior/weather.md "Clouds") how much
+of the line gets through: e^(−d/150 m) for the length d of the line inside puffs (each puff a ball
+1.6 times its radius). Clouds count only when drawn (the difficulty's Clouds). In
+`commonCheck`:
+- cloud within 12 km behind the target (visibility of that stretch below 1) shows it up: the
+  direction factors are those against the sky (looking down, 1 instead of 0.1), and the final
+  light range is 1.15 times longer;
+- `visCheck`: the target is hidden when the visibility from it to the pilot is at most
+  0.5 − 100·atan(half span / distance), floored at 0.
+Gunners (`visCheckTurret`) do not pick up an enemy with less than 0.05 of the view getting
+through.
 
 ### Searching for a lost target (`SEEK`, 99)
 
 Every 32 ticks a pilot in a fight (27, 6, 63, 62) checks its target. When the target is hidden
 (`isVisibilityBlockedByDarkness`), the pilot keeps the fight on the stack and starts 99. Hidden
-means night, with the target beyond the light's range (skill adding 150 m a step). Clouds
-would count too, but there are none yet.
+means night, with the target beyond the light's range (skill adding 150 m a step); clouds do not
+count here.
 
 The search gives up at once (clears the stack, 0) when the target is gone, dead or friendly, or
 the guns are empty. Otherwise:
@@ -662,7 +672,17 @@ as the runtime does); `turnToDirection`, `farTurnToDirection`, `attackTurnToDire
 `turnBaby`, `setTurn`; `doCheckGround` with `doGroundCheckFront` (the terrain ray sampled at
 16 points); `setSpeedControl` modes 1–11. In modes 1/10 OpenIL2 takes the base power as 0.6
 (the runtime uses the tail's own power for the same type) and leaves out the
-forward-acceleration term; engine overheat and radiator handling are not ported.
+forward-acceleration term.
+
+Engine heat (`getAIOverheatFactor`): the hottest engine's oil or water temperature over its critical
+value, as a fraction (−1 when cold). Past a margin by speed mode (−0.1 in mode 3, 0 in 6, 0.03 in
+9, 0.04 in 11, else −0.05) the pilot cuts the wanted power by 15 × the excess (not in mode 10). Where
+the radiators are not automatic it sets them to 0.1 + 75 × the excess (0.1 when not yet over),
+at once when that opens them, else every 1024 ticks (veterans and aces) or 2048; back under the
+margin it closes them again on that tick or at once with WEP. Radiators are automatic
+(`isSelectionAllowsAutoRadiator`) without Complex Engine Management, and with it for thermostat
+radiators, type 7 governors and type 8 on inline engines. Overheating damages only the player's
+engines (`Motor.updateRadiator`); AI engines heat and cool but take no harm from it.
 Maneuvers: 0, 2, 3, 4, 6, 7, 8, 10, 12–20, 22, 23, 27 (`fighterVsFighter`), 44, 47, 49, 56 (three
 jinking pulls), 57, 58, 60, 61, 67 (random evasion, offsets growing within 700 m),
 62 (`goodFighterVsFighter` with `boomAttack`), 74–81 (cover, cloud hide, run away, bracket,

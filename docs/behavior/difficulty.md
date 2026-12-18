@@ -115,8 +115,9 @@ What the runtime does with each flag, and what OpenIL2 does so far:
 - No Padlock: the padlock key does nothing (docs/behavior/cockpit.md "Padlock"). Done.
 - Realistic Navigation Instruments: the cockpits' instrument code reads it
   (`useRealisticNavigationInstruments`: e.g. compass repeaters showing the course to the waypoint)
-  and the map pad drops the line to the next waypoint. (The radio beacons and their keys, and the
-  orders' vectors to home and target, are not ported.)
+  and the map pad drops the line to the next waypoint. Ground control's vectors to home and target
+  only come within the radio horizon and 90 km, and late (docs/behavior/controls.md "Radio
+  orders"). (The radio beacons' keys are not ported.)
 - Clouds: on, the mission's clouds are drawn (docs/behavior/weather.md "Clouds"); off, none.
 
 ## Flight model flags (`RealFlightModel`)

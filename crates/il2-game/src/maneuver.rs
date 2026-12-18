@@ -212,6 +212,8 @@ pub struct World<'a> {
     pub way_dist: f64,
     /// Sun, moon and the light's range (`vis`).
     pub light: &'a crate::vis::Light,
+    /// The clouds, when drawn, for sight.
+    pub sky: Option<&'a crate::clouds::Sky>,
     /// The flight's `outNum` (enemy fighters over our number, from `setEnemyFighters`) and
     /// where flight-mates last saw each enemy (`convPoint`: target → place, who, ms).
     pub out_num: i32,
@@ -365,6 +367,9 @@ pub struct Maneuver {
     sin_kren: f64,
     /// `setReadyToReturn` / `setReadyToDie`: damage or fuel sends the pilot home, or down.
     pub ready_to_return: bool,
+    /// Its radiators work themselves (`isSelectionAllowsAutoRadiator`); else it sets them
+    /// against overheating.
+    pub auto_radiator: bool,
     /// Keep Ordnance (`bKeepOrdnance`): no jettisoning to fight.
     pub keep_ordnance: bool,
     /// Drop Bombs On My Command with bombs aboard (`CT.dropWithPlayer`): no bombing run of its
@@ -507,6 +512,7 @@ impl Maneuver {
             ready_to_return: false,
             keep_ordnance: false,
             drop_with_player: false,
+            auto_radiator: true,
             ready_to_die: false,
             kmax: 10.0,
             rmax: 0.0,
@@ -1343,6 +1349,57 @@ impl Maneuver {
             _ => return,
         };
         fm.ct.wep = wep;
+        // `getAIOverheatFactor`: the hottest engine's oil or water over its critical
+        // temperature, as a fraction (-1 when cold). Past the speed mode's margin the pilot
+        // throttles back by 15 × the excess and, without automatic radiators, opens them to
+        // 0.1 + 75 × the excess (at once when opening, else every 1024 or 2048 ticks by skill);
+        // below it, closes them again.
+        let heat =
+            fm.s.engines
+                .iter()
+                .zip(&fm.s.ac.engines)
+                .map(|(e, q)| {
+                    let oil = if q.t_oil_crit > 0.0 {
+                        e.t_oil_out / q.t_oil_crit - 1.0
+                    } else {
+                        -1.0
+                    };
+                    let water = if q.t_water_crit > 0.0 {
+                        e.t_water / q.t_water_crit - 1.0
+                    } else {
+                        -1.0
+                    };
+                    oil.max(water)
+                })
+                .fold(-1.0, f64::max);
+        let margin = match self.speed_mode {
+            3 => -0.1,
+            6 => 0.0,
+            9 => 0.03,
+            11 => 0.04,
+            _ => -0.05,
+        };
+        let mut p = p;
+        let every = if self.skill >= 2 { 1024 } else { 2048 };
+        let rad =
+            fm.s.engines
+                .first()
+                .and_then(|e| e.radiator_manual)
+                .unwrap_or(0.0);
+        if heat > margin {
+            if heat > 0.0 && self.speed_mode != 10 {
+                p *= 1.0 - 15.0 * heat;
+            }
+            if !self.auto_radiator {
+                let want = if heat > 0.0 { 0.1 + 75.0 * heat } else { 0.1 };
+                let every = if want > rad { 16 } else { every };
+                if self.is_tick(every, 0) {
+                    fm.s.set_radiator(Some(want.min(1.0)));
+                }
+            }
+        } else if !self.auto_radiator && rad > 0.0 && (wep || self.is_tick(every, 0)) {
+            fm.s.set_radiator(Some(0.0));
+        }
         let p = p.clamp(0.0, 1.1);
         let cur = fm.ct.throttle;
         fm.ct.throttle = if (cur - p).abs() < 0.5 * dt {
@@ -3106,6 +3163,7 @@ impl Maneuver {
             &seen,
             roll,
             world.light,
+            world.sky,
         ) && !(1..16).any(|i| {
             let p = me.lerp(t.pos, i as f64 / 16.0);
             p.z < (world.height)(p.x, p.y)

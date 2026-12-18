@@ -1796,6 +1796,27 @@ impl Game {
                 .and_then(|g| g.living().into_iter().find(|u| u.0 == n).map(|u| u.1)),
         };
         let mut lost = target.is_none() || !self.in_cockpit;
+        // `checkPadlockState` (`VisibilityChecker.computeVisibility`): the ground or a cloud in
+        // the way counts as out of sight. (The cockpit frame and other objects are not tested.)
+        if let Some(p) = target {
+            let eye = self.sim.pos;
+            // A ground unit is looked at a little above its base.
+            let p = if matches!(i, Padlocked::Ground(_)) {
+                p + DVec3::Z * 3.0
+            } else {
+                p
+            };
+            let terrain = (1..64).any(|i| {
+                let q = eye.lerp(p, i as f64 / 64.0);
+                q.z < self.field.height_at(q.x, q.y)
+            });
+            let cloud = self
+                .view
+                .clouds
+                .as_ref()
+                .is_some_and(|c| c.sky.visibility(eye, p) < 0.05);
+            lost |= terrain || cloud;
+        }
         if let Some(p) = target {
             let d = self.sim.ori.inverse() * (p - self.sim.pos).normalize_or_zero();
             let (yaw, pitch) = (d.y.atan2(d.x), d.z.clamp(-1.0, 1.0).asin());
@@ -5997,6 +6018,9 @@ fn main() {
         let pos = sim.pos + fwd * 150.0;
         traffic = traffic::Traffic::single(&vfs, &fms, class, pos, pos + fwd, sim.vel.length());
     }
+    if let Some(t) = traffic.as_mut() {
+        t.set_complex_engines(diff.has(difficulty::Flag::ComplexEManagement));
+    }
     let mut ai_specs = traffic.as_ref().map(|t| t.gun_specs()).unwrap_or_default();
     ai_specs.extend(batteries.iter().map(|b| b.spec()));
     let tracers = effects::Tracers::load(
@@ -6023,6 +6047,10 @@ fn main() {
         if let Some(m) = mission.as_ref() {
             view.clouds = clouds::Clouds::load(&vfs, m.cloud_type, m.cloud_height);
         }
+    }
+    // The AI sees through them as they are drawn.
+    if let (Some(t), Some(c)) = (traffic.as_mut(), view.clouds.as_ref()) {
+        t.cloud_sky = Some(c.sky.clone());
     }
     let on_ground_start = matches!(start, Start::Takeoff { .. })
         || (matches!(start, Start::Deck { .. }) && sim.vel.length() < 30.0 && sim.pos.z < 100.0);

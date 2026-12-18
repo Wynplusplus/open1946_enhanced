@@ -53,5 +53,7 @@ OpenIL2 says, as the original:
 - enemies sighted (`speakEnemyDetected`): when the flight is led by the AI, the leader's
   "Attention" + "Fighters"/"Bombers"/"bandits" + the clock position (`n_o_clock`, `_high`/`_low`
   more than 14° up or down) of the nearest enemy aircraft within 3 km, at most every 40 s.
-The original's other 70-odd calls (ground control, bombing runs, damage, mission accomplished…), its
-"this is …" callsigns and the enemy frequency are not ported.
+- replies to the player's radio orders and ground control's answers (docs/behavior/controls.md
+  "Radio orders"); on the enemy frequency none of these is heard.
+The original's other calls (bombing runs, damage, mission accomplished…) and its "this is …"
+callsigns are not ported.

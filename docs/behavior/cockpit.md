@@ -171,5 +171,8 @@ aircraft is gone, for 4 s in all, the lock ends. Not with the difficulty's No Pa
 PadlockView on F6 (the original's F4 is OpenIL2's mouse aim) and leaves PadlockViewNext unbound (U fires
 a weapon group). PadlockViewFriend locks onto own-side aircraft; PadlockViewGround (F5, as the
 original) and PadlockViewFriendGround onto ground units within 5 km (`MAXGDIST`); the friend
-padlocks have no default key (the original's are Shift F4/F5). The original's easing of the head and
-its line-of-sight test are not ported.
+padlocks have no default key (the original's are Shift F4/F5). Out of sight counts as out of reach
+(`checkPadlockState`, `VisibilityChecker.computeVisibility`): the ground between the eye and the
+target (a ground unit is looked at 3 m above its base), or clouds letting less than 0.05 of the view
+through (docs/behavior/ai.md "Clouds"). The original's easing of the head, and its tests against
+the cockpit frame, the own aircraft and other objects, are not ported.

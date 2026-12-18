@@ -220,8 +220,25 @@ pub struct Seen {
     pub bright: bool,
 }
 
+/// `VisCheck.visCheck`'s cloud test: hidden when less than 0.5 − 100·atan(half span / distance)
+/// of the view gets through.
+pub fn cloud_hides(
+    sky: Option<&crate::clouds::Sky>,
+    from: DVec3,
+    to: DVec3,
+    half_span: f64,
+) -> bool {
+    sky.is_some_and(|s| {
+        let need = (0.5 - half_span.atan2((to - from).length()) * 100.0).max(0.0);
+        s.visibility(to, from) <= need
+    })
+}
+
 /// `VisCheck.commonCheck` up to the terrain and blocking tests: whether `me` (sight sub-skill
-/// `sight`, flying maneuver `maneuver`) notices `t` with the uniform 0..100 draw `roll`.
+/// `sight`, flying maneuver `maneuver`) notices `t` with the uniform 0..100 draw `roll`. A cloud
+/// within 12 km behind the target shows it up as the sky does, and lets it be seen 15 % farther;
+/// a cloud in between hides it (`cloud_hides`).
+#[allow(clippy::too_many_arguments)]
 pub fn notices(
     me_pos: DVec3,
     me_ori: DQuat,
@@ -231,6 +248,7 @@ pub fn notices(
     t: &Seen,
     roll: f64,
     light: &Light,
+    sky: Option<&crate::clouds::Sky>,
 ) -> bool {
     let rel = t.pos - me_pos;
     let dist = rel.length();
@@ -250,9 +268,11 @@ pub fn notices(
     } else {
         ((me_ori.inverse() * rel).normalize_or_zero(), look.down)
     };
-    let sky = dir.z >= me_pos.z * -1.296e-5;
+    let behind = sky.is_some_and(|s| s.visibility(t.pos + dir * 12_000.0, t.pos) < 1.0);
+    let cloud = sky;
+    let sky = dir.z >= me_pos.z * -1.296e-5 || behind;
     let (f, m) = if dir.z < -0.9 {
-        (0.1, down)
+        (if behind { 1.0 } else { 0.1 }, down)
     } else if body.x > 0.9 {
         (if sky { 3.0 } else { 1.2 }, look.front)
     } else if body.x > -0.5 {
@@ -265,10 +285,15 @@ pub fn notices(
     };
     let s = sight as f64;
     let p = s * 0.3 * f * m + (s + 1.0) * 0.5 * f * k * m;
-    roll <= p && light.in_view(me_pos, t.pos, t.bright)
+    if roll > p || cloud_hides(cloud, me_pos, t.pos, half) {
+        return false;
+    }
+    let range = light.range(me_pos, t.pos, t.bright, 1.0) * if behind { 1.15 } else { 1.0 };
+    !light.glare(dir) && range > dist
 }
 
-/// `VisCheck.visCheckTurret` without clouds: a gunner (`skill`, `health`) picks up `to`. A
+/// `VisCheck.visCheckTurret`: not when less than 5 % of the view gets through the clouds
+/// (`sky`); a gunner (`skill`, `health`) picks up `to`. A
 /// first sighting (`acquire`) is a draw within the night range, halved when the gunner's
 /// flight does not know that enemy yet; `u` is a uniform 0..1 draw.
 pub fn gunner_sees(
@@ -278,7 +303,11 @@ pub fn gunner_sees(
     bright: bool,
     skill_health: f64,
     acquire: Option<(f64, bool)>,
+    sky: Option<&crate::clouds::Sky>,
 ) -> bool {
+    if sky.is_some_and(|s| s.visibility(from, to) < 0.05) {
+        return false;
+    }
     let rel = to - from;
     if light.glare(rel.normalize_or_zero()) {
         return false;
