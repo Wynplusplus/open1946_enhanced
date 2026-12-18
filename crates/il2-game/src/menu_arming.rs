@@ -38,6 +38,9 @@ pub(super) struct ArmScreen {
     buf: String,
     /// The Quick Mission Builder's flight (state 4), else `None`.
     qmb: Option<QmbArm>,
+    /// A co-op place chosen in the lobby (state 3): loadout and fuel are the pilot's own
+    /// (`netarm.ini`), not the mission's.
+    net: bool,
 }
 
 /// State 4: one flight of the Quick Mission Builder.
@@ -215,7 +218,10 @@ impl Menu {
             wing: w.name.clone(),
             plane: planes.get(&key).cloned().unwrap_or(key.clone()),
             country,
-            regiment: reg_id.to_owned(),
+            regiment: super::properties_vfs(&self.vfs, "i18n/regShort", &lang)
+                .get(reg_id)
+                .cloned()
+                .unwrap_or_else(|| reg_id.to_owned()),
             weapon,
             skins: skins.clone(),
             skin,
@@ -229,6 +235,68 @@ impl Menu {
             focus: None,
             buf: String::new(),
             qmb: None,
+            net: false,
+        });
+        self.combo_open = None;
+        self.screen = Screen::Arming;
+    }
+
+    /// Opens the screen for a co-op place chosen in the lobby (`stateId` 3): its aircraft,
+    /// country and regiment as they are, the pilot's own loadout for the type and fuel.
+    pub(super) fn open_arming_net(&mut self, place: &crate::net::Place) {
+        let class = place.class.clone();
+        let lang = super::language();
+        let key = self
+            .vfs
+            .read("com/maddox/il2/objects/air.ini")
+            .map(|d| crate::quick::air_list(&SectFile::parse(&d)))
+            .unwrap_or_default()
+            .into_iter()
+            .find(|a| a.class.eq_ignore_ascii_case(&class))
+            .map_or_else(|| class.trim_start_matches("air.").to_owned(), |a| a.key);
+        let (loadouts, shown, contents, skins) = self.arm_plane(&key, &class);
+        let dir = crate::pilots::pilot_dir();
+        let weapon = crate::arming::net::loadout(&dir, &key)
+            .and_then(|l| loadouts.iter().position(|x| *x == l))
+            .unwrap_or(0);
+        let skin = crate::skins::chosen(&dir, &key)
+            .and_then(|c| skins.iter().position(|s| *s == c))
+            .map_or(0, |i| i + 1);
+        let planes = super::properties_vfs(&self.vfs, "i18n/plane", &lang);
+        let reg_id = place.wing[..place.wing.len().saturating_sub(2)].to_owned();
+        let countries = super::properties_vfs(&self.vfs, "i18n/country", &lang);
+        let country = il2_data::markings::Regiment::load(&self.vfs, &reg_id)
+            .map(|r| {
+                countries
+                    .get(&r.branch)
+                    .cloned()
+                    .unwrap_or(r.branch.clone())
+            })
+            .unwrap_or_default();
+        self.arm = Some(ArmScreen {
+            back: Screen::NetLobby,
+            changed: false,
+            wing: place.wing.clone(),
+            plane: planes.get(&key).cloned().unwrap_or(key.clone()),
+            country,
+            regiment: super::properties_vfs(&self.vfs, "i18n/regShort", &lang)
+                .get(&reg_id)
+                .cloned()
+                .unwrap_or(reg_id),
+            weapon,
+            skins,
+            skin,
+            air: key,
+            fuel: fuel_index(crate::arming::net::fuel(&dir) as i32),
+            loadouts,
+            shown,
+            contents,
+            can_change: true,
+            text: String::new(),
+            focus: None,
+            buf: String::new(),
+            qmb: None,
+            net: true,
         });
         self.combo_open = None;
         self.screen = Screen::Arming;
@@ -351,6 +419,7 @@ impl Menu {
                 planes,
                 plane,
             }),
+            net: false,
         });
         self.screen = Screen::Arming;
     }
@@ -802,6 +871,16 @@ impl Menu {
         if back || (esc && st.focus.is_none()) {
             commit(&mut st, &mut self.arming);
             self.arming.save(&crate::pilots::pilot_dir());
+            // State 3: the pilot's own loadout for the type and fuel.
+            if st.net {
+                let dir = crate::pilots::pilot_dir();
+                if let Some(l) = st.loadouts.get(st.weapon) {
+                    crate::arming::net::set_loadout(&dir, &st.air, l);
+                }
+                crate::arming::net::set_fuel(&dir, (st.fuel as u32 + 1) * 10);
+                self.screen = st.back;
+                return;
+            }
             // State 4: the flight takes the choices (`fromAirArming`).
             if let Some(q) = st.qmb.take() {
                 if let Some(s) = self.qmb.setup.as_mut() {

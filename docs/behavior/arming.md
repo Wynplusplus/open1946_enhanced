@@ -2,8 +2,19 @@
 
 The briefing's Arming lamp (`GUISingleBriefing`, right of Fly, lamp at 768,689) opens
 `GUIAirArming`. Single missions use its state 0 and careers (and dynamic campaign sorties) its
-state 1; the Quick Mission Builder's flight buttons use state 4 (below). The online states (2, 3)
-are not ported yet.
+state 1; the Quick Mission Builder's flight buttons use state 4 and the co-op lobby's Arming
+state 3 (below). The dogfight state (2) is not ported: OpenIL2's dogfight pilots pick their
+aircraft and loadout on the Multiplay screens.
+
+## Co-op place (state 3)
+The lobby's Arming lamp (lit once a free place is picked) opens the screen for that place:
+Country, Regiment and Aircraft are the place's own, shown and not changed. Loadout and fuel are
+the pilot's own (`UserCfg`: a loadout per aircraft type, one fuel for all), not the mission's;
+OpenIL2 keeps them in `netarm.ini` of the pilot's folder (`fuel=<10…100>` and `<air.ini
+key>=<loadout>` lines; fuel 100 and the type's first loadout until chosen). The convergence
+fields, skin and number on are as in the other states. Apply returns to the lobby. Fly then
+starts the flight with the pilot's loadout for the type (`--loadout`) and fuel (`--fuel`), unless
+the mission has `[MAIN] WEAPONSCONSTANT 1`, which keeps the mission's (`GUINetAircraft.doFly`).
 
 ## Quick Mission Builder (state 4)
 The screen works on one flight of the builder and hands its choices back on Apply
@@ -39,7 +50,7 @@ one model per class, regiment and skin.
 - Preview box at 32,32 564×367 (the original shows the aircraft in 3D with its loadout and lets
   the stick turn it; OpenIL2 lists what the loadout carries instead).
 - Right column, labels centred over 344 wide fields of 364 at x 628: Country (label 12, field
-  44), Regiment (76/108), Skin (140/172), Pilot (204/236). Number On label right-aligned in
+  44), Regiment (76/108, its `i18n/regShort` name), Skin (140/172), Pilot (204/236). Number On label right-aligned in
   628…871 at 291, its switch (`GUISwitchBox3`) centred at 916,311.
 - Aircraft label at 32,399 over the aircraft field (32,431, 368 wide); Weapon Loadout label at
   410,399 over the loadout list (410,431, 582 wide).

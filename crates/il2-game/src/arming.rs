@@ -173,3 +173,77 @@ mod tests {
         assert!(m.contains("  Fuel 50\n  weapons 2xFAB100\n  numberOn0 0\n[r0100_Way]"));
     }
 }
+
+/// The pilot's online choices (`UserCfg.getWeapon` per aircraft and `UserCfg.fuel`), kept in
+/// `netarm.ini` of the pilot's folder: `fuel=<10…100>` and `<air.ini key>=<loadout>` lines.
+pub mod net {
+    use std::path::Path;
+
+    const FILE: &str = "netarm.ini";
+
+    fn lines(dir: &Path) -> Vec<(String, String)> {
+        std::fs::read_to_string(dir.join(FILE))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| {
+                let (k, v) = l.split_once('=')?;
+                Some((k.trim().to_owned(), v.trim().to_owned()))
+            })
+            .collect()
+    }
+
+    fn set(dir: &Path, key: &str, value: &str) {
+        let mut all: Vec<(String, String)> = lines(dir)
+            .into_iter()
+            .filter(|(k, _)| !k.eq_ignore_ascii_case(key))
+            .collect();
+        all.push((key.to_owned(), value.to_owned()));
+        let text: String = all.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
+        let _ = std::fs::create_dir_all(dir);
+        let _ = std::fs::write(dir.join(FILE), text);
+    }
+
+    /// The loadout chosen for aircraft `air` (its `air.ini` key), if any.
+    pub fn loadout(dir: &Path, air: &str) -> Option<String> {
+        lines(dir)
+            .into_iter()
+            .find(|(k, v)| k.eq_ignore_ascii_case(air) && !v.is_empty())
+            .map(|(_, v)| v)
+    }
+
+    pub fn set_loadout(dir: &Path, air: &str, loadout: &str) {
+        set(dir, air, loadout);
+    }
+
+    /// The fuel in percent (100 unless chosen).
+    pub fn fuel(dir: &Path) -> u32 {
+        lines(dir)
+            .into_iter()
+            .find(|(k, _)| k == "fuel")
+            .and_then(|(_, v)| v.parse().ok())
+            .map_or(100, |f: u32| f.clamp(10, 100))
+    }
+
+    pub fn set_fuel(dir: &Path, fuel: u32) {
+        set(dir, "fuel", &fuel.to_string());
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn choices_are_kept_per_aircraft() {
+            let dir = std::env::temp_dir().join(format!("netarm-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            assert_eq!(super::fuel(&dir), 100);
+            assert_eq!(super::loadout(&dir, "Bf-109G-6"), None);
+            super::set_loadout(&dir, "Bf-109G-6", "U4");
+            super::set_loadout(&dir, "Yak-3", "default");
+            super::set_loadout(&dir, "bf-109g-6", "R1");
+            super::set_fuel(&dir, 50);
+            assert_eq!(super::loadout(&dir, "Bf-109G-6").as_deref(), Some("R1"));
+            assert_eq!(super::loadout(&dir, "Yak-3").as_deref(), Some("default"));
+            assert_eq!(super::fuel(&dir), 50);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}

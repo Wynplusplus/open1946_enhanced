@@ -269,6 +269,10 @@ struct Args {
     /// Weapon loadout (overrides the mission's), e.g. R1-SC500.
     #[arg(long)]
     loadout: Option<String>,
+    /// Fuel in percent (overrides the mission's; a co-op pilot's own unless the mission has
+    /// `WEAPONSCONSTANT 1`).
+    #[arg(long)]
+    fuel: Option<f64>,
     /// Start pitched nose-down by this many degrees (without a mission).
     #[arg(long)]
     dive: Option<f64>,
@@ -5539,10 +5543,14 @@ fn main() {
             Args::parse_from(std::iter::once("openil2".to_owned()).chain(options)),
         );
         args.root = old.root;
-        // Co-op pilots fly their place's aircraft; others their own.
+        // Co-op pilots fly their place's aircraft, with their own loadout and fuel; others
+        // their own aircraft.
         if args.coop_slot.is_none() {
             args.aircraft = old.aircraft.clone();
             args.force_aircraft = Some(old.aircraft);
+        } else {
+            args.loadout = old.loadout.clone();
+            args.fuel = old.fuel;
         }
         args.quit_after = old.quit_after;
         args.record = old.record;
@@ -5768,6 +5776,25 @@ fn main() {
             .clone()
             .unwrap_or_else(|| wing.class.clone());
         fuel = wing.fuel_percent / 100.0;
+        // `WEAPONSCONSTANT 1`: the mission's loadout and fuel, whatever was asked.
+        let constant = vfs
+            .read(path)
+            .ok()
+            .or_else(|| std::fs::read(path).ok())
+            .map(|d| il2_formats::SectFile::parse(&d))
+            .and_then(|s| {
+                s.section_ci("MAIN")
+                    .and_then(|m| m.get_ci("WEAPONSCONSTANT"))
+                    .map(|v| v.trim() == "1")
+            })
+            .unwrap_or(false);
+        if constant {
+            args.loadout = None;
+            args.fuel = None;
+        }
+        if let Some(f) = args.fuel {
+            fuel = (f / 100.0).clamp(0.0, 1.0);
+        }
         eprintln!(
             "mission: {} on {}, flight {} ({} x {})",
             path, m.map, wing.name, wing.planes, wing.class

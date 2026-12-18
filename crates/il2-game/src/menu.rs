@@ -6201,6 +6201,16 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
             menu.net_lobby = Some(l);
             Screen::NetLobby
         }
+        "net-arming" => {
+            // A co-op place's arming (state 3): a P-47 of the 1st US squadron.
+            menu.open_arming_net(&crate::net::Place {
+                wing: "usa0100".into(),
+                slot: 1,
+                class: "air.P_47D27".into(),
+                army: 1,
+            });
+            Screen::Arming
+        }
         "awards" => {
             // A Russian career's first five awards.
             menu.open_awards("ru", &[1, 2, 3, 4, 5], Screen::Main);

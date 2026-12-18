@@ -496,6 +496,29 @@ impl Menu {
             args.extend(["--aircraft".into(), c]);
         }
         if let Some((w, k)) = place {
+            // The pilot's own loadout for the place's aircraft and fuel (`GUINetAircraft.doFly`;
+            // a mission with `WEAPONSCONSTANT 1` keeps its own).
+            let class = self
+                .net_lobby
+                .as_ref()
+                .and_then(|l| l.places.as_ref())
+                .and_then(|ps| ps.iter().find(|p| p.place.wing == w && p.place.slot == k))
+                .map(|p| p.place.class.clone());
+            if let Some(class) = class {
+                let key = self
+                    .vfs
+                    .read("com/maddox/il2/objects/air.ini")
+                    .map(|d| crate::quick::air_list(&il2_formats::SectFile::parse(&d)))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|a| a.class.eq_ignore_ascii_case(&class))
+                    .map(|a| a.key);
+                let dir = crate::pilots::pilot_dir();
+                if let Some(l) = key.and_then(|k| crate::arming::net::loadout(&dir, &k)) {
+                    args.extend(["--loadout".into(), l]);
+                }
+                args.extend(["--fuel".into(), crate::arming::net::fuel(&dir).to_string()]);
+            }
             args.extend(["--coop-place".into(), format!("{w},{k}")]);
         }
         self.net_focus = None;
@@ -610,7 +633,20 @@ impl Menu {
             192.0,
             chosen.is_some(),
         );
-        self.lamp(px + x1024(768.0), py + y1024(689.0), size, 48.0, false);
+        let arm = self.lamp(
+            px + x1024(768.0),
+            py + y1024(689.0),
+            size,
+            48.0,
+            chosen.is_some(),
+        );
+        if arm {
+            if let Some(i) = chosen {
+                let p = places[i].place.clone();
+                self.open_arming_net(&p);
+                return;
+            }
+        }
         if back || self.keys.contains(&KeyCode::Escape) {
             self.net_lobby = None;
             self.screen = Screen::NetJoin;

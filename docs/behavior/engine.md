@@ -3,7 +3,8 @@
 Status: **specified from the runtime's engine model** for running piston engines (`Type Inline/Radial`).
 Also specified: jets, rockets, rocket boosters, pulse jets, tow strings and fuel use (sections below).
 Emergency boost and engine management (start-up, temperatures, radiator, overheat) are specified below.
-Not yet covered: mixture, magnetos, negative-g carburettor cut, engine roughness, combat damage.
+Also specified: mixture, magnetos, negative-g carburettor cut and rough running (below). Engine
+combat damage (hits on cylinders, oil, magnetos and the like) is in `damage.md`.
 
 ## Data (`FlightModels/<family>.emd`)
 A submodel `[Name]` is read **on top of** `[Generic]` in the same file: any key the submodel does not give
