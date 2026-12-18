@@ -128,6 +128,11 @@ pub struct Loader<'a> {
     /// `skin1p.tga` and `skin1q.tga`, whose alpha (the shine) is kept
     /// (`BMPLoader.bmp24PalTo4TGA4`).
     pub skin: Option<Image>,
+    /// Materials whose first layer takes another picture, by lower-case material name (the
+    /// runtime's `prepareMeshPilot` / `prepareMeshNoseart`: the material as it is, paint
+    /// scheme included, cloned with a new texture): a pilot's face on `pilot1`, nose art on
+    /// `overlay9` and `overlaya`.
+    pub swap: HashMap<String, Image>,
 }
 
 /// A custom skin's colours with the default skin's alpha, at the skin's size (the default is
@@ -172,6 +177,7 @@ impl<'a> Loader<'a> {
             season: None,
             fallback_seasons: Vec::new(),
             skin: None,
+            swap: HashMap::new(),
             textures: HashMap::new(),
             images: vec![Image::solid([255, 0, 255, 255])],
             materials: HashMap::new(),
@@ -259,6 +265,29 @@ impl<'a> Loader<'a> {
     fn material(&mut self, path: &str) -> Option<MatInfo> {
         let stem = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
         let stem = stem.strip_suffix(".mat").unwrap_or(&stem);
+        if let Some(img) = self.swap.get(stem).cloned() {
+            let key = format!("#swap{stem}");
+            if let Some(&t) = self.materials.get(&key) {
+                return t;
+            }
+            let stem = stem.to_owned();
+            let picture = self.swap.remove(&stem);
+            let base = self.material(path);
+            if std::env::var_os("IL2_TRACE").is_some() {
+                eprintln!("material swap {path}: base {}", base.is_some());
+            }
+            if let Some(p) = picture {
+                self.swap.insert(stem, p);
+            }
+            let info = base.map(|mut m| {
+                self.images.push(img);
+                m.texture = self.images.len() - 1;
+                m.color = [1.0; 4];
+                m
+            });
+            self.materials.insert(key, info);
+            return info;
+        }
         if let Some((textures, colors)) = self.paint.get(stem).cloned() {
             return Some(self.paint_material(&textures, &colors));
         }

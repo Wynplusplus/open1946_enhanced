@@ -1235,7 +1235,10 @@ impl Net {
         };
         let class = r.class.clone();
         let paint = world::markings(vfs, fms, &class, &wing, k, true);
-        if let Ok(mut a) = world::load_aircraft_painted(vfs, fms, &class, false, &paint, None) {
+        let country = world::country_of(vfs, &wing);
+        if let Ok(mut a) =
+            world::load_aircraft_painted(vfs, fms, &class, false, &paint, None, country.as_deref())
+        {
             r.mesh = Some(std::mem::take(&mut a.mesh));
             r.gpu = None;
             r.assets = a;

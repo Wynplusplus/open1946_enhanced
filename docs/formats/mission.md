@@ -57,8 +57,14 @@ An aircraft class's static data names its flight model and models:
 - the string constant `FlightModels/<name>.fmd`,
 - one or more `3DO/Plane/<model>/hier.him` paths; the variant without a parenthesised country suffix is the default.
 
+The model an aircraft wears depends on its regiment's country (`Aircraft.getPropertyMesh`): the
+class property `meshName_<country>` (`meshName_us`, …) when the class sets one, else `meshName`.
+A US P-51D-20NA, for instance, flies the `(USA)` model with its own markings and nose-art places,
+others the `(Multi1)` one. OpenIL2 picks it so for the player, AI aircraft and co-op pilots;
+static aircraft keep the default.
+
 OpenIL2 reads these from the user's install by decrypting the class (`krypto.md`, "Game classes") and scanning
-its constant pool. Nothing else in the class is used.
+its constant pool and its static properties.
 
 
 ## Objectives (`[Target]`)

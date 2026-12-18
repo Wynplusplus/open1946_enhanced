@@ -19,6 +19,7 @@ mod devicelink;
 mod dgen;
 mod difficulty;
 mod effects;
+mod faces;
 mod flak;
 mod forest;
 mod ground;
@@ -5855,9 +5856,31 @@ fn main() {
         .unwrap_or_default();
     // The pilot's custom skin for this type, chosen on the Arming screen.
     let skin = skins::for_class(&vfs, &args.aircraft);
-    let assets =
-        world::load_aircraft_painted(&vfs, &fms, &args.aircraft, true, &paint, skin.as_ref())
-            .unwrap_or_else(|e| fail(e));
+    // And the pilot's face and nose art.
+    let swap = faces::player_swap(
+        &vfs,
+        &il2_data::Classes::new(&vfs, &fms.keys),
+        &args.aircraft,
+        mission
+            .as_ref()
+            .and_then(|m| m.player())
+            .map(|w| w.name.as_str()),
+    );
+    let player_country = mission
+        .as_ref()
+        .and_then(|m| m.player())
+        .and_then(|w| world::country_of(&vfs, &w.name));
+    let assets = world::load_aircraft_look(
+        &vfs,
+        &fms,
+        &args.aircraft,
+        true,
+        &paint,
+        skin.as_ref(),
+        &swap,
+        player_country.as_deref(),
+    )
+    .unwrap_or_else(|e| fail(e));
     let fmd_name = il2_data::Classes::new(&vfs, &fms.keys)
         .aircraft(&args.aircraft)
         .map(|c| c.flight_model)

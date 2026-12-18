@@ -514,6 +514,25 @@ impl<'a> Classes<'a> {
             .collect()
     }
 
+    /// The model an aircraft class registers for a country (`Aircraft.getPropertyMesh`:
+    /// `meshName_<country>`, else `meshName`, else the first model the class names).
+    pub fn mesh_for(&self, class: &str, country: Option<&str>) -> Option<String> {
+        let full = if class.starts_with("com.") {
+            class.to_owned()
+        } else {
+            format!("com.maddox.il2.objects.{class}")
+        };
+        let props = self.class_properties(&full);
+        let get = |k: &str| match props.get(k) {
+            Some(anim::Value::Str(s)) => Some(s.clone()),
+            _ => None,
+        };
+        country
+            .and_then(|c| get(&format!("meshName_{c}")))
+            .or_else(|| get("meshName"))
+            .or_else(|| self.aircraft(class)?.meshes.first().cloned())
+    }
+
     /// `air.BF_109G6` or `com.maddox.il2.objects.air.BF_109G6`.
     pub fn aircraft(&self, class: &str) -> Option<AircraftClass> {
         let full = if class.starts_with("com.") {

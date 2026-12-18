@@ -374,6 +374,7 @@ impl Traffic {
                     false,
                     &world::markings(vfs, fms, &wing.class, &wing.name, 0, false),
                     image.as_ref(),
+                    world::country_of(vfs, &wing.name).as_deref(),
                 ) {
                     Ok(mut assets) => {
                         let mesh = std::mem::take(&mut assets.mesh);

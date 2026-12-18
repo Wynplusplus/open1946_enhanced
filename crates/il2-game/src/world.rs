@@ -269,7 +269,7 @@ pub fn load_aircraft_with(
     class: &str,
     with_cockpit: bool,
 ) -> Result<AircraftAssets, String> {
-    load_aircraft_painted(vfs, fms, class, with_cockpit, &Paint::new(), None)
+    load_aircraft_painted(vfs, fms, class, with_cockpit, &Paint::new(), None, None)
 }
 
 /// Paint-scheme materials for the loader (`Loader::paint`).
@@ -325,22 +325,55 @@ pub fn load_aircraft_painted(
     with_cockpit: bool,
     paint: &Paint,
     skin: Option<&il2_render::render::Image>,
+    country: Option<&str>,
+) -> Result<AircraftAssets, String> {
+    load_aircraft_look(
+        vfs,
+        fms,
+        class,
+        with_cockpit,
+        paint,
+        skin,
+        &std::collections::HashMap::new(),
+        country,
+    )
+}
+
+/// The country of flight `wing`'s regiment (`us`, `de`, …).
+pub fn country_of(vfs: &Vfs, wing: &str) -> Option<String> {
+    let reg = wing.get(..wing.len().checked_sub(2)?)?;
+    il2_data::markings::Regiment::load(vfs, reg).map(|r| r.country)
+}
+
+/// Like `load_aircraft_painted`, with materials given other pictures (`Loader::swap`: the
+/// pilot's face, nose art).
+pub fn load_aircraft_look(
+    vfs: &Vfs,
+    fms: &il2_data::FlightModels,
+    class: &str,
+    with_cockpit: bool,
+    paint: &Paint,
+    skin: Option<&il2_render::render::Image>,
+    swap: &std::collections::HashMap<String, il2_render::render::Image>,
+    country: Option<&str>,
 ) -> Result<AircraftAssets, String> {
     let classes = il2_data::Classes::new(vfs, &fms.keys);
     let info = classes
         .aircraft(class)
         .ok_or_else(|| format!("aircraft class {class} not found"))?;
-    let him = info
-        .meshes
-        .first()
-        .ok_or("aircraft class names no model")?
-        .clone();
+    // The country's own model when the class has one (`meshName_<country>`).
+    let him = classes
+        .mesh_for(class, country)
+        .filter(|m| vfs.read(m).is_ok())
+        .or_else(|| info.meshes.first().cloned())
+        .ok_or("aircraft class names no model")?;
     let fmd_name = info.flight_model.as_str();
     let tracks = classes.animations(class);
     let mut loader = Loader::new(vfs);
     loader.season = Some("summer".into());
     loader.paint = paint.clone();
     loader.skin = skin.cloned();
+    loader.swap = swap.clone();
     // Every node is loaded, hidden damage states too; `hidden` says which show at first.
     let mut mesh = loader.load_hier(&him, true)?;
     let rig = loader.hier_rig(&him)?;

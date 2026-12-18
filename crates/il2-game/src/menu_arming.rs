@@ -41,6 +41,20 @@ pub(super) struct ArmScreen {
     /// A co-op place chosen in the lobby (state 3): loadout and fuel are the pilot's own
     /// (`netarm.ini`), not the mission's.
     net: bool,
+    /// The faces and nose art offered, worked out when first drawn (again after the aircraft
+    /// or regiment changes).
+    looks: Option<Looks>,
+}
+
+/// The Pilot and Noseart lists (`fillPilots`, `fillNoseart`) and the choices (0: Default /
+/// None).
+pub(super) struct Looks {
+    faces: Vec<String>,
+    face: usize,
+    arts: Vec<String>,
+    art: usize,
+    /// The aircraft may wear nose art (`selectNoseart`): the Noseart list shows.
+    art_ok: bool,
 }
 
 /// State 4: one flight of the Quick Mission Builder.
@@ -236,6 +250,7 @@ impl Menu {
             buf: String::new(),
             qmb: None,
             net: false,
+            looks: None,
         });
         self.combo_open = None;
         self.screen = Screen::Arming;
@@ -297,9 +312,62 @@ impl Menu {
             buf: String::new(),
             qmb: None,
             net: true,
+            looks: None,
         });
         self.combo_open = None;
         self.screen = Screen::Arming;
+    }
+
+    /// The faces and nose art for the screen's aircraft, with the pilot's choices: nose art
+    /// only when the aircraft may wear it (its class says so and its regiment is American).
+    fn looks_for(&mut self, st: &ArmScreen) -> Looks {
+        let root = self.vfs.root().to_path_buf();
+        let dir = crate::pilots::pilot_dir();
+        let faces = crate::faces::faces(&root);
+        let face = crate::faces::chosen::face(&dir)
+            .and_then(|f| faces.iter().position(|x| *x == f))
+            .map_or(0, |i| i + 1);
+        let class = self
+            .vfs
+            .read("com/maddox/il2/objects/air.ini")
+            .map(|d| crate::quick::air_list(&SectFile::parse(&d)))
+            .unwrap_or_default()
+            .into_iter()
+            .find(|a| a.key.eq_ignore_ascii_case(&st.air))
+            .map(|a| a.class);
+        let reg = match &st.qmb {
+            Some(q) => q.wing.regiment.clone(),
+            None => Some(st.wing[..st.wing.len().saturating_sub(2)].to_owned()),
+        };
+        let country = reg
+            .and_then(|r| il2_data::markings::Regiment::load(&self.vfs, &r))
+            .map(|r| r.country);
+        if self.fms.is_none() {
+            self.fms = il2_data::FlightModels::open(&self.vfs).ok();
+        }
+        let art_ok = match (class, self.fms.as_ref()) {
+            (Some(c), Some(f)) => crate::faces::nose_art_allowed(
+                &il2_data::Classes::new(&self.vfs, &f.keys),
+                &c,
+                country.as_deref(),
+            ),
+            _ => false,
+        };
+        let arts = if art_ok {
+            crate::faces::nose_arts(&root)
+        } else {
+            Vec::new()
+        };
+        let art = crate::faces::chosen::nose_art(&dir, &st.air)
+            .and_then(|f| arts.iter().position(|x| *x == f))
+            .map_or(0, |i| i + 1);
+        Looks {
+            faces,
+            face,
+            arts,
+            art,
+            art_ok,
+        }
     }
 
     /// An aircraft's loadouts (registered sets), their shown names and contents, and its skins.
@@ -420,6 +488,7 @@ impl Menu {
                 plane,
             }),
             net: false,
+            looks: None,
         });
         self.screen = Screen::Arming;
     }
@@ -519,14 +588,6 @@ impl Menu {
                 st.regiment.clone(),
                 black,
             ),
-            // Pilot faces are not ported: the default only.
-            (
-                "neta.Pilot",
-                "Pilot",
-                204.0,
-                self.s("neta.Default", "Default"),
-                dim,
-            ),
         ];
         let quick = st.qmb.is_some();
         // State 4: the side's countries and the country's regiments to choose from.
@@ -590,6 +651,40 @@ impl Menu {
                 fh,
                 &skin_items[st.skin.min(skin_items.len() - 1)],
             );
+        }
+        // Pilot (a face for every aircraft) and, for aircraft that may wear it, Noseart (per
+        // type). In the builder only the player's own aircraft has them.
+        if st.looks.is_none() {
+            st.looks = Some(self.looks_for(&st));
+        }
+        let own = st.qmb.as_ref().is_none_or(|q| q.own());
+        let looks = st.looks.as_ref().unwrap();
+        let none = self.s("neta.None", "None");
+        let face_items: Vec<String> = std::iter::once(self.s("neta.Default", "Default"))
+            .chain(looks.faces.iter().cloned())
+            .collect();
+        let art_items: Vec<String> = std::iter::once(none)
+            .chain(looks.arts.iter().cloned())
+            .collect();
+        let (face, art, art_ok) = (looks.face, looks.art, looks.art_ok && own);
+        let t = self.s("neta.Pilot", "Pilot");
+        let (lx, lyy) = at(628.0, 204.0);
+        self.label(lx, lyy, x1024(344.0), 2.0 * lh, 1, &t, gray);
+        let (pfx, pfy) = at(628.0, 236.0);
+        if own && face_items.len() > 1 {
+            self.combo(7, pfx, pfy, x1024(364.0), fh, &face_items[face]);
+        } else {
+            self.bevel("combo_down", pfx, pfy, x1024(364.0), fh);
+            let ty = pfy + (fh - lh) * 0.5;
+            self.hud
+                .text_sized(pfx + 6.0, ty, &face_items[0], self.fs, dim);
+        }
+        let (nax, nay) = at(628.0, 359.0);
+        if art_ok {
+            let t = self.s("neta.Noseart", "Noseart");
+            let (lx, lyy) = at(628.0, 329.0);
+            self.label(lx, lyy, x1024(344.0), 2.0 * lh, 1, &t, gray);
+            self.combo(8, nax, nay, x1024(364.0), fh, &art_items[art]);
         }
         let t = self.s("neta.NumberOn", "Number On");
         let (lx, ly) = at(628.0, 291.0);
@@ -766,6 +861,8 @@ impl Menu {
             let (x, y, wd, items, sel) = match slot {
                 0 => (wx, wy, x1024(582.0), st.shown.clone(), st.weapon),
                 2 => (sx, sy, sw, skin_items.clone(), st.skin),
+                7 => (pfx, pfy, x1024(364.0), face_items.clone(), face),
+                8 => (nax, nay, x1024(364.0), art_items.clone(), art),
                 3 => (
                     cxx,
                     cyy,
@@ -785,6 +882,26 @@ impl Menu {
                 _ => (ffx, ffy, x1024(200.0), fuels.clone(), st.fuel),
             };
             match self.combo_list(x, y, fh, wd, &items, &[], sel, click, 14, h) {
+                Some(i) if slot == 7 || slot == 8 => {
+                    // The pilot's own choices (`UserCfg.netPilot`, `setNoseart`).
+                    let dir = crate::pilots::pilot_dir();
+                    if let Some(l) = st.looks.as_mut() {
+                        if slot == 7 {
+                            l.face = i;
+                            let f = i.checked_sub(1).and_then(|k| l.faces.get(k));
+                            crate::faces::chosen::set_face(&dir, f.map(|s| s.as_str()));
+                        } else {
+                            l.art = i;
+                            let f = i.checked_sub(1).and_then(|k| l.arts.get(k));
+                            crate::faces::chosen::set_nose_art(
+                                &dir,
+                                &st.air,
+                                f.map(|s| s.as_str()),
+                            );
+                        }
+                    }
+                    self.combo_open = None;
+                }
                 Some(i) if slot == 2 => {
                     st.skin = i;
                     let file = i.checked_sub(1).and_then(|k| st.skins.get(k)).cloned();
@@ -838,6 +955,7 @@ impl Menu {
                         }
                     }
                     st.qmb = Some(q);
+                    st.looks = None;
                 }
                 Some(i) => {
                     if slot == 0 {

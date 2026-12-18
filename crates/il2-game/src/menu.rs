@@ -6201,6 +6201,16 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
             menu.net_lobby = Some(l);
             Screen::NetLobby
         }
+        "arming-looks" => {
+            // A P-51D of a US squadron: Pilot and Noseart lists.
+            menu.open_arming_net(&crate::net::Place {
+                wing: "usa0100".into(),
+                slot: 0,
+                class: "air.P_51D20NA".into(),
+                army: 1,
+            });
+            Screen::Arming
+        }
         "net-arming" => {
             // A co-op place's arming (state 3): a P-47 of the 1st US squadron.
             menu.open_arming_net(&crate::net::Place {

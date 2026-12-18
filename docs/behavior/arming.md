@@ -66,7 +66,22 @@ one model per class, regiment and skin.
   when the type has no skins. In flight the player's aircraft (and the parts of it its cockpit shows)
   takes the skin's colours in place of the default `skin1o.tga`, `skin1p.tga` and `skin1q.tga`, keeping
   the default's alpha, its shine (`BMPLoader.bmp24PalTo4TGA4`); markings are drawn over it as usual.
-- Pilot faces and nose art are not ported: the Pilot field shows "Default".
+- Pilot (label 204, list 236): "Default" and the faces, the uncompressed 8-bit palette 256×256
+  `.bmp` files of the install's `PaintSchemes/Pilots` (names of at most 122 characters), by
+  name. One face for every aircraft (`UserCfg.netPilot`). In flight the player's aircraft's
+  `Pilot1` material shows it: the material as it is, its first layer's texture replaced by the
+  picture's colours (`prepareMeshPilot`, `BMP8PalToTGA3`).
+- Noseart (label 329, list 359, both 364 wide; shown only for aircraft whose class sets
+  `noseart 1` and whose regiment's country is the US): "None" and the 8-bit palette 256×512
+  pictures of `PaintSchemes/Noseart`. The choice is per aircraft type (`UserCfg.getNoseart`). In
+  flight the top half of the picture replaces the first layer's texture of `Overlay9`, the
+  bottom half that of `OverlayA` (`prepareMeshNoseart`, `BMP8PalTo2TGA4`); pixels of the palette
+  index found at the first column of the second row from the bottom are see-through, all others
+  opaque.
+- OpenIL2 keeps both in `looks.ini` of the pilot's folder (`pilot=<file>`,
+  `noseart.<air.ini key>=<file>`). In the Quick Mission Builder (state 4) only the player's own
+  aircraft has them (the original also keeps a face and nose art per builder aircraft, not
+  ported).
 
 ## In the flight
 - Convergence (`setConvDistance`, player only): see weapons.md "Convergence". Rocket
