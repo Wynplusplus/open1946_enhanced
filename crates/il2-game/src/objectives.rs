@@ -196,6 +196,7 @@ pub fn report(t: &Tracker, met: &[bool], player_lost: bool, minutes: f64, instan
     let success = !player_lost && (primary_ok || minutes > 20.0 || instant);
     let mut s = format!("result {}\n", if success { "success" } else { "failure" });
     s += &format!("player {}\n", if player_lost { "lost" } else { "alive" });
+    s += &format!("minutes {minutes:.1}\n");
     for (o, m) in t.objectives.iter().zip(met) {
         s += &format!("objective {} {} {}\n", o.kind, o.importance, *m as u8);
     }

@@ -6,11 +6,12 @@ use il2_formats::SectFile;
 use winit::keyboard::KeyCode;
 
 /// Atlas places kept for award pictures (`award_slot<k>`), each `SLOT` pixels square.
-pub(super) const SLOTS: usize = 8;
+/// The ninth is the dynamic campaign pilot profile's latest award (`menu_dgen.rs`).
+pub(super) const SLOTS: usize = 9;
 pub(super) const SLOT: u32 = 256;
 
 /// A campaign country's award picture: `missions/campaign/<branch>/award<i>.mat`'s texture.
-fn award_image(vfs: &il2_vfs::Vfs, branch: &str, i: i32) -> Option<il2_render::Image> {
+pub(super) fn award_image(vfs: &il2_vfs::Vfs, branch: &str, i: i32) -> Option<il2_render::Image> {
     let dir = format!("missions/campaign/{branch}");
     let mat = SectFile::parse(&vfs.read(&format!("{dir}/award{i}.mat")).ok()?);
     let tex = mat
@@ -32,7 +33,7 @@ impl Menu {
             &super::language(),
         );
         self.awards_view.clear();
-        for (k, &i) in index.iter().take(SLOTS).enumerate() {
+        for (k, &i) in index.iter().take(8).enumerate() {
             let size = match award_image(&self.vfs, &branch, i) {
                 Some(img) => {
                     let img = crate::briefing::scale_to_fit(&img, SLOT);

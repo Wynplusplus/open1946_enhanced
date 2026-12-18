@@ -10,6 +10,8 @@ mod awards_screen;
 mod controls_screen;
 #[path = "menu_credits.rs"]
 mod credits_screen;
+#[path = "menu_dgen.rs"]
+pub mod dgen_screen;
 #[path = "menu_difficulty.rs"]
 mod difficulty_screen;
 #[path = "editor.rs"]
@@ -277,6 +279,10 @@ enum Screen {
     ObjView,
     /// `GUIAwards`: a career's award pictures.
     Awards,
+    /// `GUIDGenPilot`, `GUIDGenPilotDetail`, `GUIDGenDocs` (`menu_dgen.rs`).
+    DGenPilot,
+    DGenDetail,
+    DGenDocs,
 }
 
 /// The dynamic campaign's choices and progress.
@@ -297,8 +303,9 @@ struct Dynamic {
     /// last sortie generated, and the news from the last flight.
     roster: Vec<crate::roster::Pilot>,
     roster_key: String,
-    /// The squadron table's chosen pilot.
+    /// The squadron table's chosen pilot, or the gone table's (newest first) when set.
     roster_sel: usize,
+    roster_gone_sel: Option<usize>,
     date: String,
     news: Vec<String>,
     /// The chosen dynamic campaign's theaters (`DGen/campaigns…dat`; empty: all), the
@@ -885,6 +892,8 @@ pub struct Menu {
     /// the screen Back returns to.
     awards_view: Vec<(Option<(u32, u32)>, String)>,
     awards_back: Screen,
+    /// The dynamic campaign's pilot, logbook and documents screens.
+    pilot_view: dgen_screen::PilotView,
     /// The left button is held (dragging the briefing map), and the cursor at the last frame.
     held: bool,
     last_cursor: (f32, f32),
@@ -1002,6 +1011,7 @@ impl Menu {
             atlas_dirty: false,
             awards_view: Vec::new(),
             awards_back: Screen::Main,
+            pilot_view: Default::default(),
             held: false,
             last_cursor: (0.0, 0.0),
             pending: None,
@@ -1290,6 +1300,9 @@ impl Menu {
             Screen::Training => return self.draw_training(w, h),
             Screen::Credits => return self.draw_credits(w, h),
             Screen::Awards => return self.draw_awards(w, h),
+            Screen::DGenPilot => return self.draw_dgen_pilot(w, h),
+            Screen::DGenDetail => return self.draw_dgen_detail(w, h),
+            Screen::DGenDocs => return self.draw_dgen_docs(w, h),
             Screen::Pilots => return self.draw_pilots(w, h),
             Screen::ViewTypes => return self.draw_view_types(w, h),
             Screen::ObjInfo => return self.draw_objects(w, h),
@@ -1397,6 +1410,9 @@ impl Menu {
             Screen::Training => self.s("training.infoSelect", "Training"),
             Screen::Credits => self.s("credits.info", "Credits"),
             Screen::Awards => self.s("awards.info", "Awards"),
+            Screen::DGenPilot => self.s("dgenpilot.info", "Pilot"),
+            Screen::DGenDetail => self.s("dgendetail.info", "Logbook"),
+            Screen::DGenDocs => self.s("dgendocs.info", "Documents"),
             Screen::Pilots => self.s("player.info", "Pilots"),
             Screen::ViewTypes => self.s("view.info", "View Objects"),
             Screen::ObjInfo => self.s("obj.infoI", "Object Information"),
@@ -1434,6 +1450,9 @@ impl Menu {
             | Screen::Training
             | Screen::Credits
             | Screen::Awards
+            | Screen::DGenPilot
+            | Screen::DGenDetail
+            | Screen::DGenDocs
             | Screen::Pilots
             | Screen::ViewTypes
             | Screen::ObjInfo
@@ -3761,15 +3780,17 @@ impl Menu {
             y1024(240.0),
         );
         let sel = self.dynamic.roster_sel.min(pilots.len().saturating_sub(1));
+        let in_squadron = self.dynamic.roster_gone_sel.is_none();
         if let Some(i) = self.table(
             1,
             area,
             &[17.0, 17.0, 23.0, 23.0],
             &heads,
             &cells,
-            Some(sel),
+            in_squadron.then_some(sel),
         ) {
             self.dynamic.roster_sel = i;
+            self.dynamic.roster_gone_sel = None;
         }
         let gone_t = self.s("dgenroster.Gone", "Gone");
         self.label(
@@ -3808,7 +3829,11 @@ impl Menu {
             x1024(832.0),
             y1024(160.0),
         );
-        self.table(2, garea, &[17.0, 17.0, 46.0], &gheads, &gcells, None);
+        // One pilot is chosen in either table (`GUIDGenRoster`: the squadron's first).
+        let gone_sel = self.dynamic.roster_gone_sel.filter(|&i| i < gone.len());
+        if let Some(i) = self.table(2, garea, &[17.0, 17.0, 46.0], &gheads, &gcells, gone_sel) {
+            self.dynamic.roster_gone_sel = Some(i);
+        }
         let all = pilots.iter().chain(&gone);
         let (flights, kills) = all.fold((0u32, 0.0f64), |a, p| (a.0 + p.sorties, a.1 + p.kills));
         let ft = self.s("dgenroster.Flight", "Overall Flights:");
@@ -3861,26 +3886,46 @@ impl Menu {
         );
         self.sep1024(px, py, w, h, [32.0, 640.0, 962.0, 2.0]);
         let size = 48.0 * h / 768.0;
-        // Awards (`GUIDGenPilot`'s): the chosen pilot's medals.
-        let medals: Vec<i32> = pilots
-            .get(sel)
-            .map(|p| p.medals.iter().map(|&m| m as i32).collect())
-            .unwrap_or_default();
-        let t = self.s("camps.Awards", "Awards");
+        // Documents (`camps.Docs`, when the roster has them).
+        if Self::has_documents(&dir) {
+            let t = self.s("camps.Docs", "Documents");
+            self.label(
+                px + x1024(560.0),
+                py + y1024(656.0),
+                x1024(320.0),
+                y1024(48.0),
+                0,
+                &t,
+                gray,
+            );
+            if self.lamp(px + x1024(512.0), py + y1024(680.0), size, 48.0, true) {
+                self.open_documents();
+                return;
+            }
+        }
+        // Pilot Profile (`GUIDGenPilot`): the chosen pilot, squadron or gone.
+        let chosen = match self.dynamic.roster_gone_sel {
+            Some(i) => gone.iter().rev().nth(i).cloned().map(|p| (p, false)),
+            None => pilots.get(sel).cloned().map(|p| (p, sel == 0)),
+        };
+        let t = self.s("dgenroster.PilotProfile", "Pilot Profile");
         self.label(
-            px + x1024(608.0),
+            px + x1024(432.0),
             py + y1024(656.0),
-            x1024(320.0),
+            x1024(498.0),
             y1024(48.0),
             2,
             &t,
             gray,
         );
-        let ok = !medals.is_empty();
-        if self.lamp(px + x1024(968.0), py + y1024(680.0), size, 48.0, ok) && ok {
-            let branch: String = cc.chars().take(2).collect();
-            self.open_awards(&branch, &medals, Screen::Roster);
-            return;
+        let ok = chosen.is_some();
+        if self.lamp(px + x1024(968.0), py + y1024(680.0), size, 192.0, ok) {
+            if let Some((p, player)) = chosen {
+                let branch: String = cc.chars().take(2).collect();
+                let r = rank(p.rank);
+                self.open_pilot(p, player, r, &branch);
+                return;
+            }
         }
         if self.lamp(px + x1024(56.0), py + y1024(680.0), size, 96.0, true) {
             self.screen = if self.brief.as_ref().is_some_and(|b| b.dgen) {
@@ -5300,6 +5345,13 @@ impl Menu {
         };
         let cc = country.to_ascii_lowercase();
         let ru_de = cc.starts_with("ru") || cc.starts_with("de");
+        // The player's history before the flight (what it adds goes to the logbook).
+        let had = self.dynamic.roster.first().map_or(0, |p| p.events.len());
+        let player = self
+            .dynamic
+            .roster
+            .first()
+            .map(|p| (p.first.clone(), p.last.clone()));
         let (gone, mut news, skipped) = crate::roster::apply(
             &mut self.dynamic.roster,
             &flight,
@@ -5315,6 +5367,52 @@ impl Menu {
             &self.dynamic.roster,
             &gone,
         );
+        // The logbook (`logbook.dat`, `GUIDGenPilotDetail`): the date, the aircraft, the
+        // operation, what befell the player, and the time flown.
+        let me = self.dynamic.roster.iter().chain(&gone).find(|p| {
+            player
+                .as_ref()
+                .is_some_and(|(f, l)| p.first == *f && p.last == *l)
+        });
+        let events: Vec<String> = me
+            .map(|p| {
+                p.events
+                    .iter()
+                    .skip(had)
+                    .map(|e| e.split_once(' ').map_or(e.clone(), |(_, r)| r.to_owned()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let minutes = report
+            .lines()
+            .find_map(|l| l.strip_prefix("minutes ")?.trim().parse::<f64>().ok())
+            .unwrap_or(0.0);
+        let class = self
+            .dynamic
+            .rows
+            .get(self.dynamic.row)
+            .map(|r| r.1.trim_start_matches("air.").to_owned())
+            .unwrap_or_default();
+        let mission = if self.dynamic.last_op.is_empty() {
+            theater.clone()
+        } else {
+            format!("{theater}: {}", self.dynamic.last_op)
+        };
+        let entry = dgen_screen::LogEntry {
+            date: date.clone(),
+            plane: class,
+            mission,
+            events,
+            flight_time: dgen_screen::flight_time(minutes),
+        };
+        let path = roster_dir(&theater, self.dynamic.red).join("logbook.dat");
+        let mut old = std::fs::read(&path).unwrap_or_default();
+        old.extend(
+            dgen_screen::write_log_entry(&entry)
+                .chars()
+                .map(|c| c as u32 as u8),
+        );
+        let _ = std::fs::write(&path, old);
         if skipped > 0 {
             // The campaign moves on a day per mission flown without the player (a day is two
             // sorties).
@@ -5520,6 +5618,32 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
         }
         "dynamic" => Screen::Dynamic,
         "roster" => Screen::Roster,
+        "dgen-pilot" | "dgen-detail" | "dgen-docs" => {
+            // The shown roster's first pilot (the player).
+            let theater = menu
+                .dynamic
+                .theaters
+                .get(menu.dynamic.sel)
+                .cloned()
+                .unwrap_or_default();
+            menu.load_roster(&theater);
+            let cc = roster_country(&menu.root, &theater, menu.dynamic.red);
+            let ranks = menu.roster_ranks(&theater);
+            if let Some(p) = menu.dynamic.roster.first().cloned() {
+                let r = ranks
+                    .get(&p.rank.to_string())
+                    .map(|s| s.trim().to_owned())
+                    .unwrap_or_default();
+                let branch: String = cc.chars().take(2).collect();
+                menu.open_pilot(p, true, r, &branch);
+            }
+            match screen {
+                "dgen-detail" => menu.open_logbook(),
+                "dgen-docs" => menu.open_documents(),
+                _ => {}
+            }
+            menu.screen
+        }
         "dgen-brief" => {
             // The first operation's next sortie, generated.
             let rows = menu.dgen_rows();

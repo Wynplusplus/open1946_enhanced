@@ -547,10 +547,44 @@ Roster (`GUIDGenRoster`, panel 0,32 1024×736):
   (384 wide), values at 576.
 - A separator at 32,640 (962 wide); Back at 56,680 returns to the briefing.
 
-The roster's squadron table takes a click to choose a pilot (the first at the start); Awards
-(label right-aligned at 608,656 320 wide, lamp 968,680, lit when the pilot holds medals) opens the
-Awards screen with that pilot's medals (`GUIDGenPilot`'s Awards). Not ported: the pilot profile and
-documents screens, and choosing the squadron.
+A click chooses a pilot in either table (one at a time; the squadron's first at the start).
+Pilot Profile (`dgenroster.PilotProfile`, label right-aligned at 432,656 498 wide, lamp 968,680)
+opens the chosen pilot's profile. Documents (`camps.Docs`, label 560,656, lamp 512,680) shows only
+when the roster's folder has `documents.dat`. Not ported: choosing the squadron.
+
+Pilot profile (`GUIDGenPilot`, panel 0,32 1024×736): a sheet at 32,32 962×560 (sunken, white),
+inside it (positions from the sheet's corner):
+- The title `dgenpilot.Title` centred at 400,16 368 wide.
+- Labels right-aligned at 272 (128 wide, the small font) at y 112 + 32·i: Name, Surname, Rank,
+  Place (of birth), Sorties, Kills, Ground Kills; Year (of birth) right-aligned at 648,176 144 wide.
+- Values at 416, y 100 + 32·i (first and last name, rank, place, sorties, kills as the roster
+  writes them, ground kills), the birth date at 800,164; brass (99,89,74) rules 1 px under each
+  field: 416 at y 128/160/224 480 wide, 416,192 224 wide, 800,192 96 wide, 416 at y 256/288/320 112
+  wide.
+- The photo at 32,32 (192×256) when the pilot has one (OpenIL2's rosters record none).
+- The latest award's picture in a button at 32,304 192×164 (drawn at +3, +5 while pressed,
+  186×158); it opens the Awards screen with the pilot's awards. No button without awards.
+- The pilot's history (`EVENT:` lines) from 288,352, wrapped at 590; the wheel scrolls it.
+- A separator at 32,624 (960 wide); Back (`camps.Back`, label 96,656, lamp 56,680, or Esc)
+  returns to the roster; for the player (the roster's first pilot) Detail (`dgenpilot.Detail`,
+  label right-aligned at 464,656 460 wide, lamp 968,680) opens the logbook.
+
+Logbook (`GUIDGenPilotDetail`): a table at 32,32 960×560 with Date, Plane (the class's name),
+Mission, Flight Time and Notes (`dgendetail.*`), each row as tall as its longest wrapped cell; the
+wheel scrolls it. Back (label 96,658, lamp 56,682) returns to the profile. The logbook is
+`logbook.dat` in the roster's folder: per flight `DATE:`, `PLANE:` (the class without `air.`),
+`MISSION:`, any `EVENT:` lines and `FLIGHT TIME:`, which ends the entry; entries without a date,
+plane or mission are skipped. The original's DGen.exe writes it; OpenIL2 adds an entry after each
+dynamic campaign flight: the roster's date, the aircraft flown, "theater: operation", the
+player's new history lines without their date, and the time flown as `h:mm` (the flight report's
+`minutes`).
+
+Documents (`GUIDGenDocs`): the titles in a table at 48,48 928×132 (the chosen one in white on
+black), and the chosen document's text in a sheet at 48,212 928×396 (empty lines
+dropped, wrapped; the wheel scrolls). A separator at 32,640 (962 wide); Back (label 96,656, lamp
+56,680) returns to the roster. `documents.dat` in the roster's folder lists them, a file name
+(in the same folder) then the title per line. The original's DGen.exe writes them; OpenIL2 does
+not, so the screen shows for rosters that have them.
 
 ## Awards
 `GUIAwards` (panel 0,32 1024×736): up to eight awards in two rows of four, each its picture at
@@ -559,6 +593,7 @@ documents screens, and choosing the squadron.
 the names `award.properties` there (key `n`). A separator at 32,624 (960 wide); Back
 (`awards.Back`, label 96,658, lamp 56,680, or Esc) returns. It opens from the career record's Awards
 lamp (label right-aligned at 568,576 200 wide, lamp 808,600 in the record's panel; lit when the
-career holds awards, by its best score: `Campaign.getAwards`) and from the dynamic campaign roster.
+career holds awards, by its best score: `Campaign.getAwards`) and from the dynamic campaign pilot
+profile's award.
 (The original shows a German or Finnish career's `awardh<n>` pictures when the install allows them;
 OpenIL2 shows `award<n>`.)
