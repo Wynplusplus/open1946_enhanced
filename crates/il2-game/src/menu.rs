@@ -471,7 +471,18 @@ fn gui_art(vfs: &Vfs, root: &Path) -> Vec<(String, il2_render::Image)> {
             rgba: vec![0; (MAP2D * MAP2D * 4) as usize],
         },
     ));
-    for name in crate::briefing::ICONS {
+    // The objectives' and route's icons, the front line's tiles and the beacons'.
+    let extra = [
+        "front1",
+        "front2",
+        "front3",
+        "front4",
+        "beacon",
+        "beaconYG",
+        "ILS",
+        "RadioStation",
+    ];
+    for name in crate::briefing::ICONS.iter().chain(extra.iter()) {
         if let Some(img) = crate::briefing::icon_image(vfs, name) {
             out.push((format!("i_{name}"), img));
         }
@@ -915,6 +926,8 @@ pub struct Menu {
     qmb_stats: crate::qmb_stats::Stats,
     /// The mission of the last flight started.
     flown: String,
+    /// A screenshot mode placed the mouse itself.
+    shot_cursor: bool,
     /// The left button is held (dragging the briefing map), and the cursor at the last frame.
     held: bool,
     last_cursor: (f32, f32),
@@ -1036,6 +1049,7 @@ impl Menu {
             loadsave: Default::default(),
             qmb_stats: Default::default(),
             flown: String::new(),
+            shot_cursor: false,
             held: false,
             last_cursor: (0.0, 0.0),
             pending: None,
@@ -2251,7 +2265,8 @@ impl Menu {
 
     /// Shows the briefing of `mission` (as `--mission` takes it).
     fn open_briefing(&mut self, mission: &str, text: String, career: bool) {
-        let b = crate::briefing::load(&self.vfs, &self.root, mission, text, career, MAP2D);
+        let mut b = crate::briefing::load(&self.vfs, &self.root, mission, text, career, MAP2D);
+        self.brief_extras(&mut b);
         if let Some(img) = &b.image {
             self.hud.blit_image("map2d", img);
             self.atlas_dirty = true;
@@ -2260,6 +2275,68 @@ impl Menu {
         self.scroll[2] = 0;
         self.combo_open = None;
         self.screen = Screen::Briefing;
+    }
+
+    /// The briefing map's place names, beacons and target names.
+    fn brief_extras(&mut self, b: &mut crate::briefing::Brief) {
+        let file = if Path::new(&b.mission).is_absolute() {
+            PathBuf::from(&b.mission)
+        } else {
+            self.root.join(&b.mission)
+        };
+        let data = std::fs::read(file).unwrap_or_default();
+        let m = il2_formats::mission::Mission::parse(&data);
+        let mis = SectFile::parse(&data);
+        let lang = language();
+        if let Some((path, folder)) = crate::briefing::text_file(&self.vfs, &m.map) {
+            let names = properties_vfs(&self.vfs, &format!("i18n/{folder}"), &lang);
+            if let Ok(d) = self.vfs.read(&path) {
+                b.names = crate::briefing::place_names(&d, &names);
+            }
+        }
+        if self.fms.is_none() {
+            self.fms = il2_data::FlightModels::open(&self.vfs).ok();
+        }
+        let Some(fms) = self.fms.as_ref() else {
+            return;
+        };
+        let classes = il2_data::Classes::new(&self.vfs, &fms.keys);
+        let technics = self
+            .vfs
+            .read("com/maddox/il2/objects/technics.ini")
+            .map(|d| SectFile::parse(&d))
+            .unwrap_or_default();
+        b.beacons = crate::beacons::for_army(&m, &technics, &crate::beacons::ids(&classes), b.army);
+        // `nameTarget`: a column by its type's names, a flight by its class's short name.
+        let tech = properties_vfs(&self.vfs, "i18n/technics", &lang);
+        let t = |k: &str| tech.get(k).cloned().unwrap_or_else(|| k.to_owned());
+        for tg in &mut b.targets {
+            let Some(obj) = tg.object.clone() else {
+                continue;
+            };
+            let chief = mis.section_ci("Chiefs").and_then(|s| {
+                s.entries
+                    .iter()
+                    .find(|(k, _)| k.trim() == obj)
+                    .map(|(_, v)| v.clone())
+            });
+            tg.name = if let Some(v) = chief {
+                v.split_whitespace()
+                    .next()
+                    .and_then(|c| c.split_once('.'))
+                    .map(|(a, b)| format!("{} {}", t(a), t(b)))
+            } else {
+                mis.section_ci(&obj)
+                    .and_then(|s| s.get_ci("Class"))
+                    .map(|c| format!("com.maddox.il2.objects.{}", c.trim()))
+                    .and_then(|c| {
+                        match classes.class_properties(&c).get("iconFar_shortClassName") {
+                            Some(il2_data::anim::Value::Str(s)) => Some(s.clone()),
+                            _ => None,
+                        }
+                    })
+            };
+        }
     }
 
     /// Reads a finished flight's report for the debriefing (`GUISingleStat`).
@@ -2570,6 +2647,49 @@ impl Menu {
                     .image("map2d", src, a[0], a[1], c[0], c[1], [1.0; 4]);
             }
         }
+        // The scale as the original's camera has it (pixels per metre at 1024 wide) and its zoom
+        // step (`curScale`, 0 nearest of 0.064, 0.032 … 0.00025).
+        let ws = (1.0 / mpp) * 1024.0 / w as f64;
+        let cur_scale = (0.064 / ws).log2().round().clamp(0.0, 8.0);
+        // Place names (`Land2DText`): level 0 far (below 0.01), 2 near (above 0.05).
+        let level = if ws < 0.01 {
+            0
+        } else if ws > 0.05 {
+            2
+        } else {
+            1
+        };
+        let in_box = |p: [f32; 2]| p[0] >= r[0] && p[0] <= r[2] && p[1] >= r[1] && p[1] <= r[3];
+        for n in &b.names {
+            if n.levels & (1 << level) == 0 {
+                continue;
+            }
+            let q = to_screen(n.x, n.y);
+            let fs = self.fs * [0.8, 1.0, 1.25][n.font as usize];
+            let tw = self.hud.text_width(&n.text) * fs;
+            let th = self.hud.line_height() * fs;
+            let x = q[0] - [0.0, tw / 2.0, tw][n.align as usize];
+            if x < r[0] || x + tw > r[2] || q[1] - th < r[1] || q[1] > r[3] {
+                continue;
+            }
+            let c = crate::briefing::TEXT_COLORS[n.color as usize];
+            let col = [
+                c[0] as f32 / 255.0,
+                c[1] as f32 / 255.0,
+                c[2] as f32 / 255.0,
+                1.0,
+            ];
+            self.hud.text_sized(x, q[1] - th, &n.text, fs, col);
+        }
+        // The front line.
+        crate::pad::front_tiles(
+            &mut self.hud,
+            &b.front,
+            (vx, vy),
+            1.0 / mpp,
+            [r[0] as f64, r[1] as f64, bw, bh],
+            r,
+        );
         // The route: black lines, yellow waypoint icons, the last one numbered.
         let pts: Vec<[f32; 2]> = b.path.iter().map(|p| to_screen(p.x, p.y)).collect();
         for s2 in pts.windows(2) {
@@ -2579,7 +2699,6 @@ impl Menu {
         }
         let isz = 24.0 * h / 768.0;
         let yellow = [1.0, 1.0, 0.0, 1.0];
-        let in_box = |p: [f32; 2]| p[0] >= r[0] && p[0] <= r[2] && p[1] >= r[1] && p[1] <= r[3];
         let mut icons: Vec<(usize, [f32; 2])> =
             b.path.iter().zip(&pts).map(|(p, q)| (p.icon, *q)).collect();
         icons.extend(b.targets.iter().map(|t| (t.icon, to_screen(t.x, t.y))));
@@ -2608,6 +2727,131 @@ impl Menu {
                 self.fs,
                 [0.0, 0.0, 0.0, 1.0],
             );
+        }
+        // Each leg's number beside its waypoint, placed by the leg's course and the last one's;
+        // zoomed in (`curScale` below 2) also the height, course and length of legs of 0.5 km
+        // or more (`drawPlayerPath`).
+        let black = [0.0, 0.0, 0.0, 1.0];
+        let lh = self.hud.line_height() * self.fs;
+        let mut last = 0.0f64;
+        let k = 1.0 - cur_scale / 7.0;
+        for i in 0..b.path.len().saturating_sub(1) {
+            let (p, n) = (&b.path[i], &b.path[i + 1]);
+            let (dx, dy) = (p.x - n.x, p.y - n.y);
+            let course = ((dx.atan2(dy).to_degrees() + 180.0).rem_euclid(360.0)).round() % 360.0;
+            // Offsets up the screen are positive, as in the original's GL coordinates.
+            let (mut ox, mut oy) = match course {
+                c if c < 90.0 && (270.0..=360.0).contains(&last) => (-35.0, 40.0),
+                c if c < 90.0 => (15.0, -40.0),
+                c if c < 180.0 && (180.0..270.0).contains(&last) => (-35.0, -15.0),
+                c if c < 180.0 => (15.0, 40.0),
+                c if c < 270.0 && (90.0..180.0).contains(&last) => (15.0, 40.0),
+                c if c < 270.0 => (-35.0, 40.0),
+                _ if (0.0..90.0).contains(&last) => (15.0, -40.0),
+                _ => (-35.0, -40.0),
+            };
+            ox *= k;
+            oy *= k;
+            if cur_scale >= 3.0 {
+                if ox < 0.0 {
+                    ox /= 2.0;
+                }
+                if oy > 0.0 {
+                    oy /= 2.0;
+                }
+            }
+            last = course;
+            let q = pts[i];
+            if !in_box(q) {
+                continue;
+            }
+            let (tx, ty) = (q[0] + ox as f32, q[1] - oy as f32);
+            let mut put = |row: f32, t: &str, hud: &mut crate::hud::Hud| {
+                let y = ty + row * 12.0 * h / 768.0 - lh;
+                if tx >= r[0] && y >= r[1] && tx <= r[2] && y + lh <= r[3] {
+                    hud.text_sized(tx, y, t, self.fs, black);
+                }
+            };
+            put(0.0, &format!("{}.", i + 1), &mut self.hud);
+            let km = (dx * dx + dy * dy).sqrt() / 1000.0;
+            if cur_scale < 2.0 && km >= 0.5 {
+                put(1.0, &format!("{}m", p.z as i64), &mut self.hud);
+                put(2.0, &format!("{}°", course as i64), &mut self.hud);
+                put(
+                    3.0,
+                    &format!("{:.1} km", (km * 10.0).trunc() / 10.0),
+                    &mut self.hud,
+                );
+            }
+        }
+        // Radio beacons with Realistic Navigation Instruments, in the player's side's colour,
+        // their identifiers once zoomed in past 0.02 (`drawBeacons`).
+        if self
+            .difficulty
+            .has(crate::difficulty::Flag::RealisticNavInstruments)
+        {
+            let side = match b.army {
+                1 => [1.0, 0.0, 0.0, 1.0],
+                2 => [0.0, 0.0, 1.0, 1.0],
+                _ => [1.0; 4],
+            };
+            for bc in &b.beacons {
+                let q = to_screen(bc.x, bc.y);
+                if !in_box(q) {
+                    continue;
+                }
+                self.hud
+                    .icon(&format!("i_{}", bc.icon), q[0], q[1], isz, side);
+                if ws > 0.02 {
+                    self.hud
+                        .text_sized(q[0] + 20.0, q[1] + 15.0 - lh, &bc.id, self.fs, side);
+                }
+            }
+        }
+        // The objective under the mouse: a tooltip with primary or secondary, its kind and what
+        // it names (`drawTargets`), above the icon, kept in the map.
+        let hover = b.targets.iter().enumerate().rev().find_map(|(i, t)| {
+            let q = to_screen(t.x, t.y);
+            (in_box(q) && (cx - q[0]).abs() <= isz / 2.0 && (cy - q[1]).abs() <= isz / 2.0)
+                .then_some((i, q))
+        });
+        if let Some((i, q)) = hover {
+            let t = &b.targets[i];
+            let kinds = [
+                ("brief.Destroy", "Destroy"),
+                ("brief.DestroyGround", "Destroy Ground"),
+                ("brief.DestroyBridge", "Destroy Bridge"),
+                ("brief.Inspect", "Inspect"),
+                ("brief.Escort", "Escort"),
+                ("brief.Defence", "Defend"),
+                ("brief.DefenceGround", "Defend Ground"),
+                ("brief.DefenceBridge", "Defend Bridge"),
+            ];
+            let mut lines = vec![if t.primary {
+                self.s("brief.Primary", "Primary")
+            } else {
+                self.s("brief.Secondary", "Secondary")
+            }];
+            if let Some((k, d)) = kinds.get(t.kind as usize) {
+                lines.push(self.s(k, d));
+            }
+            if let Some(n) = &t.name {
+                lines.push(n.clone());
+            }
+            let pad = 3.0;
+            let tw = lines
+                .iter()
+                .map(|l| self.hud.text_width(l) * self.fs)
+                .fold(0.0f32, f32::max)
+                + 2.0 * pad;
+            let th = lh * lines.len() as f32 + 2.0 * pad;
+            let x = (q[0] - tw / 2.0).min(r[2] - tw).max(r[0]);
+            let y = (q[1] - isz / 2.0 - th).max(r[1]).min(r[3] - th);
+            self.hud.rect(x, y, x + tw, y + th, [1.0, 1.0, 0.5, 0.81]);
+            for (k, l) in lines.iter().enumerate() {
+                self.hud
+                    .text_sized(x + pad, y + pad + k as f32 * lh, l, self.fs, black);
+            }
         }
         // The description: black text in a sunken box; the wheel scrolls it.
         let (dx, dy, dw, dh) = (
@@ -6023,8 +6267,32 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
                 .and_then(|c| c.items.first())
                 .and_then(|p| p.missions.first())
                 .map(|m| (m.path.clone(), m.briefing.clone()));
+            // Tests: another mission (`IL2_SHOT_MISSION`), a closer view (`IL2_SHOT_SPAN`, metres
+            // across), the mouse on its first objective.
+            let first = std::env::var("IL2_SHOT_MISSION")
+                .ok()
+                .map(|m| (m, String::new()))
+                .or(first);
             if let Some((path, text)) = first {
                 menu.open_briefing(&path, text, false);
+            }
+            if let (Some(b), Some(span)) = (
+                menu.brief.as_mut(),
+                std::env::var("IL2_SHOT_SPAN")
+                    .ok()
+                    .and_then(|v| v.parse().ok()),
+            ) {
+                b.view.2 = span;
+                if let Some(t) = b.targets.first() {
+                    b.view.0 = t.x;
+                    b.view.1 = t.y;
+                    // The map box's centre on a 1280×720 shot.
+                    menu.cursor = (
+                        (32.0 + 3.0 + (528.0 - 6.0) / 2.0) * 1280.0 / 1024.0,
+                        32.0 * 720.0 / 768.0 + (32.0 + 3.0 + (560.0 - 6.0) / 2.0) * 720.0 / 768.0,
+                    );
+                    menu.shot_cursor = true;
+                }
             }
             Screen::Briefing
         }
@@ -6035,7 +6303,9 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
     if let Some(a) = &menu.hud.atlas {
         r.set_overlay_atlas(a);
     }
-    menu.cursor = (300.0, 320.0);
+    if !menu.shot_cursor {
+        menu.cursor = (300.0, 320.0);
+    }
     menu.draw(w as f32, h as f32);
     if menu.screen == Screen::ObjView {
         // The model loads on the first frame; draw again with it.

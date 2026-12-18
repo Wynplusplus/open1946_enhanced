@@ -30,6 +30,8 @@ pub struct Point {
     pub icon: usize,
     pub x: f64,
     pub y: f64,
+    /// The waypoint's height, metres.
+    pub z: f64,
 }
 
 /// An objective: icon (index into `ICONS`), position, primary.
@@ -39,6 +41,101 @@ pub struct Target {
     pub x: f64,
     pub y: f64,
     pub primary: bool,
+    /// The objective's kind (`[Target]` type 0…7) and the object it names, when not a bridge.
+    pub kind: u8,
+    pub object: Option<String>,
+    /// The tooltip's third line (`nameTarget`), filled by the menu.
+    pub name: Option<String>,
+}
+
+/// A place name of the map (`Land2DText`, the `[text]` file of its `load.ini`): position, text,
+/// the zoom levels it shows at (bits 0 far, 1 middle, 2 near), alignment (0 left, 1 centre,
+/// 2 right), font (0…2) and colour (`TEXT_COLORS`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlaceName {
+    pub x: f64,
+    pub y: f64,
+    pub text: String,
+    pub levels: u8,
+    pub align: u8,
+    pub font: u8,
+    pub color: u8,
+}
+
+/// `Land2DText.color`: the place names' 20 colours.
+pub const TEXT_COLORS: [[u8; 3]; 20] = [
+    [0, 0, 0],
+    [128, 0, 0],
+    [0, 128, 0],
+    [128, 128, 0],
+    [0, 0, 128],
+    [128, 0, 128],
+    [0, 128, 128],
+    [192, 192, 192],
+    [192, 220, 192],
+    [166, 202, 240],
+    [255, 251, 240],
+    [160, 160, 164],
+    [128, 128, 128],
+    [255, 0, 0],
+    [0, 255, 0],
+    [255, 255, 0],
+    [0, 0, 255],
+    [255, 0, 255],
+    [0, 255, 255],
+    [255, 255, 255],
+];
+
+/// The map's place-name file (`maps/<dir>/<[text] file>`) and the folder name, which names its
+/// translation bundle (`i18n/<folder>`).
+pub fn text_file(vfs: &Vfs, map: &str) -> Option<(String, String)> {
+    let ini_path = format!("maps/{map}");
+    let dir = &ini_path[..ini_path.rfind('/')?];
+    let ini = SectFile::parse(&vfs.read(&ini_path).ok()?);
+    let file = ini.section_ci("text")?.entries.first()?.0.trim().to_owned();
+    let folder = dir.rsplit('/').next()?.to_owned();
+    Some((format!("{dir}/{file}"), folder))
+}
+
+/// Parses a place-name file: `x y levels align font color text` per line, each text through
+/// `names` when it has it. Like the original it stops at an empty text.
+pub fn place_names(
+    data: &[u8],
+    names: &std::collections::HashMap<String, String>,
+) -> Vec<PlaceName> {
+    let text: String = data.iter().map(|&b| b as char).collect();
+    let mut out = Vec::new();
+    for l in text.lines() {
+        let mut rest = l.trim_start();
+        let mut num = |lo: f64, hi: f64, def: f64| -> f64 {
+            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            let v = rest[..end].parse::<f64>().ok();
+            if v.is_some() {
+                rest = rest[end..].trim_start();
+            }
+            v.map_or(def, |v| v.clamp(lo, hi))
+        };
+        let x = num(f64::MIN, f64::MAX, 0.0);
+        let y = num(f64::MIN, f64::MAX, 0.0);
+        let levels = num(1.0, 7.0, 7.0) as u8;
+        let align = num(0.0, 2.0, 1.0) as u8;
+        let font = num(0.0, 2.0, 1.0) as u8;
+        let color = num(0.0, 19.0, 0.0) as u8;
+        let t = rest.trim();
+        if t.is_empty() {
+            break;
+        }
+        out.push(PlaceName {
+            x,
+            y,
+            text: names.get(t).cloned().unwrap_or_else(|| t.to_owned()),
+            levels,
+            align,
+            font,
+            color,
+        });
+    }
+    out
 }
 
 pub struct Brief {
@@ -60,6 +157,12 @@ pub struct Brief {
     pub view: (f64, f64, f64),
     /// The mission as the Arming screen changed it (loadout, fuel), flown instead.
     pub armed: Option<std::path::PathBuf>,
+    /// The map's place names, the front markers (x, y, side), the player's side and the radio
+    /// beacons it can use.
+    pub names: Vec<PlaceName>,
+    pub front: Vec<(f64, f64, u8)>,
+    pub army: u8,
+    pub beacons: Vec<crate::beacons::Beacon>,
 }
 
 /// The player's route: the `_Way` points of the player's wing. `TAKEOFF_004` and `TAKEOFF_005`
@@ -82,6 +185,7 @@ pub fn route(m: &Mission, mis: &SectFile) -> Vec<Point> {
             }
             let mut t = v.split_whitespace().filter_map(|x| x.parse::<f64>().ok());
             let (x, y) = (t.next()?, t.next()?);
+            let z = t.next().unwrap_or(0.0);
             let icon = if k.starts_with("TAKEOFF") {
                 1
             } else if k.starts_with("LANDING") {
@@ -91,7 +195,7 @@ pub fn route(m: &Mission, mis: &SectFile) -> Vec<Point> {
             } else {
                 0
             };
-            Some(Point { icon, x, y })
+            Some(Point { icon, x, y, z })
         })
         .collect()
 }
@@ -116,6 +220,12 @@ pub fn targets(m: &Mission) -> Vec<Target> {
                 x: o.x,
                 y: o.y,
                 primary: o.importance == 0,
+                kind: o.kind,
+                object: o
+                    .object
+                    .clone()
+                    .filter(|n| !n.starts_with("Bridge") && o.kind != 2 && o.kind != 7),
+                name: None,
             }
         })
         .collect()
@@ -159,6 +269,28 @@ pub fn load(vfs: &Vfs, root: &Path, path: &str, text: String, career: bool, fit:
         targets: tg,
         view,
         armed: None,
+        names: Vec::new(),
+        front: mis
+            .section_ci("FrontMarker")
+            .map(|s| {
+                s.entries
+                    .iter()
+                    .filter_map(|(_, v)| {
+                        let t: Vec<f64> = v
+                            .split_whitespace()
+                            .filter_map(|x| x.parse().ok())
+                            .collect();
+                        (t.len() >= 3).then(|| (t[0], t[1], t[2] as u8))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        army: mis
+            .section_ci("MAIN")
+            .and_then(|s| s.get_ci("army"))
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(1),
+        beacons: Vec::new(),
     }
 }
 
@@ -312,6 +444,29 @@ mod tests {
         assert_eq!(t.len(), 2);
         assert_eq!((t[0].icon, t[0].primary), (5, true));
         assert_eq!((t[1].icon, t[1].primary), (6, false));
+    }
+
+    #[test]
+    fn place_names_file() {
+        let mut names = std::collections::HashMap::new();
+        names.insert("Townb".to_owned(), "Town B".to_owned());
+        let d = b"100 200 7 1 1 0 Towna\n300.5 400 2 0 2 19 Townb\n5 5 9 5 5 40  Big  Town \n1 1 7 1 1 0\n9 9 7 1 1 0 Never\n";
+        let n = place_names(d, &names);
+        assert_eq!(n.len(), 3);
+        assert_eq!(
+            (n[0].x, n[0].y, n[0].text.as_str()),
+            (100.0, 200.0, "Towna")
+        );
+        assert_eq!(n[1].text, "Town B");
+        assert_eq!(
+            (n[1].levels, n[1].align, n[1].font, n[1].color),
+            (2, 0, 2, 19)
+        );
+        assert_eq!(
+            (n[2].levels, n[2].align, n[2].font, n[2].color),
+            (7, 2, 2, 19)
+        );
+        assert_eq!(n[2].text, "Big  Town");
     }
 
     #[test]

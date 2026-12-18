@@ -504,8 +504,34 @@ The map:
   (`tdestroychief` when it names a `[Chiefs]` entry), 1 `tdestroyground`, 2 `tdestroybridge`,
   3 `tinspect`, 4 `tescort`, 5 `tdefence`, 6 `tdefenceground`, 7 `tdefencebridge`.
 
-Not ported: the target tooltips, the beacons (shown with realistic navigation), the front line,
-the map's place names, the waypoint headings, the Difficulty and Arming screens.
+- The scale is the original camera's `worldScale` (screen pixels per metre for a 1024-wide
+  screen); its zoom step `curScale` is the nearest of 0.064, 0.032 … 0.00025 (0 nearest).
+- Place names (`Land2DText`): the file named in the `[text]` section of the map's `load.ini`,
+  one `x y levels align font color text` line each (levels 1–7, default 7; align and font 0–2,
+  default 1; colour 0–19 of a fixed table: black, dark red, dark green, olive, navy, purple,
+  teal, silver, 192/220/192, 166/202/240, 255/251/240, 160/160/164, grey, red, green, yellow,
+  blue, magenta, cyan, white). Texts go through `i18n/<map folder>`. A name shows at its levels'
+  bits: bit 0 below scale 0.01, bit 2 above 0.05, bit 1 between; its point is the text's lower
+  left, centre or right by alignment.
+- The front line from the mission's `[FrontMarker]`, as on the map pad (docs/behavior/cockpit.md).
+- Each leg's number beside its waypoint, offset by the leg's course quadrant (and the previous
+  leg's): 0–90° right 15 and down 40, unless the last came from 270–360°, then left 35, up 40;
+  90–180° right 15, up 40 (from 180–270°: left 35, down 15); 180–270° left 35, up 40 (from
+  90–180°: right 15, up 40); 270–360° left 35, down 40 (from 0–90°: right 15, down 40); scaled
+  by 1 − curScale/7, and from curScale 3 lefts and ups halved. Below curScale 2 legs of 0.5 km or
+  more add, a line (12 px) each: the waypoint's height (`<z>m`), the course (`<deg>°`) and the
+  length cut to a tenth (`12.3 km`).
+- With Realistic Navigation Instruments the radio beacons the player's side can use, in its
+  colour, with their identifiers 20 px right of and 15 px below the icon once the scale passes
+  0.02.
+- The objective under the mouse (within half an icon) gets a tooltip above it, kept in the map:
+  light yellow (255,255,127 at 81 %), black text, lines `brief.Primary`/`brief.Secondary`, the
+  kind (`brief.Destroy`, `DestroyGround`, `DestroyBridge`, `Inspect`, `Escort`, `Defence`,
+  `DefenceGround`, `DefenceBridge`), and what it names: a column by its type
+  (`i18n/technics` of both halves of `Vehicles.Name`), a flight by its class's
+  `iconFar_shortClassName`; bridges name nothing.
+
+Not ported: the briefing map's grid and its square labels.
 
 ## Debriefing
 After a flight started from the briefing, the runtime's statistics screen (`GUISingleStat`)

@@ -552,20 +552,51 @@ impl Pad {
     /// side of its nearest marker; cells bordering another side draw a 32-pixel stroke tile
     /// (`icons/front1…4`) in their side's colour, chosen by which neighbours share the side.
     fn draw_front(&self, hud: &mut Hud, w: f64, h: f64, rr: [f32; 4]) {
-        let sides: std::collections::HashSet<u8> = self.front.iter().map(|m| m.2).collect();
-        if self.front.len() < 2 || sides.len() < 2 {
+        front_tiles(
+            hud,
+            &self.front,
+            self.centre,
+            self.scale(w),
+            self.rect(w, h),
+            rr,
+        );
+    }
+}
+
+/// The side of the marker nearest (x, y), 0 without markers.
+fn nearest_side(front: &[(f64, f64, u8)], x: f64, y: f64) -> u8 {
+    front
+        .iter()
+        .min_by(|a, b| {
+            let da = (a.0 - x).powi(2) + (a.1 - y).powi(2);
+            let db = (b.0 - x).powi(2) + (b.1 - y).powi(2);
+            da.total_cmp(&db)
+        })
+        .map_or(0, |m| m.2)
+}
+
+/// Draws the front line of `front` markers in a view: `centre` (metres) at the middle of `r`
+/// (x, y, width, height in pixels), `s` pixels per metre; whole tiles inside `rr` only.
+pub fn front_tiles(
+    hud: &mut Hud,
+    front: &[(f64, f64, u8)],
+    centre: (f64, f64),
+    s: f64,
+    r: [f64; 4],
+    rr: [f32; 4],
+) {
+    {
+        let sides: std::collections::HashSet<u8> = front.iter().map(|m| m.2).collect();
+        if front.len() < 2 || sides.len() < 2 {
             return;
         }
-        let r = self.rect(w, h);
-        let s = self.scale(w);
         let step = 16.0 / s;
         let (nx, ny) = ((r[2] / 16.0) as usize + 5, (r[3] / 16.0) as usize + 5);
         // The grid's origin: the bottom-left of the view, snapped to whole cells.
-        let (left, top) = self.world_at(w, h, r[0], r[1]);
-        let (_, bottom) = self.world_at(w, h, r[0], r[1] + r[3]);
+        let left = centre.0 - r[2] / 2.0 / s;
+        let bottom = centre.1 - r[3] / 2.0 / s;
         let ox = ((left / step).floor() - 1.0) * step;
         let oy = ((bottom / step).floor() - 1.0) * step;
-        let _ = top;
         let mut mask = vec![0u8; nx * ny];
         for j in 0..ny {
             for i in 0..nx {
@@ -573,7 +604,7 @@ impl Pad {
                     ox - 0.5 * step + i as f64 * step,
                     oy - 0.5 * step + j as f64 * step,
                 );
-                mask[j * nx + i] = self.side_at(x, y);
+                mask[j * nx + i] = nearest_side(front, x, y);
             }
         }
         let mut edge = vec![0u8; nx * ny];
@@ -594,8 +625,8 @@ impl Pad {
         }
         let cx = r[0] + r[2] / 2.0;
         let cy = r[1] + r[3] / 2.0;
-        let sx = |x: f64| (cx + (x - self.centre.0) * s) as f32;
-        let sy = |y: f64| (cy - (y - self.centre.1) * s) as f32;
+        let sx = |x: f64| (cx + (x - centre.0) * s) as f32;
+        let sy = |y: f64| (cy - (y - centre.1) * s) as f32;
         for j in 1..ny - 1 {
             for i in 1..nx - 1 {
                 let k = j * nx + i;
