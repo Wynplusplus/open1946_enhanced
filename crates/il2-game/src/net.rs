@@ -23,6 +23,31 @@ const DAMAGE: u8 = 5;
 const FIRE: u8 = 6;
 const BYE: u8 = 7;
 const CHAT: u8 = 8;
+/// Co-op: the host's AI aircraft states.
+const COOP_STATES: u8 = 9;
+/// Co-op: damage a client did to one of the host's AI aircraft.
+const AI_DAMAGE: u8 = 10;
+
+/// The reason our own protocol's host gives the original's connect: joiners then use ours.
+pub const OWN_PROTOCOL: &str = "openil2 own protocol";
+
+/// A co-op game (`docs/network/coop.md`): the host flies the mission's AI, the pilots fly
+/// places of the player's flight.
+#[derive(Default)]
+struct Coop {
+    /// Host: the player's flight's places still free, and the host's own.
+    free: Vec<usize>,
+    host_slot: usize,
+    /// Client: the host's AI states as they came (arrival time).
+    frames: VecDeque<(f64, Vec<AircraftState>)>,
+    next_send: f64,
+    /// The flight, its aircraft and army.
+    wing: String,
+    class: String,
+    army: u8,
+    /// Every pilot's place in the flight (for its markings).
+    places: HashMap<u32, usize>,
+}
 
 /// Seconds between state packets, and how far behind real time remote aircraft are shown.
 const DELAY: f64 = 0.1;
@@ -31,6 +56,8 @@ pub struct Remote {
     pub id: u32,
     pub name: String,
     pub army: u8,
+    /// Its aircraft class (`air.A_20C`).
+    pub class: String,
     pub assets: AircraftAssets,
     mesh: Option<MeshData>,
     gpu: Option<GpuMesh>,
@@ -95,6 +122,12 @@ pub enum Event {
     /// Rounds another pilot fired (for show).
     Fire(Vec<BulletSpawn>),
     Message(String),
+    /// Co-op host: pilot `id` took place `slot` of the player's flight.
+    CoopJoined(u32, usize),
+    /// A pilot left.
+    Left(u32),
+    /// Co-op host: a client damaged AI aircraft `n` (chunk, levels).
+    AiDamage(usize, String, u8),
 }
 
 pub struct Net {
@@ -110,6 +143,7 @@ pub struct Net {
     last_bullet: u64,
     pending_fire: Vec<BulletSpawn>,
     peers_info: HashMap<u32, (String, String, u8)>,
+    coop: Option<Coop>,
 }
 
 fn packet(kind: u8, f: impl FnOnce(&mut W)) -> Vec<u8> {
@@ -140,6 +174,7 @@ impl Net {
             last_bullet: 0,
             pending_fire: Vec::new(),
             peers_info: HashMap::new(),
+            coop: None,
         })
     }
 
@@ -190,6 +225,7 @@ impl Net {
                         last_bullet: 0,
                         pending_fire: Vec::new(),
                         peers_info: HashMap::new(),
+                        coop: None,
                     };
                     return Ok((net, options));
                 }
@@ -298,6 +334,7 @@ impl Net {
             last_bullet: 0,
             pending_fire: Vec::new(),
             peers_info: HashMap::new(),
+            coop: None,
         }
     }
 
@@ -369,6 +406,44 @@ impl Net {
             if data.is_empty() {
                 continue;
             }
+            // The original protocol's questions (`docs/network/coop.md`): a connect is refused
+            // with our protocol's name, so that OpenIL2 pilots join the other way; the LAN
+            // search is answered.
+            if let (Role::Host { clients, .. }, Some(oob)) =
+                (&self.role, il2_net::Oob::decode(&data))
+            {
+                let reply = match oob {
+                    il2_net::Oob::Connect {
+                        client_id, stamp, ..
+                    } => Some(il2_net::Oob::Reject {
+                        client_id,
+                        stamp: Some(stamp),
+                        reason: OWN_PROTOCOL.into(),
+                    }),
+                    il2_net::Oob::RequestInfo { token } => {
+                        Some(il2_net::Oob::AnswerInfo(il2_net::ServerInfo {
+                            token,
+                            version: il2_net::VERSION.into(),
+                            master: true,
+                            kind: 0,
+                            protected: false,
+                            dedicated: false,
+                            coop: self.coop.is_some(),
+                            playing: true,
+                            max_channels: 32,
+                            channels: clients.len() as i32,
+                            max_users: 32,
+                            users: 1 + clients.len() as i32,
+                            name: self.name.clone(),
+                        }))
+                    }
+                    _ => None,
+                };
+                if let (Some(r), Some(sock)) = (reply, &self.socket) {
+                    let _ = sock.send_to(&r.encode(), from);
+                }
+                continue;
+            }
             let mut r = R { d: &data, p: 1 };
             match data[0] {
                 HELLO => {
@@ -392,13 +467,38 @@ impl Net {
                             id
                         }
                     };
-                    // New pilots start spread around the host's start, 1.5 km apart.
                     let mut opts = options.clone();
-                    let a = id as f64 * 2.4;
-                    opts.extend([
-                        "--spawn-offset".into(),
-                        format!("{:.0},{:.0}", a.cos() * 1500.0, a.sin() * 1500.0),
-                    ]);
+                    let fresh = !self.peers_info.contains_key(&id);
+                    let place = match self.coop.as_mut() {
+                        Some(c) if fresh && !c.free.is_empty() => {
+                            let k = c.free.remove(0);
+                            c.places.insert(id, k);
+                            Some((k, c.host_slot))
+                        }
+                        _ => None,
+                    };
+                    // Co-op pilots fly the flight's aircraft, on its side.
+                    let (class, army) = match (&place, &self.coop) {
+                        (Some(_), Some(c)) => (c.class.clone(), c.army),
+                        _ => (class, army),
+                    };
+                    if let Some((k, h)) = place {
+                        // Co-op: the next free place of the player's flight.
+                        opts.extend([
+                            "--coop-slot".into(),
+                            k.to_string(),
+                            "--coop-host-slot".into(),
+                            h.to_string(),
+                        ]);
+                        events.push(Event::CoopJoined(id, k));
+                    } else {
+                        // New pilots start spread around the host's start, 1.5 km apart.
+                        let a = id as f64 * 2.4;
+                        opts.extend([
+                            "--spawn-offset".into(),
+                            format!("{:.0},{:.0}", a.cos() * 1500.0, a.sin() * 1500.0),
+                        ]);
+                    }
                     let welcome = packet(WELCOME, |w| {
                         w.u32(id);
                         w.u16(opts.len());
@@ -412,13 +512,20 @@ impl Net {
                     events.push(Event::Message(format!("{name} joined")));
                     self.peers_info
                         .insert(id, (name.clone(), class.clone(), army));
-                    // Everyone learns about everyone (the host included).
+                    // Everyone learns about everyone (the host included); co-op adds the flight
+                    // and place.
+                    let coop = self.coop.as_ref();
                     let announce = |id: u32, name: &str, class: &str, army: u8| {
                         packet(PEER, |w| {
                             w.u32(id);
                             w.str(name);
                             w.str(class);
                             w.u8(army);
+                            if let Some((c, k)) = coop.and_then(|c| Some((c, *c.places.get(&id)?)))
+                            {
+                                w.str(&c.wing);
+                                w.u8(k as u8);
+                            }
                         })
                     };
                     let all: Vec<(u32, String, String, u8)> = self
@@ -429,7 +536,14 @@ impl Net {
                     for (i, n, c, a) in &all {
                         self.send(&announce(*i, n, c, *a), None);
                     }
+                    let mark = place.map(|(k, _)| {
+                        (
+                            self.coop.as_ref().map_or(String::new(), |c| c.wing.clone()),
+                            k,
+                        )
+                    });
                     self.add_remote(vfs, fms, field, id, &name, &class, army);
+                    self.paint_remote(vfs, fms, id, mark);
                 }
                 PEER => {
                     let (Some(id), Some(name), Some(class), Some(army)) =
@@ -437,9 +551,11 @@ impl Net {
                     else {
                         continue;
                     };
+                    let mark = r.str().zip(r.u8().map(|k| k as usize));
                     if id != self.id && !self.remotes.iter().any(|x| x.id == id) {
                         events.push(Event::Message(format!("{name} is here")));
                         self.add_remote(vfs, fms, field, id, &name, &class, army);
+                        self.paint_remote(vfs, fms, id, mark);
                     }
                 }
                 STATE => {
@@ -491,10 +607,37 @@ impl Net {
                         self.send(&data, Some(from));
                     }
                 }
+                COOP_STATES => {
+                    let (Some(c), Some(n)) = (self.coop.as_mut(), r.u16()) else {
+                        continue;
+                    };
+                    let mut v = Vec::with_capacity(n as usize);
+                    for _ in 0..n {
+                        let Some(mut s) = track::get_state(&mut r) else {
+                            break;
+                        };
+                        let Some(tr) = r.u8() else { break };
+                        s.triggers = tr;
+                        v.push(s);
+                    }
+                    c.frames.push_back((now, v));
+                    while c.frames.len() > 40 {
+                        c.frames.pop_front();
+                    }
+                }
+                AI_DAMAGE => {
+                    let (Some(n), Some(chunk), Some(levels)) = (r.u32(), r.str(), r.u8()) else {
+                        continue;
+                    };
+                    if matches!(self.role, Role::Host { .. }) {
+                        events.push(Event::AiDamage(n as usize, chunk, levels));
+                    }
+                }
                 BYE => {
                     let Some(id) = r.u32() else { continue };
                     if let Some(i) = self.remotes.iter().position(|x| x.id == id) {
                         events.push(Event::Message(format!("{} left", self.remotes[i].name)));
+                        events.push(Event::Left(id));
                         self.remotes.remove(i);
                     }
                     if let Role::Host { clients, .. } = &mut self.role {
@@ -759,6 +902,7 @@ impl Net {
             id,
             name: name.to_owned(),
             army,
+            class: class.to_owned(),
             assets,
             mesh: Some(mesh),
             gpu: None,
@@ -880,6 +1024,137 @@ impl Net {
                 self.send(&p, None);
             }
         }
+    }
+
+    /// Hosting a co-op game: the flight (its aircraft and army), our place in it and the places
+    /// left for others.
+    pub fn coop_host(
+        &mut self,
+        wing: &str,
+        class: &str,
+        army: u8,
+        host_slot: usize,
+        free: Vec<usize>,
+    ) {
+        self.coop = Some(Coop {
+            free,
+            host_slot,
+            wing: wing.to_owned(),
+            class: class.to_owned(),
+            army,
+            places: HashMap::from([(self.id, host_slot)]),
+            ..Default::default()
+        });
+        self.set_own(class, army);
+    }
+
+    /// Co-op: a remote pilot's aircraft wears the markings of its place in the flight.
+    fn paint_remote(
+        &mut self,
+        vfs: &Vfs,
+        fms: &il2_data::FlightModels,
+        id: u32,
+        mark: Option<(String, usize)>,
+    ) {
+        let Some((wing, k)) = mark.filter(|m| !m.0.is_empty()) else {
+            return;
+        };
+        let Some(r) = self.remotes.iter_mut().find(|r| r.id == id) else {
+            return;
+        };
+        let class = r.class.clone();
+        let paint = world::markings(vfs, fms, &class, &wing, k, true);
+        if let Ok(mut a) = world::load_aircraft_painted(vfs, fms, &class, false, &paint, None) {
+            r.mesh = Some(std::mem::take(&mut a.mesh));
+            r.gpu = None;
+            r.assets = a;
+        }
+    }
+
+    /// Joined a co-op game: the host's AI states will come.
+    pub fn coop_client(&mut self) {
+        self.coop = Some(Coop::default());
+    }
+
+    pub fn is_coop(&self) -> bool {
+        self.coop.is_some()
+    }
+
+    /// Co-op host: a pilot's place is free again.
+    pub fn coop_free(&mut self, slot: usize) {
+        if let Some(c) = self.coop.as_mut() {
+            if !c.free.contains(&slot) {
+                c.free.push(slot);
+                c.free.sort();
+            }
+        }
+    }
+
+    /// Co-op host: sends the AI aircraft's states (at the Network speed).
+    pub fn coop_send(&mut self, states: &[AircraftState]) {
+        let now = self.now();
+        let step = self.send_step;
+        let Some(c) = self.coop.as_mut() else { return };
+        if now < c.next_send {
+            return;
+        }
+        c.next_send = now + step;
+        let p = packet(COOP_STATES, |w| {
+            w.u16(states.len());
+            for s in states {
+                track::put_state(w, s);
+                w.u8(s.triggers);
+            }
+        });
+        self.send(&p, None);
+    }
+
+    /// Co-op client: the host's AI aircraft as shown now (a little behind, between the states
+    /// around then); the triggers are those of the earlier state.
+    pub fn coop_view(&self) -> Option<Vec<AircraftState>> {
+        let c = self.coop.as_ref()?;
+        let show = self.now() - DELAY;
+        let f = &c.frames;
+        let i = f.iter().position(|(t, _)| *t > show);
+        let (a, b, k) = match i {
+            None => {
+                let (_, last) = f.back()?;
+                (last, last, 1.0)
+            }
+            Some(0) => (&f[0].1, &f[0].1, 0.0),
+            Some(i) => {
+                let (ta, a) = &f[i - 1];
+                let (tb, b) = &f[i];
+                (
+                    a,
+                    b,
+                    ((show - ta) / (tb - ta).max(1e-6)).clamp(0.0, 1.0) as f32,
+                )
+            }
+        };
+        Some(
+            a.iter()
+                .map(|s| {
+                    let e = b.iter().find(|x| x.id == s.id).unwrap_or(s);
+                    let (pos, ori) = track::lerp(s, e, k);
+                    AircraftState {
+                        pos,
+                        ori: ori.as_quat(),
+                        ..s.clone()
+                    }
+                })
+                .collect(),
+        )
+    }
+
+    /// Co-op client: damage we did to the host's AI aircraft `n`.
+    pub fn coop_damage(&mut self, n: usize, chunk: &str, levels: usize) {
+        let p = packet(AI_DAMAGE, |w| {
+            w.u32(n as u32);
+            w.str(chunk);
+            w.u8(levels.min(255) as u8);
+        });
+        self.send(&p, None);
     }
 
     pub fn chat(&mut self, text: &str) {

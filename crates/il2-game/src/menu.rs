@@ -839,6 +839,11 @@ pub struct Menu {
     net_port: String,
     net_missions: Vec<String>,
     net_mission: usize,
+    /// Multiplay Create: co-op rather than dogfight, the chosen co-op mission's flights and
+    /// the one flown.
+    net_coop: bool,
+    net_wings: Vec<String>,
+    net_wing: usize,
     net_focus: Option<u8>,
     /// Multiplay: the password (to join with, or to host with), the server's name and its
     /// player limit (2–32).
@@ -968,6 +973,9 @@ impl Menu {
             net_port: "21000".into(),
             net_missions: Vec::new(),
             net_mission: 0,
+            net_coop: false,
+            net_wings: Vec::new(),
+            net_wing: 0,
             net_focus: None,
             net_password: String::new(),
             net_search: None,
@@ -5467,6 +5475,12 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
         }
         "net-server" => {
             menu.net_missions = net_screen::missions_for_shot(&menu.root);
+            Screen::NetServer
+        }
+        "net-coop" => {
+            menu.net_coop = true;
+            menu.net_missions = net_screen::coop_missions_for_shot(&menu.root);
+            menu.net_mission_changed();
             Screen::NetServer
         }
         "setup-net" => {

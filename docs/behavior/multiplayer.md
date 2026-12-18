@@ -10,8 +10,53 @@ openil2 --join 192.168.1.10:27015 --name Ben --aircraft air.LAGG_3SERIES4
 ```
 
 The host's options (map or mission, position, time; not its aircraft) are sent to each joining
-pilot. That pilot starts 1.5 km from the host's start in a direction set by its number. Missions
-fly without their AI aircraft and ground columns: each machine would fly its own copy.
+pilot. That pilot starts 1.5 km from the host's start in a direction set by its number. Dogfight
+missions hosted on this protocol fly without their AI aircraft and ground columns: each machine
+would fly its own copy. Other missions are co-op (below).
+
+A host on this protocol answers the original's out-of-band questions (`handshake.md`): a
+`connect` is refused with the reason `openil2 own protocol`, upon which an OpenIL2 pilot joining
+with `--original` (as the menu's Join does) joins this way instead; `rinfo` is answered with the
+host's callsign as the server name, the co-op flag when hosting co-op, and the pilot count.
+
+## Co-op
+
+A host on this protocol with a mission that is not a dogfight (`--host <port> --mission <m>`, and
+`--coop-wing <flight>` for co-op missions, which name no player flight; without it the mission's
+player flight, else its first wing) hosts co-op: the mission's AI aircraft fly on the host only,
+and joining pilots take the places of the host's flight.
+
+- The places other than the host's are free at the start, in order. A joining pilot is given the
+  first free one in its welcome's options (`--coop-slot k --coop-host-slot h`, besides the host's
+  own options, `--coop-wing` included) and flies the flight's aircraft from that place's start
+  (the place's start as the mission sets its AI up: in the takeoff queue, or in the air in
+  formation). A pilot leaving frees its place; its aircraft is taken away. With no place free, a
+  pilot joins as in a dogfight.
+- The host flies the place's aircraft no more: it is that pilot's, seen by the host's AI where
+  the pilot's states put it (attacked, escorted, led), and not drawn or hit as an AI aircraft (the
+  pilot's own aircraft is).
+- A client sets the mission's AI up as the host does (the host's place left out, so that the
+  aircraft are numbered alike) and does not fly it: each aircraft takes the host's states (as the
+  remote pilots' are shown: 0.1 s behind, interpolated), its fixed guns fire while the host's
+  fire, for show. Aircraft the host stops listing are gone. Its own place is left out; ground
+  units are set up for show without their guns.
+- Pilots' aircraft wear their flight's markings and their place's number (`world::markings`);
+  co-op pilots announce the flight's aircraft and side whatever they joined with.
+
+| type | contents | direction |
+|---|---|---|
+| 9 co-op states | count (u16), then per aircraft: state (id = 1 + AI index), triggers held (u8) | host → all, at the Network speed |
+| 10 AI damage | AI id (u32), chunk, levels | client → host |
+
+The pilot message (3) gains, in co-op, the flight's name and the pilot's place (u8) after the
+army; readers that do not know them ignore the rest.
+
+Damage: the host's AI hitting a pilot works as any shooter's hit on a remote aircraft (worked out
+by the host, sent to the owner). A client's rounds hitting an AI aircraft damage its copy, and the
+chunks and levels are sent to the host, which applies them to its aircraft (OpenIL2's own rule;
+system damage such as engines and crew follows from the host's own model only). Not done: kills
+credited to client pilots, ground units destroyed by clients (only on that client), the
+original's co-op lobby (`GUINetServerCBrief`), and co-op over the original's protocol.
 
 Messages (first byte the type, then fields as in the track format, `docs/formats/track.md`):
 

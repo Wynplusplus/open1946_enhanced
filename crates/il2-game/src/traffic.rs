@@ -63,7 +63,7 @@ pub struct AiPlane {
     /// Bombs and rockets.
     pub stores: Vec<Store>,
     /// Its flight and whether the player leads that flight.
-    wing: String,
+    pub wing: String,
     player_leads: bool,
     think: f64,
     /// The runtime's maneuvers (`maneuver.rs`) flying combat; the autopilot flies the route.
@@ -73,7 +73,7 @@ pub struct AiPlane {
     /// Tick counter for looking around (every 32 ticks).
     look: u32,
     /// Its place in the flight (0 leads).
-    slot: usize,
+    pub slot: usize,
     /// Engine positions (body axes, from the `_Engine<n>Smoke` hooks): where attackers aim.
     engines_pos: Vec<DVec3>,
     /// An attack aircraft (`TypeStormovik`), a bomber (`TypeBomber`), and how many gunner
@@ -99,6 +99,10 @@ pub struct AiPlane {
     /// Its loss has been reported to the player (Kill Info), and its bail-out on the radio.
     kill_logged: bool,
     bail_said: bool,
+    /// Co-op: the aircraft is flown by pilot `id` on another machine (or by the host): no AI
+    /// and no physics here, its pose follows that pilot's states; not drawn or hit here (the
+    /// pilot's own aircraft is).
+    pub human: Option<u32>,
     /// The class can angle its torpedoes' gyros (`TypeHasToKG`).
     tokg: bool,
     /// A boom-and-zoom fighter (`TypeBNZFighter`).
@@ -133,6 +137,8 @@ pub struct Traffic {
     /// Enemy flights know where the player is from the start (the menu's 1-on-1 dogfight,
     /// an arranged duel; OpenIL2).
     pub reveal_player: bool,
+    /// Co-op client: the AI aircraft are the host's, posed from its states (`coop_apply`).
+    pub puppet: bool,
     /// Simulation time (s), for the pilots' aim error.
     clock: f64,
     /// The player's flight and place in it.
@@ -283,6 +289,7 @@ impl Traffic {
             planes: Vec::new(),
             player_army,
             reveal_player: false,
+            puppet: false,
             year: 1943,
             wind: None,
             clock: 0.0,
@@ -470,6 +477,7 @@ impl Traffic {
                     kill_logged: false,
                     radio: None,
                     bail_said: false,
+                    human: None,
                     lineage: Vec::new(),
                     formation: (0, 0.0),
                     ga_class: classes_db
@@ -569,6 +577,7 @@ impl Traffic {
             }],
             player_army: 2,
             reveal_player: false,
+            puppet: false,
             year: 1943,
             wind: None,
             clock: 0.0,
@@ -633,6 +642,7 @@ impl Traffic {
                 kill_logged: false,
                 radio: None,
                 bail_said: false,
+                human: None,
                 lineage: Vec::new(),
                 formation: (0, 0.0),
                 tokg: false,
@@ -806,7 +816,12 @@ impl Traffic {
 
     /// Hit targets for the AI aircraft (ids 1 + index).
     pub fn targets(&self, out: &mut Vec<crate::hitbox::Target>) {
-        for (n, p) in self.planes.iter().enumerate().filter(|(_, p)| !p.removed) {
+        for (n, p) in self
+            .planes
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !p.removed && p.human.is_none())
+        {
             let c = &self.classes[p.class].assets;
             let mut nodes = world::pose(c, &p.sim);
             p.airframe.apply(&mut nodes, &p.sim);
@@ -940,6 +955,97 @@ impl Traffic {
             n += 1;
         }
         n
+    }
+
+    /// Co-op host: the place for a new pilot, the first aircraft of the player's flight not
+    /// yet flown by anyone (the host's own is not in the list); it becomes that pilot's.
+    pub fn coop_take_slot(&mut self, pilot: u32) -> Option<usize> {
+        let w = self.player_wing.clone()?;
+        let n = self.planes.iter().position(|p| {
+            p.wing == w && p.human.is_none() && !p.removed && !p.sim.structure.destroyed
+        })?;
+        let slot = self.planes[n].slot;
+        self.coop_human(n, pilot);
+        Some(slot)
+    }
+
+    /// Marks AI aircraft `n` as flown by pilot `pilot` (`AiPlane::human`).
+    pub fn coop_human(&mut self, n: usize, pilot: u32) {
+        if let Some(p) = self.planes.get_mut(n) {
+            p.human = Some(pilot);
+            p.pilot.phase = Phase::Cruise;
+        }
+    }
+
+    /// The AI aircraft at place `slot` of the player's flight.
+    pub fn coop_slot_index(&self, slot: usize) -> Option<usize> {
+        let w = self.player_wing.as_deref()?;
+        self.planes
+            .iter()
+            .position(|p| p.wing == w && p.slot == slot)
+    }
+
+    /// A pilot left: its aircraft is taken away.
+    pub fn coop_left(&mut self, pilot: u32) {
+        for p in self.planes.iter_mut().filter(|p| p.human == Some(pilot)) {
+            p.removed = true;
+        }
+    }
+
+    /// Co-op: aircraft flown by pilot `pilot` stand where the pilot's aircraft is.
+    pub fn coop_pose(&mut self, pilot: u32, pos: DVec3, ori: glam::DQuat, vel: DVec3) {
+        for p in self.planes.iter_mut().filter(|p| p.human == Some(pilot)) {
+            p.sim.pos = pos;
+            p.sim.ori = ori;
+            p.sim.vel = vel;
+        }
+    }
+
+    /// Co-op host: the AI aircraft's states for the clients (id 1 + index; triggers from the
+    /// fixed guns firing).
+    pub fn coop_states(&self) -> Vec<crate::track::AircraftState> {
+        self.planes
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.human.is_none() && !p.removed)
+            .map(|(n, p)| {
+                let s = &p.sim;
+                let mut triggers = 0u8;
+                for g in p
+                    .guns
+                    .iter()
+                    .filter(|g| g.firing && (0..4).contains(&g.trigger))
+                {
+                    triggers |= 1 << g.trigger;
+                }
+                crate::track::AircraftState {
+                    id: 1 + n as u32,
+                    pos: s.pos,
+                    ori: s.ori.as_quat(),
+                    vel: s.vel.as_vec3(),
+                    ct: [
+                        s.ct.aileron as f32,
+                        s.ct.elevator as f32,
+                        s.ct.rudder as f32,
+                        s.ct.flaps as f32,
+                        s.ct.gear as f32,
+                        s.ct.throttle as f32,
+                        s.airbrake as f32,
+                    ],
+                    destroyed: s.structure.destroyed,
+                    triggers,
+                }
+            })
+            .collect()
+    }
+
+    /// Co-op client: the AI aircraft the host no longer lists are gone.
+    pub fn coop_present(&mut self, ids: &[u32]) {
+        for (n, p) in self.planes.iter_mut().enumerate() {
+            if p.human.is_none() && !ids.contains(&(1 + n as u32)) {
+                p.removed = true;
+            }
+        }
     }
 
     /// Who speaks for the player's flight on the radio: the first living aircraft of the
@@ -1658,7 +1764,7 @@ impl Traffic {
         let mut know_later: Vec<(String, String)> = Vec::new();
         let flights_n = members.len().max(1) as f64;
         for (n, p) in self.planes.iter_mut().enumerate() {
-            if p.removed {
+            if p.removed || p.human.is_some() {
                 continue;
             }
             // `LANDING`: stopped with the engines off, an AI aircraft is taken away after 12 s
@@ -2444,7 +2550,7 @@ impl Traffic {
             }
         }
         for p in &mut self.planes {
-            if p.removed {
+            if p.removed || p.human.is_some() {
                 p.gpu = None;
                 continue;
             }

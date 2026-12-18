@@ -75,6 +75,11 @@ impl LanSearch {
 
 /// The dogfight missions under `Missions/Net/dogfight`, as `--mission` takes them, sorted.
 fn dogfight_missions(root: &std::path::Path) -> Vec<String> {
+    net_missions(root, "dogfight")
+}
+
+/// The missions under `Missions/Net/<kind>` (`dogfight`, `coop`), sorted.
+fn net_missions(root: &std::path::Path, kind: &str) -> Vec<String> {
     fn walk(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<String>) {
         let Ok(rd) = std::fs::read_dir(dir) else {
             return;
@@ -100,7 +105,7 @@ fn dogfight_missions(root: &std::path::Path) -> Vec<String> {
     if let Some(net) = net {
         let df = std::fs::read_dir(&net).ok().and_then(|r| {
             r.flatten()
-                .find(|e| e.file_name().eq_ignore_ascii_case("dogfight"))
+                .find(|e| e.file_name().eq_ignore_ascii_case(kind))
                 .map(|e| e.path())
         });
         if let Some(df) = df {
@@ -111,12 +116,47 @@ fn dogfight_missions(root: &std::path::Path) -> Vec<String> {
     out.into_iter().map(|p| format!("Missions/{p}")).collect()
 }
 
+/// The co-op missions, for `--menu-shot net-coop`.
+pub(super) fn coop_missions_for_shot(root: &std::path::Path) -> Vec<String> {
+    net_missions(root, "coop")
+}
+
 /// The dogfight missions, for `--menu-shot net-server`.
 pub(super) fn missions_for_shot(root: &std::path::Path) -> Vec<String> {
     dogfight_missions(root)
 }
 
 impl Menu {
+    /// Multiplay Create: the chosen mission's flights (for co-op), the first one picked.
+    pub(super) fn net_mission_changed(&mut self) {
+        self.net_wings.clear();
+        self.net_wing = 0;
+        if !self.net_coop {
+            return;
+        }
+        let Some(m) = self.net_missions.get(self.net_mission) else {
+            return;
+        };
+        if let Ok(d) = std::fs::read(self.root.join(m)) {
+            let mis = il2_formats::mission::Mission::parse(&d);
+            self.net_wings = mis.wings.iter().map(|w| w.name.clone()).collect();
+            if let Some(i) = mis
+                .player_wing
+                .and_then(|p| self.net_wings.iter().position(|w| *w == p))
+            {
+                self.net_wing = i;
+            }
+        }
+    }
+
+    /// Multiplay Create: dogfight or co-op missions.
+    fn set_net_coop(&mut self, coop: bool) {
+        self.net_coop = coop;
+        self.net_missions = net_missions(&self.root, if coop { "coop" } else { "dogfight" });
+        self.net_mission = 0;
+        self.net_mission_changed();
+    }
+
     /// The aircraft flown online: the Quick Mission Builder's player aircraft (its first wing
     /// of the player's side).
     fn net_aircraft(&mut self) -> Option<String> {
@@ -234,7 +274,7 @@ impl Menu {
         match go {
             Some(Some(Screen::NetServer)) => {
                 if self.net_missions.is_empty() {
-                    self.net_missions = dogfight_missions(&self.root);
+                    self.set_net_coop(self.net_coop);
                 }
                 self.screen = Screen::NetServer;
             }
@@ -592,6 +632,23 @@ impl Menu {
             true,
         );
         self.net_port = port;
+        // Game type (`netns.GameType`): dogfight or co-op.
+        let t = self.s("netns.GameType", "Game Type");
+        self.label(
+            px + x1024(384.0),
+            py + y1024(88.0),
+            x1024(240.0),
+            y1024(32.0),
+            2,
+            &t,
+            gray,
+        );
+        let types = [
+            self.s("netns.Dogfight", "Dogfight"),
+            self.s("netns.Cooperative", "Cooperative"),
+        ];
+        let (tx, ty, tw) = (px + x1024(640.0), py + y1024(88.0), x1024(192.0));
+        self.combo(2, tx, ty, tw, y1024(32.0), &types[self.net_coop as usize]);
         self.label(
             px + x1024(32.0),
             py + y1024(144.0),
@@ -605,9 +662,8 @@ impl Menu {
             .net_missions
             .iter()
             .map(|m| {
-                m.trim_start_matches("Missions/Net/dogfight/")
-                    .trim_start_matches("Missions/Net/Dogfight/")
-                    .to_owned()
+                let m = m.strip_prefix("Missions/Net/").unwrap_or(m);
+                m.split_once('/').map_or(m, |(_, r)| r).to_owned()
             })
             .collect();
         let (mx, my, mw, mh) = (
@@ -618,19 +674,38 @@ impl Menu {
         );
         let cur = names.get(self.net_mission).cloned().unwrap_or_default();
         self.combo(0, mx, my, mw, mh, &cur);
+        // Co-op: the flight the pilots fly.
+        let (wx, wy, ww) = (px + x1024(208.0), py + y1024(200.0), x1024(256.0));
+        if self.net_coop {
+            self.label(
+                px + x1024(32.0),
+                py + y1024(200.0),
+                x1024(160.0),
+                y1024(32.0),
+                2,
+                "Flight",
+                gray,
+            );
+            let cur = self
+                .net_wings
+                .get(self.net_wing)
+                .cloned()
+                .unwrap_or_default();
+            self.combo(3, wx, wy, ww, mh, &cur);
+        }
         // Max. Players (`netns.Max.Players`): 2–32, the host included.
         let t = self.s("netns.Max.Players", "Max. Players");
         self.label(
-            px + x1024(144.0),
+            px + x1024(480.0),
             py + y1024(200.0),
-            x1024(400.0),
+            x1024(160.0),
             y1024(32.0),
             2,
             &t,
             gray,
         );
         let counts: Vec<String> = (2..=32).map(|n| n.to_string()).collect();
-        let (cx, cy, cw) = (px + x1024(560.0), py + y1024(200.0), x1024(272.0));
+        let (cx, cy, cw) = (px + x1024(656.0), py + y1024(200.0), x1024(176.0));
         let players = self.net_players.clamp(2, 32);
         self.combo(1, cx, cy, cw, mh, &players.to_string());
         let t = self.s("netns.MainMenu", "Back");
@@ -667,10 +742,46 @@ impl Menu {
                 None => {}
             }
         }
+        if open == Some(2) {
+            let types: Vec<String> = types.to_vec();
+            match self.combo_list(
+                tx,
+                ty,
+                mh,
+                tw,
+                &types,
+                &[],
+                self.net_coop as usize,
+                click,
+                14,
+                h,
+            ) {
+                Some(i) => {
+                    if (i == 1) != self.net_coop {
+                        self.set_net_coop(i == 1);
+                    }
+                    self.combo_open = None;
+                }
+                None if click => self.combo_open = None,
+                None => {}
+            }
+        }
+        if open == Some(3) {
+            let wings = self.net_wings.clone();
+            match self.combo_list(wx, wy, mh, ww, &wings, &[], self.net_wing, click, 14, h) {
+                Some(i) => {
+                    self.net_wing = i;
+                    self.combo_open = None;
+                }
+                None if click => self.combo_open = None,
+                None => {}
+            }
+        }
         if open == Some(0) {
             match self.combo_list(mx, my, mh, mw, &names, &[], self.net_mission, click, 14, h) {
                 Some(i) => {
                     self.net_mission = i;
+                    self.net_mission_changed();
                     self.combo_open = None;
                 }
                 None if click => self.combo_open = None,
@@ -699,7 +810,12 @@ impl Menu {
             if !self.net_password.is_empty() {
                 args.extend(["--password".into(), self.net_password.clone()]);
             }
-            if let Some(c) = self.net_aircraft() {
+            if self.net_coop {
+                // Co-op pilots fly the mission's aircraft, in the flight chosen.
+                if let Some(w) = self.net_wings.get(self.net_wing) {
+                    args.extend(["--coop-wing".into(), w.clone()]);
+                }
+            } else if let Some(c) = self.net_aircraft() {
                 args.extend(["--aircraft".into(), c]);
             }
             self.net_focus = None;
