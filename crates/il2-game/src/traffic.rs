@@ -342,21 +342,35 @@ impl Traffic {
         let mut by_class: HashMap<String, usize> = HashMap::new();
         for wing in &m.wings {
             let is_player = m.player_wing.as_deref() == Some(&wing.name);
-            // One model per class and regiment: the regiment decides the markings.
-            let key = format!(
-                "{}|{}",
-                wing.class,
-                &wing.name[..wing.name.len().saturating_sub(2)]
-            );
-            let class = match by_class.get(&key) {
-                Some(&c) => c,
-                None => match world::load_aircraft_painted(
+            // One model per class, regiment and skin: the regiment decides the markings, the
+            // mission's `skin<k>` the colours.
+            let mut per_plane: [Option<usize>; 4] = [None; 4];
+            for (k, slot) in per_plane.iter_mut().enumerate() {
+                if k >= wing.planes as usize {
+                    break;
+                }
+                let skin = wing.skins[k].clone();
+                let key = format!(
+                    "{}|{}|{}",
+                    wing.class,
+                    &wing.name[..wing.name.len().saturating_sub(2)],
+                    skin.as_deref().unwrap_or("")
+                );
+                if let Some(&c) = by_class.get(&key) {
+                    *slot = Some(c);
+                    continue;
+                }
+                let image = skin.as_deref().and_then(|f| {
+                    let air = crate::skins::key_of(vfs, &wing.class)?;
+                    crate::skins::load(vfs.root(), &air, f)
+                });
+                match world::load_aircraft_painted(
                     vfs,
                     fms,
                     &wing.class,
                     false,
                     &world::markings(vfs, fms, &wing.class, &wing.name, 0, false),
-                    None,
+                    image.as_ref(),
                 ) {
                     Ok(mut assets) => {
                         let mesh = std::mem::take(&mut assets.mesh);
@@ -367,18 +381,21 @@ impl Traffic {
                             score: score_db.lookup(&classes_db, &wing.class),
                         });
                         by_class.insert(key, t.classes.len() - 1);
-                        t.classes.len() - 1
+                        *slot = Some(t.classes.len() - 1);
                     }
                     Err(e) => {
                         eprintln!("AI flight {}: {e}", wing.name);
-                        continue;
+                        break;
                     }
-                },
-            };
+                }
+            }
             for i in 0..wing.planes as usize {
                 if is_player && i == m.player_num as usize {
                     continue;
                 }
+                let Some(class) = per_plane[i.min(3)] else {
+                    continue;
+                };
                 let a = &t.classes[class].assets;
                 let deck = ships.zip(slots.get(&(wing.name.clone(), i)));
                 let (sim, mut pilot) = match deck.and_then(|(g, &(ref chief, unit, slot))| {

@@ -2,7 +2,24 @@
 
 The briefing's Arming lamp (`GUISingleBriefing`, right of Fly, lamp at 768,689) opens
 `GUIAirArming`. Single missions use its state 0 and careers (and dynamic campaign sorties) its
-state 1; online states (2, 3) and the Quick Mission Builder's (4) are not ported yet.
+state 1; the Quick Mission Builder's flight buttons use state 4 (below). The online states (2, 3)
+are not ported yet.
+
+## Quick Mission Builder (state 4)
+The screen works on one flight of the builder and hands its choices back on Apply
+(`toAirArming` / `fromAirArming`):
+- Country and Regiment are lists: the countries (`i18n/country` by branch, sorted by shown name)
+  of the flight's side (flights 0–7 the player's side, 8–15 the other), and the country's
+  regiments in `regiments.ini` order, shown by `i18n/regShort`. A flight without a regiment of
+  its own gets the first.
+- Aircraft (32,431, 298 wide) lists what the builder offers that flight (flight 0: only types
+  with a cockpit); a new type takes its first loadout and default skins. Beside it (340,431, 60
+  wide) the aircraft of the flight shown, 1…planes: Skin and Number On belong to that aircraft.
+- Loadout and fuel belong to the flight.
+- The convergence and delay fields show only for the player's own aircraft (flight 0 at the
+  position in flight); its skin and number also become the pilot's choice for the type.
+In the mission each aircraft's skin is written as `skin<k>`, and AI aircraft wear it: OpenIL2 keeps
+one model per class, regiment and skin.
 
 ## What it changes
 - **Loadout and fuel** belong to the mission: the player's wing section gets `weapons <name>`

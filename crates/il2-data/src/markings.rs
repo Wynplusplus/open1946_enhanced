@@ -41,6 +41,32 @@ impl Regiment {
     /// Loads regiment `name` (looked up in the `[Red]`, `[Blue]` and `[NoNe]` lists).
     pub fn load(vfs: &Vfs, name: &str) -> Option<Regiment> {
         let ini = il2_formats::SectFile::parse(&vfs.read("PaintSchemes/regiments.ini").ok()?);
+        Self::load_in(vfs, &ini, name)
+    }
+
+    /// The regiments of side `army` (1 red, 2 blue), in the list's order (`Regiment.getAll`).
+    pub fn all(vfs: &Vfs, army: u8) -> Vec<Regiment> {
+        let Some(ini) = vfs
+            .read("PaintSchemes/regiments.ini")
+            .ok()
+            .map(|d| il2_formats::SectFile::parse(&d))
+        else {
+            return Vec::new();
+        };
+        let sect = if army == 1 { "Red" } else { "Blue" };
+        let names: Vec<String> = ini
+            .section_ci(sect)
+            .map(|s| s.entries.iter().map(|(k, _)| k.trim().to_owned()).collect())
+            .unwrap_or_default();
+        names
+            .iter()
+            .filter(|n| !n.is_empty())
+            .filter_map(|n| Self::load_in(vfs, &ini, n))
+            .filter(|r| r.army == army)
+            .collect()
+    }
+
+    fn load_in(vfs: &Vfs, ini: &il2_formats::SectFile, name: &str) -> Option<Regiment> {
         let branch_map: Vec<(String, String)> = ini
             .section_ci("branch")
             .map(|s| {

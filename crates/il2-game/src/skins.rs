@@ -103,15 +103,21 @@ pub fn load(root: &Path, air: &str, file: &str) -> Option<Image> {
     })
 }
 
+/// The `air.ini` key of aircraft class `class` (`air.…`).
+pub fn key_of(vfs: &il2_vfs::Vfs, class: &str) -> Option<String> {
+    Some(
+        vfs.read("com/maddox/il2/objects/air.ini")
+            .map(|d| crate::quick::air_list(&il2_formats::sectfile::SectFile::parse(&d)))
+            .ok()?
+            .into_iter()
+            .find(|a| a.class.eq_ignore_ascii_case(class))?
+            .key,
+    )
+}
+
 /// The player's skin for aircraft class `class` (`air.…`), when one is chosen and loads.
 pub fn for_class(vfs: &il2_vfs::Vfs, class: &str) -> Option<Image> {
-    let key = vfs
-        .read("com/maddox/il2/objects/air.ini")
-        .map(|d| crate::quick::air_list(&il2_formats::sectfile::SectFile::parse(&d)))
-        .ok()?
-        .into_iter()
-        .find(|a| a.class.eq_ignore_ascii_case(class))?
-        .key;
+    let key = key_of(vfs, class)?;
     let dir = crate::pilots::pilot_dir();
     let file = chosen(&dir, &key);
     if std::env::var_os("IL2_TRACE").is_some() {

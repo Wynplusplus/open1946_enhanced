@@ -25,6 +25,8 @@ pub struct Wing {
     pub waypoints: Vec<Waypoint>,
     /// AI skill per plane: 0 rookie, 1 average, 2 veteran, 3 ace (`Skill`, or `Skill0`..`Skill3`).
     pub skills: Vec<u8>,
+    /// Per plane, a custom skin file of the aircraft's `PaintSchemes/Skins` folder (`skin0`…).
+    pub skins: [Option<String>; 4],
 }
 
 /// A mission objective (`[Target]`): `type importance timed minutes pct·10+flag x y radius _ name`.
@@ -192,8 +194,14 @@ impl Mission {
                 let skills = (0..4)
                     .map(|i| num(&format!("Skill{i}"), base as f64) as u8)
                     .collect();
+                let skins = std::array::from_fn(|i| {
+                    s.get_ci(&format!("skin{i}"))
+                        .map(|v| v.trim().to_owned())
+                        .filter(|v| !v.is_empty())
+                });
                 Some(Wing {
                     skills,
+                    skins,
                     class: s.get_ci("Class")?.trim().to_owned(),
                     planes: num("Planes", 1.0) as u32,
                     fuel_percent: num("Fuel", 100.0),

@@ -36,6 +36,33 @@ pub(super) struct ArmScreen {
     /// The numeric field being typed in, and its text.
     focus: Option<usize>,
     buf: String,
+    /// The Quick Mission Builder's flight (state 4), else `None`.
+    qmb: Option<QmbArm>,
+}
+
+/// State 4: one flight of the Quick Mission Builder.
+pub(super) struct QmbArm {
+    flight: usize,
+    /// The player's place in the flight, for flight 0.
+    player_pos: Option<usize>,
+    wing: crate::quick::Wing,
+    /// The flight's aircraft shown (`cPlane`), 0…planes−1.
+    cur: usize,
+    /// Countries of the side (shown), and per country its regiments (name, shown).
+    countries: Vec<String>,
+    regs: Vec<Vec<(String, String)>>,
+    country: usize,
+    regiment: usize,
+    /// The aircraft offered: (`air.ini` key, class, shown).
+    planes: Vec<(String, String, String)>,
+    plane: usize,
+}
+
+impl QmbArm {
+    /// The aircraft shown is the player's own: the convergence fields show.
+    fn own(&self) -> bool {
+        self.player_pos == Some(self.cur)
+    }
 }
 
 /// The numeric fields: (label key, fallback, unit key, x, y, range).
@@ -201,8 +228,130 @@ impl Menu {
             text,
             focus: None,
             buf: String::new(),
+            qmb: None,
         });
         self.combo_open = None;
+        self.screen = Screen::Arming;
+    }
+
+    /// An aircraft's loadouts (registered sets), their shown names and contents, and its skins.
+    #[allow(clippy::type_complexity)]
+    fn arm_plane(
+        &mut self,
+        key: &str,
+        class: &str,
+    ) -> (Vec<String>, Vec<String>, Vec<Vec<String>>, Vec<String>) {
+        let loadouts = self.qmb_weapons(class);
+        let lang = super::language();
+        let weapons = super::properties_vfs(&self.vfs, "i18n/weapons", &lang);
+        let shown = loadouts
+            .iter()
+            .map(|l| {
+                weapons
+                    .get(&format!("{key}.{l}"))
+                    .cloned()
+                    .unwrap_or(l.clone())
+            })
+            .collect();
+        let contents = self.loadout_contents(class, &loadouts);
+        let skins = crate::skins::list(self.vfs.root(), key);
+        (loadouts, shown, contents, skins)
+    }
+
+    /// Opens the screen for Quick Mission Builder flight `f` (`WButtonArming`, state 4): its
+    /// side's countries and regiments, the aircraft the flight may take, and per aircraft of
+    /// the flight its skin and number.
+    pub(super) fn open_arming_qmb(&mut self, f: usize) {
+        let Some(setup) = self.qmb.setup.clone() else {
+            return;
+        };
+        let wing = setup.wings[f].clone();
+        if wing.planes == 0 {
+            return;
+        }
+        let ours = f <= 7;
+        let army = if ours == setup.red { 1 } else { 2 };
+        let lang = super::language();
+        let country_names = super::properties_vfs(&self.vfs, "i18n/country", &lang);
+        let short = super::properties_vfs(&self.vfs, "i18n/regShort", &lang);
+        // Countries by shown name; regiments in the list's order (`Regiment.getAll`).
+        let mut by: std::collections::BTreeMap<String, Vec<(String, String)>> = Default::default();
+        for r in il2_data::markings::Regiment::all(&self.vfs, army) {
+            let Some(c) = country_names.get(&r.branch) else {
+                continue;
+            };
+            let shown = short.get(&r.name).cloned().unwrap_or(r.name.clone());
+            by.entry(c.clone()).or_default().push((r.name, shown));
+        }
+        let (countries, regs): (Vec<String>, Vec<Vec<(String, String)>>) = by.into_iter().unzip();
+        let mut wing = wing;
+        let found = wing.regiment.as_ref().and_then(|name| {
+            regs.iter().enumerate().find_map(|(c, list)| {
+                list.iter()
+                    .position(|(n, _)| n.eq_ignore_ascii_case(name))
+                    .map(|r| (c, r))
+            })
+        });
+        let (country, regiment) = found.unwrap_or((0, 0));
+        if found.is_none() {
+            wing.regiment = regs.first().and_then(|l| l.first()).map(|r| r.0.clone());
+        }
+        let planes: Vec<(String, String, String)> = self
+            .qmb_planes(f == 0)
+            .into_iter()
+            .map(|i| {
+                let a = &self.qmb.air[i];
+                (
+                    a.key.clone(),
+                    a.class.clone(),
+                    self.qmb.names.get(&a.key).cloned().unwrap_or(a.key.clone()),
+                )
+            })
+            .collect();
+        let plane = planes.iter().position(|p| p.0 == wing.plane).unwrap_or(0);
+        let Some((key, class, shown_plane)) = planes.get(plane).cloned() else {
+            return;
+        };
+        let (loadouts, shown, contents, skins) = self.arm_plane(&key, &class);
+        let weapon = loadouts.iter().position(|l| *l == wing.weapon).unwrap_or(0);
+        let skin = wing.skin[0]
+            .as_ref()
+            .and_then(|c| skins.iter().position(|s| s == c))
+            .map_or(0, |i| i + 1);
+        let fuel = fuel_index(wing.fuel as i32);
+        let player_pos = (f == 0).then_some(setup.pos_in_flight);
+        self.arm = Some(ArmScreen {
+            back: Screen::Quick,
+            text: String::new(),
+            changed: false,
+            wing: String::new(),
+            plane: shown_plane,
+            country: String::new(),
+            regiment: String::new(),
+            loadouts,
+            shown,
+            contents,
+            weapon,
+            fuel,
+            air: key,
+            skins,
+            skin,
+            can_change: true,
+            focus: None,
+            buf: String::new(),
+            qmb: Some(QmbArm {
+                flight: f,
+                player_pos,
+                wing,
+                cur: 0,
+                countries,
+                regs,
+                country,
+                regiment,
+                planes,
+                plane,
+            }),
+        });
         self.screen = Screen::Arming;
     }
 
@@ -310,7 +459,36 @@ impl Menu {
                 dim,
             ),
         ];
+        let quick = st.qmb.is_some();
+        // State 4: the side's countries and the country's regiments to choose from.
+        let (cxx, cyy) = at(628.0, 44.0);
+        let (rx, ry) = at(628.0, 108.0);
+        let cw = x1024(364.0);
+        let (q_countries, q_regs): (Vec<String>, Vec<String>) = match &st.qmb {
+            Some(q) => (
+                q.countries.clone(),
+                q.regs
+                    .get(q.country)
+                    .map(|l| l.iter().map(|r| r.1.clone()).collect())
+                    .unwrap_or_default(),
+            ),
+            None => (Vec::new(), Vec::new()),
+        };
         for (k, d, ly, v, col) in fixed {
+            if quick && ly < 200.0 {
+                let t = self.s(k, d);
+                let (lx, lyy) = at(628.0, ly);
+                self.label(lx, lyy, x1024(344.0), 2.0 * lh, 1, &t, gray);
+                let q = st.qmb.as_ref().unwrap();
+                if ly < 50.0 {
+                    let v = q_countries.get(q.country).cloned().unwrap_or_default();
+                    self.combo(3, cxx, cyy, cw, fh, &v);
+                } else {
+                    let v = q_regs.get(q.regiment).cloned().unwrap_or_default();
+                    self.combo(4, rx, ry, cw, fh, &v);
+                }
+                continue;
+            }
             let t = self.s(k, d);
             let (lx, lyy) = at(628.0, ly);
             self.label(lx, lyy, x1024(344.0), 2.0 * lh, 1, &t, gray);
@@ -353,7 +531,11 @@ impl Menu {
             px + x1024(916.0) - sw / 2.0,
             py + y1024(306.0) + 5.0 - sh / 2.0,
         );
-        let src = if a.number_on {
+        let num_on = match &st.qmb {
+            Some(q) => q.wing.number_on[q.cur],
+            None => a.number_on,
+        };
+        let src = if num_on {
             [80.0, 172.0, 112.0, 54.0]
         } else {
             [80.0, 116.0, 112.0, 54.0]
@@ -361,7 +543,15 @@ impl Menu {
         self.hud
             .image("static", src, sx, sy, sx + sw, sy + sh, [1.0; 4]);
         if self.clicked && cx >= sx && cx <= sx + sw && cy >= sy && cy <= sy + sh {
-            a.number_on = !a.number_on;
+            match &mut st.qmb {
+                Some(q) => {
+                    q.wing.number_on[q.cur] = !q.wing.number_on[q.cur];
+                    if q.own() {
+                        a.number_on = q.wing.number_on[q.cur];
+                    }
+                }
+                None => a.number_on = !a.number_on,
+            }
         }
 
         // Aircraft, loadout.
@@ -372,9 +562,34 @@ impl Menu {
         let (lx, ly) = at(410.0, 399.0);
         self.label(lx, ly, x1024(562.0), 2.0 * lh, 1, &t, gray);
         let (fx, fy) = at(32.0, 431.0);
-        self.bevel("combo_down", fx, fy, x1024(368.0), fh);
-        self.hud
-            .text_sized(fx + 6.0, fy + (fh - lh) * 0.5, &st.plane, self.fs, black);
+        let (nx, ny) = at(340.0, 431.0);
+        let q_planes: Vec<String> = st
+            .qmb
+            .as_ref()
+            .map(|q| q.planes.iter().map(|p| p.2.clone()).collect())
+            .unwrap_or_default();
+        let q_nums: Vec<String> = st
+            .qmb
+            .as_ref()
+            .map(|q| (1..=q.wing.planes).map(|n| format!(" {n}")).collect())
+            .unwrap_or_default();
+        if let Some(q) = &st.qmb {
+            // State 4: the aircraft (298 wide) and which of the flight's is shown.
+            let cur = q.cur;
+            self.combo(5, fx, fy, x1024(298.0), fh, &st.plane);
+            self.combo(
+                6,
+                nx,
+                ny,
+                x1024(60.0),
+                fh,
+                &q_nums[cur.min(q_nums.len() - 1)],
+            );
+        } else {
+            self.bevel("combo_down", fx, fy, x1024(368.0), fh);
+            self.hud
+                .text_sized(fx + 6.0, fy + (fh - lh) * 0.5, &st.plane, self.fs, black);
+        }
         let (wx, wy) = at(410.0, 431.0);
         let wv = st.shown.get(st.weapon).cloned().unwrap_or_default();
         if st.can_change {
@@ -415,7 +630,11 @@ impl Menu {
                 commit(&mut st, &mut a);
             }
         }
+        let show_conv = st.qmb.as_ref().is_none_or(|q| q.own());
         for (i, (k, d, unit, x, fy, ..)) in FIELDS.iter().enumerate() {
+            if !show_conv {
+                break;
+            }
             let t = self.s(k, d);
             let (lx, ly) = at(*x, *fy);
             self.label(lx, ly, x1024(160.0), 2.0 * lh, 2, &format!("{t} "), gray);
@@ -449,14 +668,14 @@ impl Menu {
         let (lx, ly) = at(607.0, 590.0);
         self.label(lx, ly, x1024(212.0), 2.0 * lh, 2, &format!("{t} "), gray);
         let fuels: Vec<String> = (1..=10).map(|i| (i * 10).to_string()).collect();
-        let (fx, fy) = at(822.0, 594.0);
+        let (ffx, ffy) = at(822.0, 594.0);
         if st.can_change {
-            self.combo(1, fx, fy, x1024(80.0), fh, &fuels[st.fuel]);
+            self.combo(1, ffx, ffy, x1024(80.0), fh, &fuels[st.fuel]);
         } else {
-            self.bevel("combo_down", fx, fy, x1024(80.0), fh);
+            self.bevel("combo_down", ffx, ffy, x1024(80.0), fh);
             self.hud.text_sized(
-                fx + 6.0,
-                fy + (fh - lh) * 0.5,
+                ffx + 6.0,
+                ffy + (fh - lh) * 0.5,
                 &fuels[st.fuel],
                 self.fs,
                 dim,
@@ -474,30 +693,98 @@ impl Menu {
 
         // Open lists last, over the rest.
         if let Some(slot) = open {
+            let q = st.qmb.as_ref();
             let (x, y, wd, items, sel) = match slot {
                 0 => (wx, wy, x1024(582.0), st.shown.clone(), st.weapon),
                 2 => (sx, sy, sw, skin_items.clone(), st.skin),
-                _ => (fx, fy, x1024(200.0), fuels.clone(), st.fuel),
+                3 => (
+                    cxx,
+                    cyy,
+                    cw,
+                    q_countries.clone(),
+                    q.map_or(0, |q| q.country),
+                ),
+                4 => (rx, ry, cw, q_regs.clone(), q.map_or(0, |q| q.regiment)),
+                5 => (
+                    fx,
+                    fy,
+                    x1024(298.0),
+                    q_planes.clone(),
+                    q.map_or(0, |q| q.plane),
+                ),
+                6 => (nx, ny, x1024(60.0), q_nums.clone(), q.map_or(0, |q| q.cur)),
+                _ => (ffx, ffy, x1024(200.0), fuels.clone(), st.fuel),
             };
             match self.combo_list(x, y, fh, wd, &items, &[], sel, click, 14, h) {
                 Some(i) if slot == 2 => {
                     st.skin = i;
-                    let file = i.checked_sub(1).and_then(|k| st.skins.get(k));
-                    crate::skins::choose(
-                        &crate::pilots::pilot_dir(),
-                        &st.air,
-                        file.map(|s| s.as_str()),
-                    );
+                    let file = i.checked_sub(1).and_then(|k| st.skins.get(k)).cloned();
+                    let own = st.qmb.as_ref().is_none_or(|q| q.own());
+                    if let Some(q) = &mut st.qmb {
+                        q.wing.skin[q.cur] = file.clone();
+                    }
+                    // The player's own aircraft: the pilot's choice for the type (`toUserCfg`).
+                    if own {
+                        crate::skins::choose(&crate::pilots::pilot_dir(), &st.air, file.as_deref());
+                    }
                     self.combo_open = None;
+                }
+                Some(i) if (3..=6).contains(&slot) => {
+                    self.combo_open = None;
+                    let Some(mut q) = st.qmb.take() else {
+                        return;
+                    };
+                    match slot {
+                        3 => {
+                            q.country = i;
+                            q.regiment = 0;
+                            q.wing.regiment = q.regs[i].first().map(|r| r.0.clone());
+                        }
+                        4 => {
+                            q.regiment = i;
+                            q.wing.regiment = q.regs[q.country].get(i).map(|r| r.0.clone());
+                        }
+                        5 => {
+                            q.plane = i;
+                            let (key, class, shown) = q.planes[i].clone();
+                            let (loadouts, names, contents, skins) = self.arm_plane(&key, &class);
+                            q.wing.plane = key.clone();
+                            q.wing.weapon = loadouts.first().cloned().unwrap_or_default();
+                            q.wing.skin = Default::default();
+                            st.plane = shown;
+                            st.air = key;
+                            st.loadouts = loadouts;
+                            st.shown = names;
+                            st.contents = contents;
+                            st.skins = skins;
+                            st.weapon = 0;
+                            st.skin = 0;
+                        }
+                        _ => {
+                            q.cur = i;
+                            st.skin = q.wing.skin[i]
+                                .as_ref()
+                                .and_then(|c| st.skins.iter().position(|s| s == c))
+                                .map_or(0, |k| k + 1);
+                        }
+                    }
+                    st.qmb = Some(q);
                 }
                 Some(i) => {
                     if slot == 0 {
                         st.weapon = i;
                         let l = st.loadouts[i].clone();
-                        st.text = set_key(&st.text, &st.wing, "weapons", &l);
+                        match &mut st.qmb {
+                            Some(q) => q.wing.weapon = l,
+                            None => st.text = set_key(&st.text, &st.wing, "weapons", &l),
+                        }
                     } else {
                         st.fuel = i;
-                        st.text = set_key(&st.text, &st.wing, "Fuel", &((i + 1) * 10).to_string());
+                        let v = (i + 1) * 10;
+                        match &mut st.qmb {
+                            Some(q) => q.wing.fuel = v as u32,
+                            None => st.text = set_key(&st.text, &st.wing, "Fuel", &v.to_string()),
+                        }
                     }
                     st.changed = true;
                     self.combo_open = None;
@@ -515,6 +802,14 @@ impl Menu {
         if back || (esc && st.focus.is_none()) {
             commit(&mut st, &mut self.arming);
             self.arming.save(&crate::pilots::pilot_dir());
+            // State 4: the flight takes the choices (`fromAirArming`).
+            if let Some(q) = st.qmb.take() {
+                if let Some(s) = self.qmb.setup.as_mut() {
+                    s.wings[q.flight] = q.wing;
+                }
+                self.screen = st.back;
+                return;
+            }
             if st.changed {
                 let path: PathBuf = crate::pilots::pilot_dir().join("armed.mis");
                 let bytes: Vec<u8> = st.text.chars().map(|c| c as u32 as u8).collect();

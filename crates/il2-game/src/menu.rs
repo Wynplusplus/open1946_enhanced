@@ -4768,6 +4768,7 @@ impl Menu {
         };
         let player_names = plane_names(&player_list);
         let ai_names = plane_names(&ai_list);
+        let mut arm_flight = None;
         for &(i, y) in &rows {
             let wing = &s.wings[i];
             let nums: Vec<String> = if i == 0 {
@@ -4814,9 +4815,16 @@ impl Menu {
                 .collect();
             let wsel = sets.iter().position(|x| *x == wing.weapon).unwrap_or(0);
             specs.push((103 + i * 4, 553.0, y, 388.0, shown, vec![], wsel));
-            // The arming screen is not ported.
+            // `WButtonArming`: the flight's arming screen (`GUIAirArming` state 4), not for an
+            // empty flight.
             let (bx, by) = at(975.0, y + 14.0);
             let a = 32.0 * h / 768.0;
+            let on = wing.planes > 0;
+            let (cx, cy) = self.cursor;
+            let hover = on
+                && (cx - bx).abs() <= a / 2.0
+                && (cy - by).abs() <= a / 2.0
+                && self.combo_open.is_none();
             self.hud.image(
                 "buttons",
                 [0.0, 48.0, 32.0, 32.0],
@@ -4824,8 +4832,17 @@ impl Menu {
                 by - a / 2.0,
                 bx + a / 2.0,
                 by + a / 2.0,
-                [0.55, 0.55, 0.55, 1.0],
+                if hover {
+                    [1.2, 1.2, 1.2, 1.0]
+                } else if on {
+                    [1.0; 4]
+                } else {
+                    [0.55, 0.55, 0.55, 1.0]
+                },
             );
+            if hover && self.clicked {
+                arm_flight = Some(i);
+            }
         }
         let alts: Vec<String> = crate::quick::ALTITUDES
             .iter()
@@ -5044,6 +5061,11 @@ impl Menu {
                 self.screen = Screen::Main;
             }
             self.combo_open = None;
+        }
+        if let Some(f) = arm_flight {
+            self.combo_open = None;
+            self.open_arming_qmb(f);
+            return;
         }
         if fly {
             // The builder keeps its last mission (`save(true)`: `quicks/.last.quick`).
@@ -5606,6 +5628,11 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
             Screen::Single
         }
         "quick" => Screen::Quick,
+        "quick-arming" => {
+            menu.ensure_qmb();
+            menu.open_arming_qmb(8);
+            menu.screen
+        }
         "quick-load" | "quick-save" => {
             menu.ensure_qmb();
             menu.open_quick_files(screen == "quick-save");

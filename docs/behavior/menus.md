@@ -196,8 +196,9 @@ value; unknown aircraft, loadouts or maps fall back to the first offered. Fly sa
 pilots and number switches go into the mission (`skin<k>`, `noseart<k>`, `pilot<k>`, `numberOn<k> 0`,
 the wing renamed to the regiment). Difficulty opens the difficulty screen.
 
-Not ported: statistics, the per-flight arming screen (`GUIAirArming` state 4), custom plane lists
-(`QMBair_n.ini`); their buttons are dimmed.
+Each flight row's arming button (at 975, not for an empty flight) opens the arming screen in
+state 4 (docs/behavior/arming.md). Not ported: statistics and custom plane lists (`QMBair_n.ini`);
+their controls are dimmed.
 
 ## Dogfight (1 on 1) (OpenIL2)
 Not in the original. The main menu's "Dogfight (1 on 1)" (in the original look, a lamp at 56,524
