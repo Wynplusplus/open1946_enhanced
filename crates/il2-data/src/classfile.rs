@@ -351,4 +351,114 @@ impl ClassFile {
         }
         Ok(out)
     }
+
+    /// Evaluates the start of `<clinit>` to collect static fields assigned constant `String`
+    /// arrays (`anewarray` filled with `ldc` strings). Stops quietly at the first other opcode.
+    pub fn static_string_arrays(&self) -> HashMap<String, Vec<String>> {
+        enum V {
+            Int(i32),
+            Str(String),
+            Arr(usize),
+        }
+        let mut out = HashMap::new();
+        let Some(code) = self.method("<clinit>", "()V").map(|m| m.code.as_slice()) else {
+            return out;
+        };
+        let u16_at = |pc: usize| {
+            code.get(pc..pc + 2)
+                .map(|b| u16::from_be_bytes([b[0], b[1]]))
+        };
+        let mut arrays: Vec<Vec<String>> = Vec::new();
+        let mut stack: Vec<V> = Vec::new();
+        let mut pc = 0;
+        while pc < code.len() {
+            let op = code[pc];
+            let step = match op {
+                0x02..=0x08 => {
+                    stack.push(V::Int(op as i32 - 3));
+                    1
+                }
+                0x10 => {
+                    let Some(&b) = code.get(pc + 1) else { break };
+                    stack.push(V::Int(b as i8 as i32));
+                    2
+                }
+                0x11 => {
+                    let Some(v) = u16_at(pc + 1) else { break };
+                    stack.push(V::Int(v as i16 as i32));
+                    3
+                }
+                0x12 | 0x13 => {
+                    let idx = if op == 0x12 {
+                        code.get(pc + 1).map(|&b| b as u16)
+                    } else {
+                        u16_at(pc + 1)
+                    };
+                    let Some(idx) = idx else { break };
+                    match self.consts.get(idx as usize) {
+                        Some(Const::Str(u)) => {
+                            stack.push(V::Str(self.utf8(*u).unwrap_or_default().to_owned()))
+                        }
+                        Some(Const::Int(i)) => stack.push(V::Int(*i)),
+                        _ => break,
+                    }
+                    if op == 0x12 {
+                        2
+                    } else {
+                        3
+                    }
+                }
+                // anewarray
+                0xBD => {
+                    let Some(V::Int(n)) = stack.pop() else { break };
+                    if !(0..=1 << 16).contains(&n) {
+                        break;
+                    }
+                    arrays.push(vec![String::new(); n as usize]);
+                    stack.push(V::Arr(arrays.len() - 1));
+                    3
+                }
+                // dup
+                0x59 => {
+                    let top = match stack.last() {
+                        Some(V::Int(i)) => V::Int(*i),
+                        Some(V::Str(t)) => V::Str(t.clone()),
+                        Some(V::Arr(a)) => V::Arr(*a),
+                        None => break,
+                    };
+                    stack.push(top);
+                    1
+                }
+                // aastore
+                0x53 => {
+                    let (Some(V::Str(v)), Some(V::Int(i)), Some(V::Arr(a))) =
+                        (stack.pop(), stack.pop(), stack.pop())
+                    else {
+                        break;
+                    };
+                    let Some(slot) = arrays[a].get_mut(i as usize) else {
+                        break;
+                    };
+                    *slot = v;
+                    1
+                }
+                // putstatic
+                0xB3 => {
+                    let Some(name) = u16_at(pc + 1)
+                        .and_then(|i| self.member(i))
+                        .map(|m| m.1.to_owned())
+                    else {
+                        break;
+                    };
+                    if let Some(V::Arr(a)) = stack.pop() {
+                        out.insert(name, arrays[a].clone());
+                    }
+                    3
+                }
+                _ => break,
+            };
+            pc += step;
+        }
+        out
+    }
 }

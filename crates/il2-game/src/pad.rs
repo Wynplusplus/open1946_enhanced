@@ -67,6 +67,8 @@ pub struct Pad {
     pub wp_labels: bool,
     /// The mission's targets (`ZutiSupportMethods.drawTargets`): icon name, x, y.
     pub targets: Vec<(String, f64, f64)>,
+    /// The radio beacons the player's side can use.
+    pub beacons: Vec<crate::beacons::Beacon>,
 }
 
 impl Pad {
@@ -94,6 +96,7 @@ impl Pad {
             army: 1,
             wp_labels: true,
             targets: Vec::new(),
+            beacons: Vec::new(),
         }
     }
 
@@ -418,6 +421,47 @@ impl Pad {
                 let q = to(p.x, p.y);
                 if inside(q) {
                     hud.rotated_image("i_plane", q, isz, heading, color);
+                }
+            }
+        }
+        // Radio beacons (`drawRadioBeacons`), in the player's side's colour: icon and identifier;
+        // a Lorenz beacon white, turned to its course, with course and height zoomed in.
+        let side = army_color(self.army);
+        let off = isz * 0.6;
+        for b in &self.beacons {
+            let q = to(b.x, b.y);
+            if !inside(q) {
+                continue;
+            }
+            let name = format!("i_{}", b.icon);
+            match b.kind {
+                crate::beacons::Kind::Station => hud.icon(&name, q[0], q[1], isz, side),
+                crate::beacons::Kind::Beacon => {
+                    hud.icon(&name, q[0], q[1], isz, side);
+                    hud.text_sized(q[0] + off, q[1] + off * 0.75, &b.id, fs, side);
+                }
+                crate::beacons::Kind::Lorenz => {
+                    let course = (b.heading + 180.0).rem_euclid(360.0);
+                    hud.rotated_image(&name, q, isz, course, [1.0; 4]);
+                    hud.text_sized(q[0] + off, q[1] + off, &b.id, fs, side);
+                    if self.zoom < 2 {
+                        let z = ground(b.x, b.y).round();
+                        let line = 12.0 * (fs / 0.5).max(0.5);
+                        hud.text_sized(
+                            q[0] + off,
+                            q[1] + off + line,
+                            &format!("{:.0}°", course.floor()),
+                            fs,
+                            side,
+                        );
+                        hud.text_sized(
+                            q[0] + off,
+                            q[1] + off + 2.0 * line,
+                            &format!("{z:.0}m"),
+                            fs,
+                            side,
+                        );
+                    }
                 }
             }
         }

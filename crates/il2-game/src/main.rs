@@ -4,6 +4,7 @@ mod airframe;
 mod arming;
 mod assist;
 mod audio;
+mod beacons;
 mod bindings;
 mod blast;
 mod briefing;
@@ -6003,6 +6004,10 @@ fn main() {
             "front3",
             "front4",
             "antiaircraft",
+            "beacon",
+            "beaconYG",
+            "ILS",
+            "RadioStation",
         ];
         for n in briefing::ICONS.iter().chain(extra.iter()) {
             if let Some(i) = briefing::icon_image(&game.vfs, n) {
@@ -6039,6 +6044,16 @@ fn main() {
             })
             .unwrap_or_default();
         game.map_pad.wp_labels = video_setup.misc[setup::MAP_WP_LABELS];
+        // The radio beacons the player's side can use, with identifiers from the install.
+        if let Some(m) = &mission {
+            let ids = beacons::ids(&il2_data::Classes::new(&game.vfs, &fms.keys));
+            let technics = game
+                .vfs
+                .read("com/maddox/il2/objects/technics.ini")
+                .map(|d| il2_formats::SectFile::parse(&d))
+                .unwrap_or_default();
+            game.map_pad.beacons = beacons::for_army(m, &technics, &ids, game.player_army);
+        }
         game.hud.log_low = video_setup.misc[setup::LOW_INFO];
         // One airfield per group of runway ends within 3 km.
         let mut fields: Vec<(f64, f64)> = Vec::new();

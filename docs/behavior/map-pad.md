@@ -31,7 +31,8 @@ point under the cursor in place; a right click steps one way until the last step
 - unless No Map Icons: AAA (guns on the ground that fire at aircraft, `drawAAAandFillAir`) with the
   `antiaircraft` icon in their side's colour, and other aircraft as plane icons in their side's
   colour (red 1, blue 2), turned to their heading (`drawAir`); (columns show in the original only
-  when they are targets, which the target icons cover; radio beacons are not ported);
+  when they are targets, which the target icons cover);
+- radio beacons (`drawRadioBeacons`, always): see "Radio beacons" below;
 - unless No Minimap Path, the player's route (`drawPlayerPath`): black lines through its
   waypoints (not the take-off points `TAKEOFF_004`/`_005`), each waypoint's action icon
   (normfly, takeoff, landing, gattack) and, at the three closest zoom steps and more than 1 km
@@ -39,6 +40,19 @@ point under the cursor in place; a right click steps one way until the last step
   waypoint; with neither No Player Icon nor Realistic Navigation Instruments, a line from the
   aircraft to the waypoint it flies to;
 - unless No Player Icon, the player's aircraft, white, turned to its heading.
+
+**Radio beacons** (`Mission.populateBeacons`, `drawRadioBeacons`). Each side has a list of the
+mission's `vehicles.radios.Beacon$…` objects it can use: its own side's radio beacons (`RadioBeacon`,
+`RadioBeaconLowVis`, `YGBeacon`) and Lorenz blind-landing beacons (`LorenzBLBeacon…`), plus every
+broadcasting station (`Radio_…`, `Grossdeutscher_Rundfunk`, `Magyar_Radio`) whatever its side, in
+mission order, at most 32 (decoy `Meacon`s are not on it). A beacon's identifier is its place in the
+list looked up in the `Beacon` class's static table of 32 two-letter codes (OpenIL2 reads the table
+from the installed class), `XY` past its end. On the pad, in the player's side's colour: stations as
+their icon (`technics.ini` `[<class>] Icon`, from `icons/`); beacons as their icon with the identifier
+to the lower right (20 px across, 15 px down at 1024 wide); Lorenz beacons as the white `ILS` icon
+turned to their landing course (the compass heading opposite the way the object faces), the
+identifier beside it, and at the two closest zoom steps the course (`n°`) and the beacon's height
+(`n m`) under it.
 
 **The waypoint flown to** (`Way.isReached`): the start point is passed at once; a waypoint is
 passed once the aircraft, within 10 km of the next one, starts to draw away from it; the last
