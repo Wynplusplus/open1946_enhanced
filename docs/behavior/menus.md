@@ -252,13 +252,24 @@ The left column's Multiplay lamp (56,176) opens `GUINet`: a dialog at 272,256 51
 Server (`net.Client`, lamp 56,56), Create new Server (`net.Server`, 56,136), a separator at 32,192
 (448 wide) and Main Menu (56,248). (The original adds GameSpy/channel entries when installed.)
 
-Join (`GUINetNewClient` without the LAN search): a dialog at 240,240 544×320, "netnc.Server" centred
+Join (`GUINetNewClient`): a dialog at 240,240 544×320, "netnc.Server" centred
 at 96,96 (352 wide) over the address field at 144,144 (256 wide; `host:port`, port 21000 when left
 out), the password (label right-aligned at 32,192, 104 wide; field 144,192, 256 wide, shown as
 stars), Back (56,264) and Join (488,264, label right-aligned at 288,240). Join starts a flight with
 `--join <address> --original --name <pilot's callsign>` (the original's protocol, which both
 original servers and OpenIL2's hosted dogfights speak), `--password` when one is typed, and the
-Quick Mission Builder's player aircraft.
+Quick Mission Builder's player aircraft. Search (`netnc.Search`, label 96,32 416 wide, lamp 56,56)
+starts the LAN search: the dialog becomes 32,144 960×480 with a table of the servers that answered
+at 32,32 892×192 (columns Address, Name, Ping, Users `n/max`, Type in proportion 8:10:4:4:8; Type is
+Dogfight or Cooperative, "(routing)" for a server that is not the game's master, and a leading `*`
+when it asks for a password), "netnc.Server" centred at 304,256 (352 wide) over the address field at
+352,304 (256 wide; a click on a row fills it), the password at 352,352 (OpenIL2's place; the
+original asks in a dialog), Back (lamp 56,424, label 96,400) and Join (lamp 904,424, label
+right-aligned at 672,400 192 wide). While the search runs, an `rinfo <ms>` line goes out each second
+to the broadcast address on port 21000 (OpenIL2 also to this machine), and each `ainfo` answer
+(docs/network/handshake.md) adds or updates its server's row, the ping being the time since the
+request named by its token. Back ends the search. OpenIL2's servers answer `rinfo` with their
+name, player count and limit, password flag and dedicated flag.
 
 Create (`GUINetNewServer`): a dialog at 80,216 864×360 with the server's name (`netns.Name`, label
 right-aligned at 32,32 160 wide, field 208,32 288 wide; the host's callsign when empty), the password
@@ -270,7 +281,7 @@ depth; combo 208,144 560 wide) and Max. Players (`netns.Max.Players`, label righ
 `--server-name`/`--password` when given, the callsign and the builder's aircraft
 (docs/behavior/multiplayer.md). A connection that would bring the players to the limit is refused
 with `limit users = <n>` (`Connect`, counting the hosting pilot; a dedicated `--serve` server does
-not count itself). Not ported: the game type (co-op), the LAN search and the original's lobby screens.
+not count itself). Not ported: the game type (co-op) and the original's lobby screens.
 
 ## Video Options (Setup)
 `GUISetup3D1`. Simple: a dialog at 0,512 480×256 with "setup3d.Common" and one combo at 80,56 (320

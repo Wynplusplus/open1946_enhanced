@@ -502,6 +502,32 @@ impl Server {
             }
             return;
         }
+        // The LAN search's `rinfo`: our server-list line (docs/network/handshake.md).
+        if let Some(il2_net::Oob::RequestInfo { token }) = il2_net::Oob::decode(d) {
+            let users = self.clients.len() + self.listener.host_flies as usize;
+            let info = il2_net::ServerInfo {
+                token,
+                version: il2_net::VERSION.into(),
+                master: true,
+                kind: 0,
+                protected: self.password.is_some(),
+                dedicated: !self.listener.host_flies,
+                coop: false,
+                playing: true,
+                max_channels: self.listener.max_channels as i32,
+                channels: self.listener.channels().count() as i32,
+                max_users: self.listener.max_users.min(32) as i32,
+                users: users as i32,
+                name: self
+                    .server_name
+                    .clone()
+                    .unwrap_or_else(|| self.name.clone()),
+            };
+            let _ = self
+                .sock
+                .send_to(&il2_net::Oob::AnswerInfo(info).encode(), from);
+            return;
+        }
         match self.listener.on_datagram(from, d) {
             Event::Opened(c, reply) => {
                 let key = ChannelKey::derive(c.stamp, c.server_id, c.client_id, &self.key_table);

@@ -5,6 +5,74 @@
 use super::{Menu, Screen};
 use winit::keyboard::KeyCode;
 
+/// The LAN search (`GUINetNewClient` Search): an `rinfo` broadcast to port 21000 each second
+/// (and to this machine), collecting the `ainfo` answers (docs/network/handshake.md).
+pub(super) struct LanSearch {
+    sock: std::net::UdpSocket,
+    start: std::time::Instant,
+    next: f64,
+    /// Where requests go.
+    targets: Vec<String>,
+    /// Answers: `address:port`, the server's line, ping in ms; in order of first answer.
+    pub servers: Vec<(String, il2_net::ServerInfo, i64)>,
+}
+
+impl LanSearch {
+    pub fn start() -> Option<Self> {
+        Self::start_to(&["255.255.255.255:21000", "127.0.0.1:21000"])
+    }
+
+    fn start_to(targets: &[&str]) -> Option<Self> {
+        let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+        sock.set_broadcast(true).ok()?;
+        sock.set_nonblocking(true).ok()?;
+        Some(LanSearch {
+            sock,
+            start: std::time::Instant::now(),
+            next: 0.0,
+            targets: targets.iter().map(|t| t.to_string()).collect(),
+            servers: Vec::new(),
+        })
+    }
+
+    /// Sends the next request when due and takes the answers that arrived.
+    pub fn poll(&mut self) {
+        let now = self.start.elapsed().as_secs_f64();
+        if now >= self.next {
+            self.next = now + 1.0;
+            let ms = (now * 1000.0) as i64;
+            let req = il2_net::Oob::RequestInfo {
+                token: ms.to_string(),
+            }
+            .encode();
+            for to in &self.targets {
+                let _ = self.sock.send_to(&req, to.as_str());
+            }
+        }
+        let mut buf = [0u8; 2048];
+        while let Ok((n, from)) = self.sock.recv_from(&mut buf) {
+            let Some(il2_net::Oob::AnswerInfo(info)) = il2_net::Oob::decode(&buf[..n]) else {
+                continue;
+            };
+            let Ok(sent) = info.token.parse::<i64>() else {
+                continue;
+            };
+            let ping = (now * 1000.0) as i64 - sent;
+            if ping < 0 {
+                continue;
+            }
+            let key = from.to_string();
+            match self.servers.iter_mut().find(|s| s.0 == key) {
+                Some(s) => {
+                    s.1 = info;
+                    s.2 = ping;
+                }
+                None => self.servers.push((key, info, ping)),
+            }
+        }
+    }
+}
+
 /// The dogfight missions under `Missions/Net/dogfight`, as `--mission` takes them, sorted.
 fn dogfight_missions(root: &std::path::Path) -> Vec<String> {
     fn walk(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<String>) {
@@ -179,6 +247,9 @@ impl Menu {
 
     /// `GUINetNewClient` (without the LAN search): the server's address and Join.
     pub(super) fn draw_net_join(&mut self, w: f32, h: f32) {
+        if self.net_search.is_some() {
+            return self.draw_net_search(w, h);
+        }
         let x1024 = |v: f32| v * w / 1024.0;
         let y1024 = |v: f32| v * h / 768.0;
         self.background(w, h);
@@ -258,31 +329,188 @@ impl Menu {
             48.0,
             !self.net_addr.is_empty(),
         );
+        // Search (`netnc.Search`): the LAN search's layout.
+        let t = self.s("netnc.Search", "Search");
+        self.label(
+            px + x1024(96.0),
+            py + y1024(32.0),
+            x1024(416.0),
+            y1024(48.0),
+            0,
+            &t,
+            gray,
+        );
+        if self.lamp(px + x1024(56.0), py + y1024(56.0), size, 48.0, true) {
+            self.net_search = LanSearch::start();
+            return;
+        }
         if join || (self.keys.contains(&KeyCode::Enter) && !self.net_addr.is_empty()) {
-            let addr = if self.net_addr.contains(':') {
-                self.net_addr.clone()
-            } else {
-                format!("{}:21000", self.net_addr)
-            };
-            let name = self.roster.pilot().callsign.clone();
-            // The original's protocol: original servers and OpenIL2's hosted dogfights alike.
-            let mut args = vec![
-                "--join".into(),
-                addr,
-                "--original".into(),
-                "--name".into(),
-                name,
-            ];
-            if !self.net_password.is_empty() {
-                args.extend(["--password".into(), self.net_password.clone()]);
-            }
-            if let Some(c) = self.net_aircraft() {
-                args.extend(["--aircraft".into(), c]);
-            }
-            self.net_focus = None;
-            self.launch(&args);
+            self.net_join_launch();
         } else if back || (self.net_focus.is_none() && self.keys.contains(&KeyCode::Escape)) {
             self.net_focus = None;
+            self.screen = Screen::Net;
+        }
+    }
+
+    /// Joins the server in the address field (port 21000 when none is given) over the
+    /// original's protocol: original servers and OpenIL2's hosted dogfights alike.
+    fn net_join_launch(&mut self) {
+        let addr = if self.net_addr.contains(':') {
+            self.net_addr.clone()
+        } else {
+            format!("{}:21000", self.net_addr)
+        };
+        let name = self.roster.pilot().callsign.clone();
+        let mut args = vec![
+            "--join".into(),
+            addr,
+            "--original".into(),
+            "--name".into(),
+            name,
+        ];
+        if !self.net_password.is_empty() {
+            args.extend(["--password".into(), self.net_password.clone()]);
+        }
+        if let Some(c) = self.net_aircraft() {
+            args.extend(["--aircraft".into(), c]);
+        }
+        self.net_focus = None;
+        self.net_search = None;
+        self.launch(&args);
+    }
+
+    /// The LAN search's layout of `GUINetNewClient`: the servers that answered in a table,
+    /// the address (a row's click fills it), the password, Back and Join.
+    fn draw_net_search(&mut self, w: f32, h: f32) {
+        let x1024 = |v: f32| v * w / 1024.0;
+        let y1024 = |v: f32| v * h / 768.0;
+        self.background(w, h);
+        let (px, py) = (x1024(32.0), y1024(144.0));
+        self.panel(px, py, x1024(960.0), y1024(480.0));
+        self.fs = (h / 768.0) * 0.62;
+        let gray = [207.0 / 255.0, 208.0 / 255.0, 208.0 / 255.0, 1.0];
+        if let Some(search) = self.net_search.as_mut() {
+            search.poll();
+        }
+        let servers = self
+            .net_search
+            .as_ref()
+            .map(|s| s.servers.clone())
+            .unwrap_or_default();
+        let kind = |i: &il2_net::ServerInfo| -> String {
+            let key = match (i.master, i.coop) {
+                (true, true) => ("netnc.Cooperative", "Cooperative"),
+                (true, false) => ("netnc.Dogfight", "Dogfight"),
+                (false, true) => ("netnc.Cooperative_routing", "Cooperative (routing)"),
+                (false, false) => ("netnc.Dogfight_routing", "Dogfight (routing)"),
+            };
+            format!(
+                "{}{}",
+                if i.protected { "* " } else { "  " },
+                self.s(key.0, key.1)
+            )
+        };
+        let rows: Vec<Vec<String>> = servers
+            .iter()
+            .map(|(addr, i, ping)| {
+                vec![
+                    addr.clone(),
+                    i.name.clone(),
+                    ping.to_string(),
+                    format!("{}/{}", i.users, i.max_users),
+                    kind(i),
+                ]
+            })
+            .collect();
+        let heads = [
+            self.s("netnc.Address", "Address"),
+            self.s("netnc.Name", "Name"),
+            self.s("netnc.Ping", "Ping"),
+            self.s("netnc.Users", "Users"),
+            self.s("netnc.Type", "Type"),
+        ];
+        let area = (
+            px + x1024(32.0),
+            py + y1024(32.0),
+            x1024(892.0),
+            y1024(192.0),
+        );
+        let sel = servers.iter().position(|s| s.0 == self.net_addr);
+        if let Some(i) = self.table(0, area, &[8.0, 10.0, 4.0, 4.0, 8.0], &heads, &rows, sel) {
+            self.net_addr = servers[i].0.clone();
+        }
+        let t = self.s("netnc.Server", "Server");
+        self.label(
+            px + x1024(304.0),
+            py + y1024(256.0),
+            x1024(352.0),
+            y1024(32.0),
+            1,
+            &t,
+            gray,
+        );
+        let mut addr = std::mem::take(&mut self.net_addr);
+        self.text_field(
+            0,
+            px + x1024(352.0),
+            py + y1024(304.0),
+            x1024(256.0),
+            y1024(32.0),
+            &mut addr,
+            false,
+        );
+        self.net_addr = addr;
+        let t = self.s("netns.Password", "Password");
+        self.label(
+            px + x1024(232.0),
+            py + y1024(352.0),
+            x1024(104.0),
+            y1024(32.0),
+            2,
+            &t,
+            gray,
+        );
+        let mut pw = std::mem::take(&mut self.net_password);
+        self.text_field(
+            2,
+            px + x1024(352.0),
+            py + y1024(352.0),
+            x1024(256.0),
+            y1024(32.0),
+            &mut pw,
+            false,
+        );
+        self.net_password = pw;
+        let t = self.s("netnc.Join", "Join");
+        self.label(
+            px + x1024(672.0),
+            py + y1024(400.0),
+            x1024(192.0),
+            y1024(48.0),
+            2,
+            &t,
+            gray,
+        );
+        let t = self.s("netnc.Back", "Back");
+        self.label(
+            px + x1024(96.0),
+            py + y1024(400.0),
+            x1024(160.0),
+            y1024(48.0),
+            0,
+            &t,
+            gray,
+        );
+        let size = 48.0 * h / 768.0;
+        let back = self.lamp(px + x1024(56.0), py + y1024(424.0), size, 96.0, true);
+        let ready = !self.net_addr.is_empty();
+        let join = self.lamp(px + x1024(904.0), py + y1024(424.0), size, 48.0, ready);
+        if join || (ready && self.keys.contains(&KeyCode::Enter)) {
+            self.net_join_launch();
+        } else if back || (self.net_focus.is_none() && self.keys.contains(&KeyCode::Escape)) {
+            // Back ends the search and returns to the Multiplay menu, as the original does.
+            self.net_focus = None;
+            self.net_search = None;
             self.screen = Screen::Net;
         }
     }
@@ -482,5 +710,48 @@ impl Menu {
             self.net_focus = None;
             self.screen = Screen::Net;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LanSearch;
+
+    #[test]
+    fn lan_search_collects_answers() {
+        let server = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let to = server.local_addr().unwrap().to_string();
+        let mut search = LanSearch::start_to(&[to.as_str()]).unwrap();
+        search.poll();
+        let mut buf = [0u8; 512];
+        server
+            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        let (n, from) = server.recv_from(&mut buf).unwrap();
+        let Some(il2_net::Oob::RequestInfo { token }) = il2_net::Oob::decode(&buf[..n]) else {
+            panic!("no rinfo")
+        };
+        let info = il2_net::ServerInfo {
+            token,
+            version: il2_net::VERSION.into(),
+            master: true,
+            max_users: 8,
+            users: 1,
+            name: "Test Server".into(),
+            ..Default::default()
+        };
+        server
+            .send_to(&il2_net::Oob::AnswerInfo(info).encode(), from)
+            .unwrap();
+        for _ in 0..200 {
+            search.poll();
+            if !search.servers.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(search.servers.len(), 1);
+        assert_eq!(search.servers[0].0, to);
+        assert_eq!(search.servers[0].1.name, "Test Server");
     }
 }

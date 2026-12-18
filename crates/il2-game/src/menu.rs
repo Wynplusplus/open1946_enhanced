@@ -843,6 +843,8 @@ pub struct Menu {
     /// Multiplay: the password (to join with, or to host with), the server's name and its
     /// player limit (2–32).
     net_password: String,
+    /// The Join screen's LAN search, while it runs.
+    net_search: Option<net_screen::LanSearch>,
     net_server_name: String,
     net_players: usize,
     /// The Misc Settings page shown (0 General, 1 HUD).
@@ -968,6 +970,7 @@ impl Menu {
             net_mission: 0,
             net_focus: None,
             net_password: String::new(),
+            net_search: None,
             net_server_name: String::new(),
             net_players: 8,
             misc_page: 0,
@@ -5453,6 +5456,10 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
         "setup-sound" => Screen::SetupSound,
         "net" => Screen::Net,
         "net-join" => Screen::NetJoin,
+        "net-search" => {
+            menu.net_search = net_screen::LanSearch::start();
+            Screen::NetJoin
+        }
         "awards" => {
             // A Russian career's first five awards.
             menu.open_awards("ru", &[1, 2, 3, 4, 5], Screen::Main);
