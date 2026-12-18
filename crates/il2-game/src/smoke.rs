@@ -120,6 +120,10 @@ pub fn effect_files() -> Vec<String> {
 pub struct Trails {
     /// (system 0 tank / 1 engine / 2 oil, index, slot) → (effect, emitter).
     live: HashMap<(u8, u8, u8), (&'static str, u64)>,
+    /// A hard landing's fire (`Gear.processingCollisionEffect`): once a flight; seconds left to
+    /// the explosion and the fire and smoke emitters.
+    pub crash_used: bool,
+    pub crash: Option<(f64, Vec<u64>)>,
 }
 
 impl Trails {

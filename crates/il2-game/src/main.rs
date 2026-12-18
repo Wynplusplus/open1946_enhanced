@@ -546,6 +546,78 @@ fn systems_step(
             .is_some_and(|c| c.to_ascii_lowercase().starts_with("wing"))
     });
     trails.update(&mut view.effects, sim, &assets.hook_frames, &wing);
+    crash_fire(af, sim, view, combat, trails);
+}
+
+/// Realistic Landings (`Gear.processingCollisionEffect`): the player's aircraft on land sinking
+/// faster than 20 m/s catches fire 2 % of the ticks, once a flight, and explodes 20–50 s later
+/// (at once with bombs aboard); fire and heavy black smoke rise from it meanwhile.
+fn crash_fire(
+    af: &mut airframe::Airframe,
+    sim: &mut Sim,
+    view: &mut view::WorldView,
+    combat: &mut Combat,
+    trails: &mut smoke::Trails,
+) {
+    let up = DVec3::Z;
+    if let Some((left, ids)) = trails.crash.as_mut() {
+        for &id in ids.iter() {
+            view.effects.follow(id, sim.pos, up);
+        }
+        *left -= TICK;
+        if *left > 0.0 {
+            return;
+        }
+        for id in std::mem::take(ids) {
+            view.effects.detach(id);
+        }
+        trails.crash = None;
+        if !sim.structure.destroyed {
+            af.collision(sim, "CF_D0");
+            particles::impact(
+                &mut view.effects,
+                sim.pos,
+                particles::Impact::Blast { power: 10.0 },
+                false,
+                true,
+                &mut combat.rng,
+            );
+        }
+        return;
+    }
+    let on_land = sim.gear.on_ground() && sim.gear.water_points == 0;
+    if trails.crash_used
+        || !sim.realistic_landings
+        || !on_land
+        || sim.vel.dot(up) >= -20.0
+        || combat.rng.uniform() >= 0.02
+    {
+        return;
+    }
+    trails.crash_used = true;
+    let bombs = combat
+        .stores
+        .iter()
+        .find(|s| s.trigger == 3)
+        .is_some_and(|s| s.count > 0);
+    let delay = if bombs {
+        0.0
+    } else {
+        20.0 + 30.0 * combat.rng.uniform()
+    };
+    let ids = if delay > 0.0 {
+        ["FireGND", "BlackHeavyGND"]
+            .iter()
+            .filter_map(|e| {
+                let path = format!("3DO/Effects/Aircraft/{e}.eff");
+                view.effects.attach(&path, sim.pos, up, 1.0)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    eprintln!("hard landing: fire, explosion in {delay:.0} s");
+    trails.crash = Some((delay, ids));
 }
 
 /// One system event on an aircraft's airframe (shared by the player and the AI).
