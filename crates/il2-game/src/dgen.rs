@@ -1197,6 +1197,9 @@ pub struct World<'a> {
     pub root: &'a Path,
     /// Class → (army, fighter, bomb loadout).
     pub plane_info: &'a dyn Fn(&str) -> (u8, bool, Option<String>),
+    /// The player's squadron (`dgen/squadrons<country><prefix>.dat`, chosen on `GUIDGenNew`):
+    /// the player's flight takes its name.
+    pub regiment: Option<&'a str>,
 }
 
 struct Base {
@@ -1737,8 +1740,11 @@ pub fn generate(
                 }
             };
             let deck_ref = deck.map(|(c, _)| format!(" {c} 0")).unwrap_or_default();
-            let name = format!("{}{}{}", ["r01", "g01"][side], k / 4, k % 4);
             let player = is_player(&f.role) && side == me && player_wing.is_empty();
+            let name = match w.regiment.filter(|_| player) {
+                Some(r) => format!("{r}0{}", k % 4),
+                None => format!("{}{}{}", ["r01", "g01"][side], k / 4, k % 4),
+            };
             let wants_bombs = player && kind != "Area" && attack && !f.role.contains('F')
                 || ["B", "A", "T", "R", "P", "U"]
                     .iter()

@@ -563,7 +563,12 @@ Setup (`GUIDGenNew`, panel 144,32 736×736, positions relative to it):
 - The player's name below it. Then Place of Birth at 96 and Year of Birth at 144: labels
   right-aligned at 64 (306 wide), values in sunken boxes at 384 (288 wide). They are the
   roster's first pilot's, so they cannot be chosen.
-- At 240 the aircraft of the chosen row, where the original has the squadron.
+- Squadron (`dgennew.Squadron`, label as above at 240, list at 384,240 288×32, `fillSquadrons`):
+  the regiments of `DGen/squadrons<country><prefix>.dat` (the campaign's country and file prefix,
+  one name per line, any letter case) that `PaintSchemes/regiments.ini` has, shown by
+  `i18n/regShort`; the first is chosen at the start. The choice is kept with the campaign's state
+  (`squadron <name>`), and the player's flight of each sortie is named after it
+  (`<regiment>0<flight>`), so it wears that regiment's markings and country.
 - The table at 32,304 674×240, columns Operation and Plane (20:10). It has one row per theater
   of the chosen dynamic campaign (all theaters when none was chosen) and per aircraft of the side
   in that theater that the install has.
@@ -590,7 +595,7 @@ Roster (`GUIDGenRoster`, panel 0,32 1024×736):
 A click chooses a pilot in either table (one at a time; the squadron's first at the start).
 Pilot Profile (`dgenroster.PilotProfile`, label right-aligned at 432,656 498 wide, lamp 968,680)
 opens the chosen pilot's profile. Documents (`camps.Docs`, label 560,656, lamp 512,680) shows only
-when the roster's folder has `documents.dat`. Not ported: choosing the squadron.
+when the roster's folder has `documents.dat`.
 
 Pilot profile (`GUIDGenPilot`, panel 0,32 1024×736): a sheet at 32,32 962×560 (sunken, white),
 inside it (positions from the sheet's corner):

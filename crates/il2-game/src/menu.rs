@@ -318,6 +318,9 @@ struct Dynamic {
     /// The chosen dynamic campaign's theaters (`DGen/campaigns…dat`; empty: all), the
     /// operations offered (`dgen_rows`) with their key, and the one chosen.
     ops: Vec<String>,
+    /// The campaign's squadrons (regiment, shown) and the player's.
+    squadrons: Vec<(String, String)>,
+    squadron: Option<String>,
     rows: Vec<(String, String, String)>,
     rows_key: String,
     row: usize,
@@ -1049,6 +1052,7 @@ impl Menu {
                             "won" => d.won = v.parse().unwrap_or(0),
                             "op" => d.last_op = v.to_owned(),
                             "last" => d.last_won = v == "won",
+                            "squadron" => d.squadron = Some(v.to_owned()).filter(|v| !v.is_empty()),
                             _ => {}
                         }
                     }
@@ -2845,9 +2849,40 @@ impl Menu {
         }
     }
 
+    /// `DGen/<file>` (any letter case): one regiment per line, those `regiments.ini` has, with
+    /// their short names (`i18n/regShort`).
+    fn dgen_squadrons(&self, file: &str) -> Vec<(String, String)> {
+        let Some(dir) = std::fs::read_dir(&self.root).ok().and_then(|r| {
+            r.flatten()
+                .find(|e| e.file_name().eq_ignore_ascii_case("dgen") && e.path().is_dir())
+                .map(|e| e.path())
+        }) else {
+            return Vec::new();
+        };
+        let Some(path) = std::fs::read_dir(&dir).ok().and_then(|r| {
+            r.flatten()
+                .find(|e| e.file_name().eq_ignore_ascii_case(file))
+                .map(|e| e.path())
+        }) else {
+            return Vec::new();
+        };
+        let text: String = std::fs::read(path)
+            .unwrap_or_default()
+            .iter()
+            .map(|&b| b as char)
+            .collect();
+        let short = properties_vfs(&self.vfs, "i18n/regShort", &language());
+        text.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .filter(|l| il2_data::markings::Regiment::load(&self.vfs, l).is_some())
+            .map(|l| (l.to_owned(), short.get(l).cloned().unwrap_or(l.to_owned())))
+            .collect()
+    }
+
     /// A DGen campaign of a country: `DGen/campaigns<Cc><prefix>[_<lang>].dat`, its name and
     /// description (first two lines) and its theaters (first word of the lines after).
-    fn dgen_campaigns(&self, country: &str) -> Vec<(String, String, Vec<String>)> {
+    fn dgen_campaigns(&self, country: &str) -> Vec<(String, String, Vec<String>, String)> {
         let lang = language().unwrap_or_else(|| "us".into());
         let dir = std::fs::read_dir(&self.root)
             .ok()
@@ -2884,9 +2919,9 @@ impl Menu {
                 chosen.entry(p).or_insert(f.clone());
             }
         }
-        let mut out: Vec<(String, String, Vec<String>)> = chosen
-            .values()
-            .filter_map(|f| {
+        let mut out: Vec<(String, String, Vec<String>, String)> = chosen
+            .iter()
+            .filter_map(|(prefix, f)| {
                 let text: String = std::fs::read(dir.join(f))
                     .ok()?
                     .iter()
@@ -2898,7 +2933,12 @@ impl Menu {
                 let theaters = lines
                     .filter_map(|l| l.split_whitespace().next().map(str::to_owned))
                     .collect();
-                (!name.is_empty() && !about.is_empty()).then_some((name, about, theaters))
+                (!name.is_empty() && !about.is_empty()).then_some((
+                    name,
+                    about,
+                    theaters,
+                    prefix.clone(),
+                ))
             })
             .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0));
@@ -3120,6 +3160,17 @@ impl Menu {
                 "ru", "gb", "ra", "rz", "rn", "us", "um", "un", "fr", "du", "pl",
             ];
             self.dynamic.red = RED.contains(&cc.as_str());
+            // The squadrons to choose from (`fillSquadrons`): regiments the game knows.
+            let file = format!("squadrons{cc}{}.dat", dgen[self.cnew[2]].3);
+            self.dynamic.squadrons = self.dgen_squadrons(&file);
+            if !self
+                .dynamic
+                .squadrons
+                .iter()
+                .any(|s| Some(&s.0) == self.dynamic.squadron.as_ref())
+            {
+                self.dynamic.squadron = self.dynamic.squadrons.first().map(|s| s.0.clone());
+            }
             self.screen = Screen::Dynamic;
             return;
         }
@@ -3556,12 +3607,6 @@ impl Menu {
         for (k, d, v, y) in [
             ("dgennew.Place", "Place of Birth:", me.place.clone(), 96.0),
             ("dgennew.Year", "Year of Birth:", year, 144.0),
-            (
-                "dgennew.Plane",
-                "Plane",
-                chosen.as_ref().map(|c| c.2.clone()).unwrap_or_default(),
-                240.0,
-            ),
         ] {
             let t = self.s(k, d);
             self.label(
@@ -3576,6 +3621,40 @@ impl Menu {
             let (bx, by, bw, bh) = (px + x1024(384.0), py + y1024(y), x1024(288.0), y1024(32.0));
             self.bevel("combo_down", bx, by, bw, bh);
             self.label(bx + 6.0, by, bw - 12.0, bh, 0, &v, [0.0, 0.0, 0.0, 1.0]);
+        }
+        // Squadron (`wSquadron`, 384,240 288×32).
+        let t = self.s("dgennew.Squadron", "Squadron:");
+        self.label(
+            px + x1024(64.0),
+            py + y1024(240.0),
+            x1024(306.0),
+            y1024(32.0),
+            2,
+            &t,
+            gray,
+        );
+        let squads: Vec<String> = self.dynamic.squadrons.iter().map(|s| s.1.clone()).collect();
+        let sq_sel = self
+            .dynamic
+            .squadrons
+            .iter()
+            .position(|s| Some(&s.0) == self.dynamic.squadron.as_ref());
+        let (sx, sy, sw, sh) = (
+            px + x1024(384.0),
+            py + y1024(240.0),
+            x1024(288.0),
+            y1024(32.0),
+        );
+        let open = self.combo_open == Some(0);
+        let click = self.clicked;
+        if open {
+            self.clicked = false;
+        }
+        if squads.is_empty() {
+            self.bevel("combo_down", sx, sy, sw, sh);
+        } else {
+            let v = sq_sel.map(|i| squads[i].clone()).unwrap_or_default();
+            self.combo(0, sx, sy, sw, sh, &v);
         }
         let heads = [
             self.s("dgennew.Operation", "Operation"),
@@ -3654,6 +3733,28 @@ impl Menu {
             self.hud
                 .text_sized(24.0, h - 22.0, &s, self.fs, [1.0, 0.75, 0.5, 1.0]);
         }
+        if open {
+            match self.combo_list(
+                sx,
+                sy,
+                sh,
+                sw,
+                &squads,
+                &[],
+                sq_sel.unwrap_or(0),
+                click,
+                14,
+                h,
+            ) {
+                Some(i) => {
+                    self.dynamic.squadron = self.dynamic.squadrons.get(i).map(|s| s.0.clone());
+                    self.combo_open = None;
+                }
+                None if click => self.combo_open = None,
+                None => {}
+            }
+            return;
+        }
         if back {
             self.screen = Screen::Main;
         }
@@ -3695,6 +3796,7 @@ impl Menu {
             vfs: &self.vfs,
             root: &self.root,
             plane_info: &lookup,
+            regiment: self.dynamic.squadron.as_deref(),
         };
         let t = self.dynamic.loaded.as_ref().expect("loaded");
         let previous = self.dynamic.last_op.clone();
@@ -5468,11 +5570,12 @@ impl Menu {
             let _ = std::fs::write(
                 dgen_path(),
                 format!(
-                    "sorties {}\nwon {}\nop {}\nlast {}\n",
+                    "sorties {}\nwon {}\nop {}\nlast {}\nsquadron {}\n",
                     self.dynamic.sorties,
                     self.dynamic.won,
                     self.dynamic.last_op,
-                    if success { "won" } else { "lost" }
+                    if success { "won" } else { "lost" },
+                    self.dynamic.squadron.as_deref().unwrap_or("")
                 ),
             );
         }
@@ -5675,6 +5778,7 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
             vfs: &menu.vfs,
             root: &menu.root,
             plane_info: &lookup,
+            regiment: None,
         };
         match crate::dgen::generate(
             &world,
@@ -5818,6 +5922,32 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
             menu.screen
         }
         "dynamic" => Screen::Dynamic,
+        "dgen-squadron" | "dgen-squadron-brief" => {
+            // A German campaign's squadrons (`squadronsDeC.dat`), the first chosen.
+            menu.dynamic.red = false;
+            menu.dynamic.squadrons = menu.dgen_squadrons("squadronsDeC.dat");
+            menu.dynamic.squadron = menu.dynamic.squadrons.first().map(|s| s.0.clone());
+            if screen == "dgen-squadron" {
+                Screen::Dynamic
+            } else {
+                let rows = menu.dgen_rows();
+                if let Some((t, class, _)) = rows.first().cloned() {
+                    menu.dynamic.sel = menu
+                        .dynamic
+                        .theaters
+                        .iter()
+                        .position(|x| *x == t)
+                        .unwrap_or(0);
+                    menu.dgen_generate(&class);
+                }
+                eprintln!(
+                    "{} {:?}",
+                    menu.status,
+                    menu.brief.as_ref().map(|b| b.mission.clone())
+                );
+                Screen::Briefing
+            }
+        }
         "roster" => Screen::Roster,
         "dgen-pilot" | "dgen-detail" | "dgen-docs" => {
             // The shown roster's first pilot (the player).
