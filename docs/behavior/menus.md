@@ -197,8 +197,15 @@ pilots and number switches go into the mission (`skin<k>`, `noseart<k>`, `pilot<
 the wing renamed to the regiment). Difficulty opens the difficulty screen.
 
 Each flight row's arming button (at 975, not for an empty flight) opens the arming screen in
-state 4 (docs/behavior/arming.md). Not ported: custom plane lists (`QMBair_n.ini`); their controls
-are dimmed.
+state 4 (docs/behavior/arming.md).
+
+**Plane List** (second page, 698,576, 283 wide; `[QMB] PlaneList`, kept in OpenIL2's `qmb.ini`):
+Standard (`air.ini` order), Alphabetical (by shown name), and Custom 1 and Custom 2 when
+`Missions/Quick/QMBair_2.ini` and `QMBair_3.ini` exist and their first section names an aircraft
+of `air.ini`. A custom list offers the aircraft its sections name, in its order, that `air.ini`
+has and does not mark `NOQUICK`; flight 0 still only those with a cockpit. Choosing a list gives
+flights whose aircraft it lacks its first. A saved choice of a list no longer there falls back to
+Standard.
 
 **Statistics** (`GUIQuickStats`, the Stats lamp of the second page at 939,689): a table at 80,32
 880×540 with a label column and Last Mission, Current Session and Career columns (widths

@@ -388,6 +388,12 @@ struct Qmb {
     page2: bool,
     /// The aircraft lists sorted by name.
     alpha: bool,
+    /// Plane List (`[QMB] PlaneList`): 0 standard, 1 alphabetical, 2 and 3 the custom lists.
+    list: usize,
+    /// The Plane List combo's entries, as `list` values.
+    list_ids: Vec<usize>,
+    /// The custom lists `QMBair_2.ini` and `QMBair_3.ini`, as `air.ini` keys.
+    custom: [Option<Vec<String>>; 2],
     maps: Vec<String>,
     map_names: HashMap<String, String>,
     weapon_names: HashMap<String, String>,
@@ -4167,6 +4173,25 @@ impl Menu {
                 )
             })
             .collect();
+        for (k, c) in q.custom.iter_mut().enumerate() {
+            *c = std::fs::read(
+                self.root
+                    .join(format!("Missions/Quick/QMBair_{}.ini", k + 2)),
+            )
+            .ok()
+            .and_then(|d| crate::quick::custom_list(&SectFile::parse(&d), &q.air));
+        }
+        // The list chosen last (`[QMB] PlaneList`), if it is still there.
+        q.list = std::fs::read_to_string(data_dir().join("qmb.ini"))
+            .ok()
+            .and_then(|t| {
+                t.lines()
+                    .find_map(|l| l.trim().strip_prefix("PlaneList"))
+                    .and_then(|v| v.trim().parse().ok())
+            })
+            .filter(|&l: &usize| l < 2 || (l < 4 && q.custom[l - 2].is_some()))
+            .unwrap_or(0);
+        q.alpha = q.list == 1;
         q.map_names = properties_vfs(&self.vfs, "i18n/maps", &lang);
         q.weapon_names = properties_vfs(&self.vfs, "i18n/weapons", &lang);
         let first = q.air.first().map(|a| a.key.clone()).unwrap_or_default();
@@ -4202,9 +4227,15 @@ impl Menu {
     /// The aircraft offered to flight 0 (`player`) or the others, as indices into the list.
     fn qmb_planes(&self, player: bool) -> Vec<usize> {
         let q = &self.qmb;
-        let mut v: Vec<usize> = (0..q.air.len())
-            .filter(|&i| !player || q.player.as_ref().is_none_or(|p| p[i]))
-            .collect();
+        let ok = |i: usize| !player || q.player.as_ref().is_none_or(|p| p[i]);
+        if let Some(keys) = q.list.checked_sub(2).and_then(|k| q.custom[k].as_ref()) {
+            return keys
+                .iter()
+                .filter_map(|k| q.air.iter().position(|a| a.key == *k))
+                .filter(|&i| ok(i))
+                .collect();
+        }
+        let mut v: Vec<usize> = (0..q.air.len()).filter(|&i| ok(i)).collect();
         if q.alpha {
             v.sort_by(|&a, &b| q.names[&q.air[a].key].cmp(&q.names[&q.air[b].key]));
         }
@@ -4906,10 +4937,22 @@ impl Menu {
             let pos = (1..=4).map(|n| n.to_string()).collect();
             let pos_on = (0..4).map(|k| k < s.wings[0].planes as usize).collect();
             specs.push((3, 222.0, 508.0, 80.0, pos, pos_on, s.pos_in_flight));
-            let lists = vec![
+            // Standard, Alphabetical and the custom lists there are.
+            let mut lists = vec![
                 self.s("quick.STD", "Standard"),
                 self.s("quick.ABC", "Alphabetical"),
             ];
+            let mut ids = vec![0, 1];
+            for (k, (key, d)) in [("quick.CUS1", "Custom 1"), ("quick.CUS2", "Custom 2")]
+                .into_iter()
+                .enumerate()
+            {
+                if self.qmb.custom[k].is_some() {
+                    lists.push(self.s(key, d));
+                    ids.push(k + 2);
+                }
+            }
+            self.qmb.list_ids = ids.clone();
             specs.push((
                 4,
                 698.0,
@@ -4917,7 +4960,7 @@ impl Menu {
                 283.0,
                 lists,
                 vec![],
-                usize::from(self.qmb.alpha),
+                ids.iter().position(|&l| l == self.qmb.list).unwrap_or(0),
             ));
         } else {
             for (x, y, wd, k, d) in [
@@ -5179,7 +5222,27 @@ impl Menu {
             return;
         }
         if slot == 4 {
-            self.qmb.alpha = i == 1;
+            let list = self.qmb.list_ids.get(i).copied().unwrap_or(0);
+            self.qmb.list = list;
+            self.qmb.alpha = list == 1;
+            let _ = std::fs::create_dir_all(data_dir());
+            let _ = std::fs::write(
+                data_dir().join("qmb.ini"),
+                format!("[QMB]\nPlaneList {list}\n"),
+            );
+            // Flights whose aircraft the new list lacks take its first.
+            for f in 0..16 {
+                let list = self.qmb_planes(f == 0);
+                let Some(plane) = self.qmb.setup.as_ref().map(|s| s.wings[f].plane.clone()) else {
+                    return;
+                };
+                if !list.iter().any(|&k| self.qmb.air[k].key == plane) {
+                    if let Some(&k) = list.first() {
+                        let key = self.qmb.air[k].key.clone();
+                        self.qmb_set_plane(f, &key);
+                    }
+                }
+            }
             return;
         }
         let maps = self.qmb.maps.clone();

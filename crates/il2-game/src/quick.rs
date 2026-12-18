@@ -110,6 +110,32 @@ pub struct Air {
 }
 
 /// `air.ini` entries in file order, without those marked `NOQUICK`.
+/// A custom plane list (`Missions/Quick/QMBair_<n>.ini`, `fillArrayPlanes`): the keys of all
+/// its sections that `air` offers, in the file's order. `None` when the file's first section
+/// names no aircraft of `air.ini` (`checkCustomAirIni`).
+pub fn custom_list(f: &il2_formats::SectFile, air: &[Air]) -> Option<Vec<String>> {
+    let known = |k: &str| air.iter().any(|a| a.key == k);
+    if !f
+        .sections
+        .first()?
+        .entries
+        .iter()
+        .any(|(k, _)| known(k.trim()))
+    {
+        return None;
+    }
+    let mut out: Vec<String> = Vec::new();
+    for s in &f.sections {
+        for (k, _) in &s.entries {
+            let k = k.trim();
+            if known(k) && !out.iter().any(|o| o == k) {
+                out.push(k.to_owned());
+            }
+        }
+    }
+    Some(out)
+}
+
 pub fn air_list(air_ini: &il2_formats::SectFile) -> Vec<Air> {
     let mut out = Vec::new();
     for s in &air_ini.sections {
@@ -779,6 +805,20 @@ pub fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_plane_list() {
+        let air = air_list(&il2_formats::SectFile::parse(
+            b"[AIR]\nA air.A 1\nB air.B 2\nC air.C 1 NOQUICK\nD air.D 2\n",
+        ));
+        let f = il2_formats::SectFile::parse(b"[Red]\nD\nX\nA\n[Blue]\nB\nA\nC\n");
+        assert_eq!(
+            custom_list(&f, &air),
+            Some(vec!["D".to_owned(), "A".into(), "B".into()])
+        );
+        let none = il2_formats::SectFile::parse(b"[Red]\nX\n[Blue]\nA\n");
+        assert_eq!(custom_list(&none, &air), None);
+    }
 
     #[test]
     fn quick_file_round_trip() {
