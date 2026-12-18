@@ -163,6 +163,23 @@ pub struct Brief {
     pub front: Vec<(f64, f64, u8)>,
     pub army: u8,
     pub beacons: Vec<crate::beacons::Beacon>,
+    /// The square labels' frame: the offset added to world positions and the map's width
+    /// (`[MAP2D_BIG]` `ofsX`, `sizeX`).
+    pub squares: (f64, f64),
+}
+
+/// The map's square-label frame (`[MAP2D_BIG]` `ofsX` and `sizeX`; the world's width without).
+pub fn square_frame(vfs: &Vfs, map: &str, world_x: f64) -> (f64, f64) {
+    let ini = vfs
+        .read(&format!("maps/{map}"))
+        .map(|d| SectFile::parse(&d))
+        .unwrap_or_default();
+    let get = |k: &str| {
+        ini.section_ci("MAP2D_BIG")
+            .and_then(|s| s.get_ci(k))
+            .and_then(|v| v.trim().parse::<f64>().ok())
+    };
+    (get("ofsX").unwrap_or(0.0), get("sizeX").unwrap_or(world_x))
 }
 
 /// The player's route: the `_Way` points of the player's wing. `TAKEOFF_004` and `TAKEOFF_005`
@@ -291,6 +308,7 @@ pub fn load(vfs: &Vfs, root: &Path, path: &str, text: String, career: bool, fit:
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(1),
         beacons: Vec::new(),
+        squares: square_frame(vfs, &m.map, world.0),
     }
 }
 

@@ -647,6 +647,61 @@ pub fn front_tiles(
 /// height in pixels), `s` pixels per metre, drawn inside `rr`, labels at font scale `fs`. A step
 /// of 100 km, 10 km… down to 1 km, the most whose three cells still fit the shorter side; every
 /// tenth line lighter, labelled in km.
+/// The square labels (`SquareLabels`): the 10 km squares' letters along the top edge and
+/// numbers up the right edge, black on light grey boxes twice the text's width. `left`,
+/// `bottom` are the world position of the view's lower left corner, `s` pixels per metre,
+/// `(w, h)` the view's size in pixels, `ofs` added to world positions (`ofsX`, the y as well),
+/// `size` the map's width (two letters once it has more than 26 squares). Returns the letters'
+/// (text, centre x from the left) and the numbers' (text, centre y from the bottom); `width`
+/// measures a text, `th` its height; a label overlapping the one before is left out.
+#[allow(clippy::too_many_arguments)]
+pub fn square_labels(
+    (left, bottom): (f64, f64),
+    s: f64,
+    (w, h): (f64, f64),
+    ofs: f64,
+    size: f64,
+    width: &dyn Fn(&str) -> f32,
+    th: f32,
+) -> (Vec<(String, f32)>, Vec<(String, f32)>) {
+    const SQ: f64 = 10_000.0;
+    let fx = ((left + ofs) / SQ + 0.5).floor() as i64;
+    let fy = ((bottom + ofs) / SQ + 0.5).floor() as i64;
+    let nx = (w / s / SQ) as i64 + 2;
+    let ny = (h / s / SQ) as i64 + 2;
+    let x0 = ((fx as f64 * SQ + 0.5 * SQ - left - ofs) * s + 0.5) as f32;
+    let y0 = ((fy as f64 * SQ + 0.5 * SQ - bottom - ofs) * s + 0.5) as f32;
+    let step = (SQ * s) as f32;
+    let two = size / SQ + 1.0 > 26.0;
+    let letter = |c: i64| char::from_u32(65 + c.max(0) as u32).unwrap_or('?');
+    let mut cols = Vec::new();
+    let mut end = 0.0f32;
+    for i in 0..=nx {
+        let x = x0 + i as f32 * step;
+        let k = fx + i;
+        let t = if two {
+            format!("{}{}", letter(k / 26), letter(k % 26))
+        } else {
+            letter(k).to_string()
+        };
+        let tw = width(&t);
+        if i == 0 || x - tw / 2.0 >= end {
+            end = x + tw / 2.0 + 2.0;
+            cols.push((t, x));
+        }
+    }
+    let mut rows = Vec::new();
+    for j in 0..=ny {
+        let y = y0 + j as f32 * step;
+        let base = y - th / 2.0;
+        if j == 0 || base >= end {
+            end = base + th;
+            rows.push(((fy + j + 1).to_string(), y));
+        }
+    }
+    (cols, rows)
+}
+
 pub fn grid(hud: &mut Hud, centre: (f64, f64), s: f64, r: [f64; 4], rr: [f32; 4], fs: f32) {
     // The grid (`drawGrid2D`): a step of 100 km, 10 km… down to 1 km, the most whose three
     // cells still fit the shorter side; every tenth line lighter, labelled in km.
@@ -700,4 +755,55 @@ pub fn grid(hud: &mut Hud, centre: (f64, f64), s: f64, r: [f64; 4], rr: [f32; 4]
 fn km(m: f64) -> String {
     let m = m as i64;
     format!("{}.{}", m / 1000, m % 1000 / 100)
+}
+
+#[cfg(test)]
+mod square_label_tests {
+    use super::square_labels;
+
+    #[test]
+    fn letters_and_numbers_follow_the_view() {
+        // A 50 km view from (25 km, 5 km) at 0.01 px/m (100 px a square), 8 px per character.
+        let w = |t: &str| t.len() as f32 * 8.0;
+        let (cols, rows) = square_labels(
+            (25_000.0, 5_000.0),
+            0.01,
+            (500.0, 500.0),
+            0.0,
+            100_000.0,
+            &w,
+            10.0,
+        );
+        // The first square is the nearest boundary's (3: D), its centre at 35 km.
+        assert_eq!(cols[0], ("D".into(), 100.5));
+        assert_eq!(cols[1].0, "E");
+        assert_eq!(rows[0], ("2".into(), 100.5));
+        assert_eq!(cols.len(), 8);
+        // Wide maps: two letters.
+        let (cols, _) = square_labels((0.0, 0.0), 0.01, (500.0, 500.0), 0.0, 400_000.0, &w, 10.0);
+        assert_eq!(cols[0].0, "AA");
+        assert_eq!(cols[1].0, "AB");
+        // An offset shifts the squares.
+        let (cols, rows) = square_labels(
+            (0.0, 0.0),
+            0.01,
+            (500.0, 500.0),
+            20_000.0,
+            100_000.0,
+            &w,
+            10.0,
+        );
+        assert_eq!(cols[0].0, "C");
+        assert_eq!(rows[0].0, "3");
+    }
+
+    #[test]
+    fn crowded_labels_are_left_out() {
+        // 10 px a square, two-letter labels 16 px wide: every other one fits.
+        let w = |t: &str| t.len() as f32 * 8.0;
+        let (cols, rows) =
+            square_labels((0.0, 0.0), 0.001, (100.0, 100.0), 0.0, 400_000.0, &w, 12.0);
+        assert_eq!(cols[1].0, "AC");
+        assert_eq!(rows[1].0, "3");
+    }
 }

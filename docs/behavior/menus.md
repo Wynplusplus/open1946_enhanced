@@ -533,7 +533,16 @@ The map:
 
 - The grid as on the map pad (`drawGrid2D`), after the place names and before the front line.
 
-Not ported: the grid squares' letter and number labels (`SquareLabels`).
+Square labels (`SquareLabels`), drawn last but for the tooltip: the map is cut into 10 km
+squares counted from the world position plus the map's `[MAP2D_BIG]` `ofsX` (0 without; the
+original adds `ofsX` to the y as well, and so does OpenIL2). Along the top edge each column's
+letter (A for the first; two letters, AA, AB…, when the map's width, `[MAP2D_BIG]` `sizeX` or the
+world's, holds more than 26 squares), centred on its square; up the right edge each row's number
+(1 for the lowest), right-aligned 2 px from the edge, centred on its square. The first column and
+row are those of the square boundary nearest the view's left and bottom edges (so the first
+label may sit half outside), and there are as many as the view holds plus two. Black text in the
+small font on light grey boxes (C0C0C0) twice the text's width; a label whose box would overlap
+the one before it is left out.
 
 ## Debriefing
 After a flight started from the briefing, the runtime's statistics screen (`GUISingleStat`)

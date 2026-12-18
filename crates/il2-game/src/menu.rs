@@ -2827,6 +2827,46 @@ impl Menu {
         }
         // The objective under the mouse: a tooltip with primary or secondary, its kind and what
         // it names (`drawTargets`), above the icon, kept in the map.
+        // The square labels (`SquareLabels`), over everything but the tooltip.
+        {
+            let sfs = (h / 768.0 * 0.5) as f32;
+            let th = self.hud.line_height() * sfs;
+            let hud = &self.hud;
+            let width = |t: &str| hud.text_width(t) * sfs;
+            let (cols, rows) = crate::pad::square_labels(
+                (vx - bw / 2.0 * mpp, vy - bh / 2.0 * mpp),
+                1.0 / mpp,
+                (bw, bh),
+                b.squares.0,
+                b.squares.1,
+                &width,
+                th,
+            );
+            let grey = [0.75, 0.75, 0.75, 1.0];
+            let black = [0.0, 0.0, 0.0, 1.0];
+            for (t, x) in cols {
+                let tw = self.hud.text_width(&t) * sfs;
+                let x = r[0] + x;
+                if x + tw < r[0] || x - tw > r[2] {
+                    continue;
+                }
+                let (bx0, bx1) = ((x - tw).max(r[0]), (x + tw).min(r[2]));
+                self.hud.rect(bx0, r[1], bx1, r[1] + th, grey);
+                self.hud.text_sized(x - tw / 2.0, r[1], &t, sfs, black);
+            }
+            for (t, y) in rows {
+                let tw = self.hud.text_width(&t) * sfs;
+                let y = r[3] - y;
+                if y + th < r[1] || y - th > r[3] {
+                    continue;
+                }
+                let x = r[2] - 2.0 - tw;
+                let (by0, by1) = ((y - th / 2.0).max(r[1]), (y + th / 2.0).min(r[3]));
+                self.hud
+                    .rect(x - tw / 2.0, by0, (x + 1.5 * tw).min(r[2]), by1, grey);
+                self.hud.text_sized(x, y - th / 2.0, &t, sfs, black);
+            }
+        }
         let hover = b.targets.iter().enumerate().rev().find_map(|(i, t)| {
             let q = to_screen(t.x, t.y);
             (in_box(q) && (cx - q[0]).abs() <= isz / 2.0 && (cy - q[1]).abs() <= isz / 2.0)
