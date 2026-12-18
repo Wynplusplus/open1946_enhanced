@@ -175,7 +175,7 @@ impl Menu {
     }
 
     /// A one-line text field (`GWindowEditControl`): a sunken box; a click gives it the keys.
-    fn text_field(
+    pub(super) fn text_field(
         &mut self,
         slot: u8,
         x: f32,

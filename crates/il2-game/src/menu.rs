@@ -20,6 +20,8 @@ mod editor;
 pub mod embed;
 #[path = "menu_input.rs"]
 mod input_screen;
+#[path = "menu_loadsave.rs"]
+mod loadsave_screen;
 #[path = "menu_misc.rs"]
 mod misc_screen;
 #[path = "menu_net.rs"]
@@ -283,6 +285,9 @@ enum Screen {
     DGenPilot,
     DGenDetail,
     DGenDocs,
+    /// `GUIQuickLoad`, `GUIQuickSave` (`menu_loadsave.rs`).
+    QuickLoad,
+    QuickSave,
 }
 
 /// The dynamic campaign's choices and progress.
@@ -894,6 +899,7 @@ pub struct Menu {
     awards_back: Screen,
     /// The dynamic campaign's pilot, logbook and documents screens.
     pilot_view: dgen_screen::PilotView,
+    loadsave: loadsave_screen::LoadSave,
     /// The left button is held (dragging the briefing map), and the cursor at the last frame.
     held: bool,
     last_cursor: (f32, f32),
@@ -1012,6 +1018,7 @@ impl Menu {
             awards_view: Vec::new(),
             awards_back: Screen::Main,
             pilot_view: Default::default(),
+            loadsave: Default::default(),
             held: false,
             last_cursor: (0.0, 0.0),
             pending: None,
@@ -1303,6 +1310,7 @@ impl Menu {
             Screen::DGenPilot => return self.draw_dgen_pilot(w, h),
             Screen::DGenDetail => return self.draw_dgen_detail(w, h),
             Screen::DGenDocs => return self.draw_dgen_docs(w, h),
+            Screen::QuickLoad | Screen::QuickSave => return self.draw_quick_files(w, h),
             Screen::Pilots => return self.draw_pilots(w, h),
             Screen::ViewTypes => return self.draw_view_types(w, h),
             Screen::ObjInfo => return self.draw_objects(w, h),
@@ -1413,6 +1421,8 @@ impl Menu {
             Screen::DGenPilot => self.s("dgenpilot.info", "Pilot"),
             Screen::DGenDetail => self.s("dgendetail.info", "Logbook"),
             Screen::DGenDocs => self.s("dgendocs.info", "Documents"),
+            Screen::QuickLoad => self.s("loadsave.quickLoadInfo", "Load Quick Mission"),
+            Screen::QuickSave => self.s("loadsave.quickSaveInfo", "Save Quick Mission"),
             Screen::Pilots => self.s("player.info", "Pilots"),
             Screen::ViewTypes => self.s("view.info", "View Objects"),
             Screen::ObjInfo => self.s("obj.infoI", "Object Information"),
@@ -1453,6 +1463,8 @@ impl Menu {
             | Screen::DGenPilot
             | Screen::DGenDetail
             | Screen::DGenDocs
+            | Screen::QuickLoad
+            | Screen::QuickSave
             | Screen::Pilots
             | Screen::ViewTypes
             | Screen::ObjInfo
@@ -4161,6 +4173,13 @@ impl Menu {
         if let Some(k) = w0 {
             self.qmb_set_plane(0, &k);
         }
+        // The last mission flown comes back (`quicks/.last.quick`).
+        if let Some(text) = std::fs::read(data_dir().join("quicks/.last.quick"))
+            .ok()
+            .map(|b| b.iter().map(|&c| c as char).collect::<String>())
+        {
+            self.qmb_load_text(&text);
+        }
     }
 
     /// The aircraft offered to flight 0 (`player`) or the others, as indices into the list.
@@ -4589,9 +4608,17 @@ impl Menu {
         let (bx, by) = at(85.0, 689.0);
         let back = self.lamp(bx, by, size, 96.0, true);
         let (bx, by) = at(228.0, 689.0);
-        self.lamp(bx, by, size, 48.0, false);
+        if self.lamp(bx, by, size, 48.0, true) {
+            self.combo_open = None;
+            self.open_quick_files(false);
+            return;
+        }
         let (bx, by) = at(370.0, 689.0);
-        self.lamp(bx, by, size, 48.0, false);
+        if self.lamp(bx, by, size, 48.0, true) {
+            self.combo_open = None;
+            self.open_quick_files(true);
+            return;
+        }
         let (bx, by) = at(512.0, 689.0);
         let fly = self.lamp(bx, by, size, 192.0, true);
         let (bx, by) = at(654.0, 689.0);
@@ -5019,8 +5046,55 @@ impl Menu {
             self.combo_open = None;
         }
         if fly {
+            // The builder keeps its last mission (`save(true)`: `quicks/.last.quick`).
+            if let Some(s) = &self.qmb.setup {
+                let _ = loadsave_screen::write(".last", &s.to_quick());
+            }
             self.qmb_fly();
         }
+    }
+
+    /// A saved state taken into the builder (`GUIQuick.load`): unknown aircraft, loadouts and
+    /// maps fall back to the first offered.
+    fn qmb_load_text(&mut self, text: &str) -> bool {
+        let Some(mut s) = self.qmb.setup.clone() else {
+            return false;
+        };
+        if s.load_quick(text).is_none() {
+            return false;
+        }
+        let maps = crate::quick::maps(&self.root, s.red);
+        if !maps.iter().any(|m| m.eq_ignore_ascii_case(&s.map)) {
+            s.map = maps.first().cloned().unwrap_or_default();
+        } else if let Some(m) = maps.iter().find(|m| m.eq_ignore_ascii_case(&s.map)) {
+            s.map = m.clone();
+        }
+        self.qmb.maps = maps;
+        let player = self.qmb_planes(true);
+        let ai = self.qmb_planes(false);
+        for i in 0..16 {
+            let offered = if i == 0 { &player } else { &ai };
+            let key = s.wings[i].plane.clone();
+            if !offered.iter().any(|&k| self.qmb.air[k].key == key) {
+                let first = offered
+                    .first()
+                    .map(|&k| self.qmb.air[k].key.clone())
+                    .unwrap_or_default();
+                s.wings[i].plane = first;
+                s.wings[i].weapon.clear();
+            }
+            let class = self.qmb_class(&s.wings[i].plane);
+            let sets = self.qmb_weapons(&class);
+            if !sets.contains(&s.wings[i].weapon) {
+                s.wings[i].weapon = sets.first().cloned().unwrap_or_else(|| "default".into());
+            }
+        }
+        s.pos_in_flight = s
+            .pos_in_flight
+            .min(s.wings[0].planes.saturating_sub(1) as usize);
+        self.qmb.setup = Some(s);
+        self.qmb_fix_targets();
+        true
     }
 
     /// Applies item `i` chosen in the QMB drop-down `slot`.
@@ -5532,6 +5606,11 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
             Screen::Single
         }
         "quick" => Screen::Quick,
+        "quick-load" | "quick-save" => {
+            menu.ensure_qmb();
+            menu.open_quick_files(screen == "quick-save");
+            menu.screen
+        }
         "career" => Screen::Career,
         "career-new" => Screen::CareerNew,
         "career-stats" => Screen::CareerStats,

@@ -180,8 +180,24 @@ has a `[r0100]` section, the regiments are `r01`/`g01`, else `usa01`/`ja01`. Fli
 - Fields are 1.7 lines high. Aircraft lists show 16 rows, other lists 14; the wheel scrolls
   them.
 
-Not ported: saved setups (Load/Save), difficulty, statistics, the arming screen (skins, nose art,
-fuel), custom plane lists (`QMBair_n.ini`); their buttons are dimmed.
+**Load and Save** (`GUIQuickLoad`, `GUIQuickSave` on `GUILoadSave`): a dialog at 304,48 448×704
+with the file table (32,32 384×336, "Quick Mission Files"), the name field under "Type Quick Mission
+Name" (32,432; on Load chosen from the table only), and Delete, Load/Save and Done lamps at 56,504 /
+568 / 648 with labels at 96. Files are `.quick` files: OpenIL2 writes them to `quicks/` of its data
+directory and also lists the install's `Quicks`. Saving over a name, and Delete, ask first
+("Warning !", Yes/No); Delete removes only OpenIL2's own copy. The format (`GUIQuick.save`):
+`[states]` with `head (altitude=…,cldheight=…,defence=…,map=<folder>,noneTARGET=<level>,our=<red>,
+pos=<height difference>,posInFlight=…,scramble=…,situation=…,target=…,timeH=…,timeM=<quarter>,
+weather=…)` and `wing0`…`wing15 (fuel=…,noseart=[4,…],numberOn=[4,…],pilot=[4,…],plane=<air.ini
+key>,planes=…,regiment=…,skill=…,skin=[4,…],weapon=…)`. Saves of the old eight-flight builder (no
+`wing8`) fill flights 0–3 and 8–11 and give the map by number. Heights snap to the nearest list
+value; unknown aircraft, loadouts or maps fall back to the first offered. Fly saves the state as
+`.last.quick`, which the builder loads when first opened. A flight's regiment, fuel, skins, nose art,
+pilots and number switches go into the mission (`skin<k>`, `noseart<k>`, `pilot<k>`, `numberOn<k> 0`,
+the wing renamed to the regiment). Difficulty opens the difficulty screen.
+
+Not ported: statistics, the per-flight arming screen (`GUIAirArming` state 4), custom plane lists
+(`QMBair_n.ini`); their buttons are dimmed.
 
 ## Dogfight (1 on 1) (OpenIL2)
 Not in the original. The main menu's "Dogfight (1 on 1)" (in the original look, a lamp at 56,524

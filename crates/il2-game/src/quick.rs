@@ -25,6 +25,32 @@ pub struct Wing {
     pub plane: String,
     /// The loadout (weapon set name).
     pub weapon: String,
+    /// The arming screen's choices (`ItemWing`): fuel %, the regiment the flight flies for
+    /// (`None`: the template's), and per aircraft the skin, nose art and pilot files (`None`:
+    /// default) and whether it shows its number.
+    pub fuel: u32,
+    pub regiment: Option<String>,
+    pub skin: [Option<String>; 4],
+    pub noseart: [Option<String>; 4],
+    pub pilot: [Option<String>; 4],
+    pub number_on: [bool; 4],
+}
+
+impl Wing {
+    pub fn new(planes: u32, plane: &str) -> Wing {
+        Wing {
+            planes,
+            skill: 1,
+            plane: plane.to_owned(),
+            weapon: "default".into(),
+            fuel: 100,
+            regiment: None,
+            skin: Default::default(),
+            noseart: Default::default(),
+            pilot: Default::default(),
+            number_on: [true; 4],
+        }
+    }
 }
 
 /// Everything the builder's two pages set.
@@ -65,12 +91,7 @@ impl Setup {
             cloud: 6,
             pos_in_flight: 0,
             wings: (0..16)
-                .map(|i| Wing {
-                    planes: u32::from(i == 0),
-                    skill: 1,
-                    plane: if i == 0 { plane } else { ai_plane }.to_owned(),
-                    weapon: "default".into(),
-                })
+                .map(|i| Wing::new(u32::from(i == 0), if i == 0 { plane } else { ai_plane }))
                 .collect(),
         }
     }
@@ -337,6 +358,191 @@ impl Mis {
     fn remove(&mut self, name: &str) {
         self.sections.retain(|s| s.0 != name);
     }
+
+    fn rename(&mut self, from: &str, to: &str) {
+        if let Some(i) = self.index(from) {
+            self.sections[i].0 = to.to_owned();
+        }
+    }
+}
+
+/// The old builder's map numbers (saves of eight flights).
+const OLD_MAPS: [&str; 11] = [
+    "Okinawa",
+    "CoralSeaOnline",
+    "Net8Islands",
+    "Smolensk",
+    "Moscow",
+    "Crimea",
+    "Kuban",
+    "Bessarabia",
+    "MTO",
+    "Slovakia_winter",
+    "Slovakia_summer",
+];
+
+/// `(name=value,…)` as `SectFile.set` writes an object's fields, split at the top-level
+/// commas (arrays are `[n,a,b,…]`).
+fn fields(v: &str) -> Vec<(&str, &str)> {
+    let v = v.trim();
+    let v = v
+        .strip_prefix('(')
+        .and_then(|v| v.strip_suffix(')'))
+        .unwrap_or(v);
+    let mut out = Vec::new();
+    let (mut depth, mut start) = (0, 0);
+    for (i, c) in v.char_indices().chain(std::iter::once((v.len(), ','))) {
+        match c {
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            ',' if depth == 0 => {
+                if let Some((k, x)) = v[start..i].split_once('=') {
+                    out.push((k.trim(), x.trim()));
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// An array field, `[4,a,b,c,d]`: its entries.
+fn array(v: &str) -> Vec<&str> {
+    let v = v.trim_start_matches('[').trim_end_matches(']');
+    v.split(',').skip(1).collect()
+}
+
+fn nearest(list: &[u32], v: &str) -> Option<usize> {
+    let v: f64 = v.trim().parse().ok()?;
+    (0..list.len()).min_by(|&a, &b| {
+        (list[a] as f64 - v)
+            .abs()
+            .total_cmp(&(list[b] as f64 - v).abs())
+    })
+}
+
+impl Setup {
+    /// The builder's saved state (`GUIQuick.save`, a `.quick` file of `quicks/`): `[states]`
+    /// with `head` and `wing0`…`wing15`, each the fields of the original's objects in name order.
+    pub fn to_quick(&self) -> String {
+        let mut out = String::from("[states]\n");
+        out += &format!(
+            "  head (altitude={},cldheight={},defence={},map={},noneTARGET={},our={},pos={},posInFlight={},scramble={},situation={},target={},timeH={},timeM={},weather={})\n",
+            ALTITUDES[self.altitude.min(ALTITUDES.len() - 1)],
+            CLOUDS[self.cloud.min(CLOUDS.len() - 1)],
+            self.defence,
+            self.map,
+            self.level,
+            self.red,
+            DIFFS[self.diff.min(DIFFS.len() - 1)],
+            self.pos_in_flight,
+            self.target == 4,
+            self.situation,
+            self.target,
+            self.hour,
+            self.mins,
+            self.weather,
+        );
+        let arr = |v: &[Option<String>; 4]| {
+            format!(
+                "[4,{}]",
+                v.iter()
+                    .map(|x| x.as_deref().unwrap_or(""))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        };
+        for (i, w) in self.wings.iter().enumerate() {
+            out += &format!(
+                "  wing{i} (fuel={},noseart={},numberOn=[4,{}],pilot={},plane={},planes={},regiment={},skill={},skin={},weapon={})\n",
+                w.fuel,
+                arr(&w.noseart),
+                w.number_on.map(|b| b.to_string()).join(","),
+                arr(&w.pilot),
+                w.plane,
+                w.planes,
+                w.regiment.as_deref().unwrap_or(""),
+                w.skill,
+                arr(&w.skin),
+                w.weapon,
+            );
+        }
+        out
+    }
+
+    /// Reads a `.quick` file over `self` (`GUIQuick.load`). Saves of the old eight-flight
+    /// builder fill flights 0–3 and 8–11 and give the map by number. `None` when it has no
+    /// `head`.
+    pub fn load_quick(&mut self, text: &str) -> Option<()> {
+        let m = Mis::parse(text);
+        let head = fields(m.get("states", "head")?);
+        let old = m.get("states", "wing8").is_none();
+        for (k, v) in head {
+            let num = || v.parse::<usize>().ok();
+            match k {
+                "altitude" => self.altitude = nearest(&ALTITUDES, v).unwrap_or(self.altitude),
+                "cldheight" => self.cloud = nearest(&CLOUDS, v).unwrap_or(self.cloud),
+                "pos" => self.diff = nearest(&DIFFS, v).unwrap_or(self.diff),
+                "defence" => self.defence = num().unwrap_or(self.defence).min(1),
+                "map" => {
+                    self.map = match (old, v.parse::<usize>()) {
+                        (true, Ok(n)) => OLD_MAPS.get(n).copied().unwrap_or(v).to_owned(),
+                        _ => v.to_owned(),
+                    }
+                }
+                "noneTARGET" => self.level = num().unwrap_or(0).min(2),
+                "our" => self.red = v == "true",
+                "posInFlight" => self.pos_in_flight = num().unwrap_or(0).min(3),
+                "situation" => self.situation = num().unwrap_or(0).min(2),
+                "target" => self.target = num().unwrap_or(0).min(4),
+                "timeH" => self.hour = v.parse().unwrap_or(12).min(23),
+                "timeM" => self.mins = v.parse().unwrap_or(0).min(3),
+                "weather" => self.weather = num().unwrap_or(0).min(6),
+                _ => {}
+            }
+        }
+        let n = if old { 8 } else { 16 };
+        for i in 0..n {
+            let Some(v) = m.get("states", &format!("wing{i}")) else {
+                continue;
+            };
+            let at = if old && i > 3 { i + 4 } else { i };
+            let w = &mut self.wings[at];
+            let opt = |x: &str| (!x.is_empty() && x != "null").then(|| x.to_owned());
+            for (k, v) in fields(v) {
+                match k {
+                    "fuel" => w.fuel = v.parse().unwrap_or(100),
+                    "plane" => w.plane = v.to_owned(),
+                    "planes" => w.planes = v.parse().unwrap_or(0).min(4),
+                    "regiment" => w.regiment = opt(v),
+                    "skill" => w.skill = v.parse().unwrap_or(1).min(3),
+                    "weapon" => w.weapon = v.to_owned(),
+                    "skin" | "noseart" | "pilot" => {
+                        let a = array(v);
+                        let dst = match k {
+                            "skin" => &mut w.skin,
+                            "noseart" => &mut w.noseart,
+                            _ => &mut w.pilot,
+                        };
+                        for (j, d) in dst.iter_mut().enumerate() {
+                            *d = a.get(j).and_then(|x| opt(x));
+                        }
+                    }
+                    "numberOn" => {
+                        let a = array(v);
+                        for (j, d) in w.number_on.iter_mut().enumerate() {
+                            *d = a.get(j).is_none_or(|x| *x != "false");
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // The player's flight has at least one aircraft.
+        self.wings[0].planes = self.wings[0].planes.max(1);
+        Some(())
+    }
 }
 
 /// What the builder needs to know of a flight's aircraft.
@@ -409,13 +615,40 @@ pub fn build(
             continue;
         }
         let a = a.unwrap();
+        // A regiment of the flight's own: the wing and its route take its name.
+        let name = match &w.regiment {
+            Some(r) => {
+                let new = format!("{r}{}{}", if i % 8 < 4 { 0 } else { 1 }, i % 4);
+                let wl = m.lines_mut("Wing");
+                wl.retain(|l| *l != name);
+                wl.push(new.clone());
+                m.rename(&format!("{name}_Way"), &format!("{new}_Way"));
+                m.rename(&name, &new);
+                new
+            }
+            None => name,
+        };
         let lines = m.lines_mut(&name);
         lines.clear();
         lines.push(format!("Planes {}", w.planes));
         lines.push(format!("Skill {}", w.skill));
         lines.push(format!("Class {}", a.class));
-        lines.push("Fuel 100".into());
+        lines.push(format!("Fuel {}", w.fuel));
         lines.push(format!("weapons {}", w.weapon));
+        for k in 0..(w.planes as usize).min(4) {
+            for (key, v) in [
+                ("skin", &w.skin[k]),
+                ("noseart", &w.noseart[k]),
+                ("pilot", &w.pilot[k]),
+            ] {
+                if let Some(v) = v {
+                    lines.push(format!("{key}{k} {v}"));
+                }
+            }
+            if !w.number_on[k] {
+                lines.push(format!("numberOn{k} 0"));
+            }
+        }
         wing_names.push(Some(name));
     }
     let player = wing_names[0].clone().unwrap_or_else(|| names[0].clone());
@@ -546,6 +779,46 @@ pub fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_file_round_trip() {
+        let mut s = Setup::new("P-51D", "Bf-109G-6");
+        s.map = "Smolensk".into();
+        s.red = false;
+        s.target = 3;
+        s.altitude = 12;
+        s.diff = 5;
+        s.cloud = 4;
+        s.hour = 7;
+        s.mins = 2;
+        s.wings[0].planes = 3;
+        s.wings[0].skin[1] = Some("Mine.bmp".into());
+        s.wings[0].number_on[2] = false;
+        s.wings[9].regiment = Some("UM_NN".into());
+        s.wings[9].fuel = 50;
+        let text = s.to_quick();
+        let mut t = Setup::new("x", "y");
+        t.load_quick(&text).unwrap();
+        assert_eq!(t.to_quick(), text);
+        assert_eq!(t.wings[0].skin[1].as_deref(), Some("Mine.bmp"));
+        assert!(!t.wings[0].number_on[2] && t.wings[0].number_on[1]);
+        assert_eq!((t.altitude, t.diff, t.cloud), (12, 5, 4));
+        // The old builder's eight flights, the map by number.
+        let old = "[states]\n  head (altitude=1000,map=3,our=true,target=0)\n  wing0 (plane=A,planes=2,skill=3)\n  wing4 (plane=B,planes=4,weapon=x,numberOn=[4,true,false,true,true])\n";
+        let mut u = Setup::new("x", "y");
+        u.load_quick(old).unwrap();
+        assert_eq!(u.map, "Smolensk");
+        assert_eq!(
+            (
+                u.wings[0].plane.as_str(),
+                u.wings[0].planes,
+                u.wings[0].skill
+            ),
+            ("A", 2, 3)
+        );
+        assert_eq!((u.wings[8].plane.as_str(), u.wings[8].planes), ("B", 4));
+        assert!(!u.wings[8].number_on[1]);
+    }
 
     #[test]
     fn duel_starts_ahead_of_the_player() {
