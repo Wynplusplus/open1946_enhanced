@@ -356,6 +356,21 @@ impl Editor {
     }
 
     /// Tests: the Bases tab with the first born place selected.
+    /// Tests: the last flight's second waypoint selected.
+    pub(super) fn shot_select_waypoint(&mut self) {
+        self.start = false;
+        self.tab = Tab::Air;
+        if let Some(i) = self.doc.wings.len().checked_sub(1) {
+            self.sel = Sel::Wing(
+                i,
+                Some(1.min(self.doc.wings[i].way.len().saturating_sub(1))),
+            );
+            if let Some(p) = self.doc.wings[i].way.get(1) {
+                self.view = (p.x, p.y, 40_000.0);
+            }
+        }
+    }
+
     /// Tests: the first column's road routed again along the map's roads, and in view.
     pub(super) fn shot_route_column(&mut self) {
         self.start = false;
@@ -609,6 +624,68 @@ const CLOUDS: [&str; 7] = [
 ];
 const SKILLS: [&str; 4] = ["Rookie", "Average", "Veteran", "Ace"];
 const KINDS: [&str; 4] = ["NORMFLY", "TAKEOFF", "LANDING", "GATTACK"];
+
+/// Each kind's subtypes (`Way.load`; docs/behavior/editor.md, "Waypoint subtypes"): suffix and
+/// label.
+const SUBTYPES: [(&str, &[(&str, &str)]); 3] = [
+    (
+        "TAKEOFF",
+        &[
+            ("", "Normal"),
+            ("_001", "Normal, delayed"),
+            ("_002", "Pairs"),
+            ("_003", "Line abreast"),
+            ("_004", "Taxi out"),
+            ("_005", "Taxi on runway"),
+        ],
+    ),
+    (
+        "NORMFLY",
+        &[
+            ("", "None"),
+            ("_401", "Triangle"),
+            ("_402", "Square"),
+            ("_403", "Pentagon"),
+            ("_404", "Hexagon"),
+            ("_405", "Random"),
+        ],
+    ),
+    (
+        "LANDING",
+        &[
+            ("", "Right circuit"),
+            ("_101", "Left circuit"),
+            ("_102", "Short right"),
+            ("_103", "Short left"),
+            ("_104", "Straight in"),
+        ],
+    ),
+];
+
+/// A waypoint's `TRIGGERS` numbers, if it has the line.
+fn triggers(p: &WayPoint) -> Option<Vec<f64>> {
+    p.extra
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("TRIGGERS"))
+        .map(|(_, v)| {
+            v.split_whitespace()
+                .map(|t| t.parse().unwrap_or(0.0))
+                .collect()
+        })
+}
+
+/// Sets (or, with `None`, removes) a waypoint's `TRIGGERS` line.
+fn set_triggers(p: &mut WayPoint, v: Option<&[f64]>) {
+    p.extra.retain(|(k, _)| !k.eq_ignore_ascii_case("TRIGGERS"));
+    if let Some(v) = v {
+        let line = v
+            .iter()
+            .map(|n| format!("{}", *n as i64))
+            .collect::<Vec<_>>()
+            .join(" ");
+        p.extra.insert(0, ("TRIGGERS".into(), line));
+    }
+}
 
 impl Menu {
     /// A label on the map: text on a light backdrop.
@@ -1192,6 +1269,38 @@ impl Menu {
             for s in pts.windows(2) {
                 if let Some((a, b)) = crate::briefing::clip(s[0], s[1], r) {
                     self.hud.line(a, b, if sel { 3.0 } else { 2.0 }, col);
+                }
+            }
+            // Flight patterns: their polygon, thin (a random one: its largest circle).
+            for p in &w.way {
+                let n = match p.kind.get(p.base().len()..) {
+                    Some("_401") => 3,
+                    Some("_402") => 4,
+                    Some("_403") => 5,
+                    Some("_404") => 6,
+                    Some("_405") => 24,
+                    _ => continue,
+                };
+                let t = triggers(p).unwrap_or_default();
+                let size = 1000.0 * t.get(3).copied().unwrap_or(5.0);
+                let turn = if n == 24 {
+                    0.0
+                } else {
+                    t.get(2).copied().unwrap_or(0.0).to_radians()
+                };
+                let radius = if n == 24 {
+                    size / 3f64.sqrt()
+                } else {
+                    size / (2.0 * (std::f64::consts::PI / n as f64).sin())
+                };
+                let corner = |k: usize| {
+                    let a = turn + std::f64::consts::TAU * k as f64 / n as f64;
+                    v.to_screen(p.x + radius * a.cos(), p.y + radius * a.sin())
+                };
+                for k in 0..n {
+                    if let Some((a, b)) = crate::briefing::clip(corner(k), corner(k + 1), r) {
+                        self.hud.line(a, b, 1.0, col);
+                    }
                 }
             }
             for (j, (p, q)) in w.way.iter().zip(&pts).enumerate() {
@@ -1991,6 +2100,7 @@ impl Menu {
             let kind = KINDS[(k + s).rem_euclid(4) as usize];
             let q = &mut e.doc.wings[i].way[j];
             q.kind = kind.to_owned();
+            set_triggers(q, None);
             if matches!(kind, "TAKEOFF" | "LANDING") {
                 (q.z, q.speed) = (0.0, 0.0);
                 // Onto the nearest runway end within 3 km.
@@ -2014,6 +2124,57 @@ impl Menu {
             e.dirty = true;
         }
         *cy += lh;
+        // The subtype, and its `TRIGGERS` numbers.
+        if let Some((_, subs)) = SUBTYPES.iter().find(|(b, _)| *b == p.base()) {
+            let suffix = &p.kind[p.base().len()..];
+            let at = subs.iter().position(|(sfx, _)| *sfx == suffix).unwrap_or(0) as i32;
+            let s = self.stepper(x, *cy, w, "Type", subs[at as usize].1);
+            if s != 0 {
+                let (sfx, _) = subs[(at + s).rem_euclid(subs.len() as i32) as usize];
+                let q = &mut e.doc.wings[i].way[j];
+                q.kind = format!("{}{sfx}", p.base());
+                let defaults: Option<&[f64]> = match (p.base(), sfx) {
+                    (_, "") | ("LANDING", _) => None,
+                    ("TAKEOFF", _) => Some(&[0.0, 0.0, 20.0, 0.0]),
+                    _ => Some(&[0.0, 10.0, 0.0, 5.0, 0.0]),
+                };
+                // Keep the numbers when staying within take-offs or patterns.
+                let keep = triggers(q).filter(|t| defaults.is_some_and(|d| d.len() == t.len()));
+                set_triggers(q, keep.as_deref().or(defaults));
+                e.dirty = true;
+            }
+            *cy += lh;
+            let t = triggers(&e.doc.wings[i].way[j]);
+            // Take-offs: delay and spacing; patterns: rounds, delay, turn, size, climb.
+            let fields: &[(usize, &str, f64, f64, f64, &str)] = match t.as_ref().map(Vec::len) {
+                Some(4) => &[
+                    (1, "Delay", 1.0, 0.0, 600.0, "min"),
+                    (2, "Spacing", 5.0, 0.0, 500.0, "m"),
+                ],
+                Some(5) => &[
+                    (0, "Rounds", 1.0, 0.0, 50.0, ""),
+                    (1, "Time", 1.0, 0.0, 600.0, "min"),
+                    (2, "Turn", 15.0, 0.0, 345.0, "deg"),
+                    (3, "Size", 1.0, 1.0, 100.0, "km"),
+                    (4, "Climb", 100.0, -5000.0, 5000.0, "m"),
+                ],
+                _ => &[],
+            };
+            for &(n, label, step, lo, hi, unit) in fields {
+                let Some(mut t) = t.clone() else { break };
+                let s = self.stepper(x, *cy, w, label, &format!("{} {unit}", t[n]));
+                if s != 0 {
+                    t[n] = if label == "Turn" {
+                        (t[n] + step * s as f64).rem_euclid(360.0)
+                    } else {
+                        (t[n] + step * s as f64).clamp(lo, hi)
+                    };
+                    set_triggers(&mut e.doc.wings[i].way[j], Some(&t));
+                    e.dirty = true;
+                }
+                *cy += lh;
+            }
+        }
         if !matches!(p.base(), "TAKEOFF" | "LANDING") {
             let s = self.stepper(x, *cy, w, "Altitude", &format!("{:.0} m", p.z));
             if s != 0 {

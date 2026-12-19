@@ -104,3 +104,23 @@ builder does.
   deleting one routes a leg between its neighbours. A point no route reaches is refused with a
   note ("no railway reaches there"), as the original refuses it.
 - Without the map's land types the legs are straight.
+
+## Waypoint subtypes
+The original builder (4.1x) gives take-off, flight and landing waypoints a type, written as
+the kind's suffix with a `TRIGGERS` line of numbers after it (`formats/mission.md`;
+`PlMisAir.save`). The selected waypoint's **Type** steps through them (the labels are
+OpenIL2's):
+- **Take-off:** Normal (no suffix), Normal, delayed (`_001`), Pairs (`_002`), Line abreast
+  (`_003`), Taxi out (`_004`), Taxi on runway (`_005`). Each but Normal has **Delay** (minutes,
+  0–600) and **Spacing** (metres, 0–500, steps of 5); new ones start at 0 min and 20 m. The
+  line's other numbers (trigger, ignore altitude) are kept as read, 0 when new.
+- **Flight:** None, Triangle (`_401`), Square (`_402`), Pentagon (`_403`), Hexagon (`_404`),
+  Random (`_405`), with **Rounds** (0–50), **Time** (the pattern's timer, minutes), **Turn**
+  (degrees, steps of 15), **Size** (the sides, km, 1–100) and **Climb** (metres per round and
+  over the pattern, −5000…5000). New ones start at 0 rounds, 10 min, 0°, 5 km, 0 m. The map
+  draws the pattern's polygon around the waypoint (a random one: the circle round its largest
+  triangle).
+- **Landing:** Right circuit (no suffix), Left circuit (`_101`), Short right (`_102`), Short
+  left (`_103`), Straight in (`_104`); landings have no numbers.
+- Changing the waypoint's kind drops its subtype and numbers; moving between subtypes of the
+  same kind keeps the numbers.
