@@ -12,6 +12,50 @@ pub struct Waypoint {
     pub speed: f64,
     /// The wing or object this waypoint is about (escort, attack), with the target's waypoint index.
     pub target: Option<(String, u32)>,
+    /// The numbers of the `TRIGGERS` line after a waypoint with a subtype (`Way.load`): take-offs
+    /// `trigger delay spacing ignoreAlt`, patterns `cycles delay orient size altDifference`.
+    pub extra: Vec<f64>,
+}
+
+impl Waypoint {
+    /// The runtime's `waypointType` from the kind's suffix (`Way.load`): take-offs `_001`…`_005`
+    /// are 1–5, landings `_101`…`_104` 101–104, flight patterns `_401`…`_405` and `_407`
+    /// 401–407; anything else 0.
+    pub fn subtype(&self) -> u16 {
+        let k = self.kind.to_ascii_uppercase();
+        let suffix = |s: &[(&str, u16)]| {
+            s.iter()
+                .find(|(n, _)| k.ends_with(n))
+                .map_or(0, |&(_, v)| v)
+        };
+        if k.starts_with("NORMFLY") {
+            suffix(&[
+                ("_401", 401),
+                ("_402", 402),
+                ("_403", 403),
+                ("_404", 404),
+                ("_405", 405),
+                ("_407", 407),
+            ])
+        } else if k.starts_with("TAKEOFF") {
+            suffix(&[
+                ("_001", 1),
+                ("_002", 2),
+                ("_003", 3),
+                ("_004", 4),
+                ("_005", 5),
+            ])
+        } else if k.starts_with("LANDING") {
+            suffix(&[("_101", 101), ("_102", 102), ("_103", 103), ("_104", 104)])
+        } else {
+            0
+        }
+    }
+
+    /// Number `i` of the `TRIGGERS` line, or 0.
+    pub fn extra(&self, i: usize) -> f64 {
+        self.extra.get(i).copied().unwrap_or(0.0)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -180,9 +224,22 @@ impl Mission {
                 let waypoints = f
                     .section(&format!("{name}_Way"))
                     .map(|w| {
-                        w.entries
-                            .iter()
-                            .map(|(kind, v)| {
+                        let mut out: Vec<Waypoint> = Vec::new();
+                        for (kind, v) in &w.entries {
+                            // A `TRIGGERS` line belongs to the waypoint before it (read when that
+                            // one has a subtype; the builder writes them only then).
+                            if kind.eq_ignore_ascii_case("TRIGGERS") {
+                                if let Some(last) = out.last_mut().filter(|l| {
+                                    (l.subtype() > 0 && l.subtype() < 101) || l.subtype() > 104
+                                }) {
+                                    last.extra = v
+                                        .split_whitespace()
+                                        .map(|t| atof(t).map_or(0.0, f64::from))
+                                        .collect();
+                                }
+                                continue;
+                            }
+                            out.push({
                                 let n: Vec<f64> = v
                                     .split_whitespace()
                                     .take(4)
@@ -204,9 +261,11 @@ impl Mission {
                                     z: at(2),
                                     speed: at(3),
                                     target,
+                                    extra: Vec::new(),
                                 }
-                            })
-                            .collect()
+                            });
+                        }
+                        out
                     })
                     .unwrap_or_default();
                 let base = num("Skill", 1.0) as u8;
@@ -383,6 +442,26 @@ fn chiefs(f: &SectFile) -> Vec<Chief> {
 
 #[cfg(test)]
 mod tests {
+    /// A `TRIGGERS` line is its waypoint's numbers, not a waypoint.
+    #[test]
+    fn triggers_belong_to_their_waypoint() {
+        let m = super::Mission::parse(
+            b"[MAIN]\n  MAP Kuban/load.ini\n  player sk0100\n[Wing]\n  sk0100\n[sk0100]\n  Planes 2\n  Class air.BF_109F4\n\
+              [sk0100_Way]\n  TAKEOFF_002 1000 2000 0 0 &0\n  TRIGGERS 0 2 20 0\n  NORMFLY_401 5000 6000 1500 400 &0\n  TRIGGERS 1 10 45 5 300\n  LANDING_104 1000 2000 0 0 &0\n",
+        );
+        let w = &m.player().unwrap().waypoints;
+        assert_eq!(w.len(), 3);
+        assert_eq!(
+            (w[0].subtype(), w[0].extra(1), w[0].extra(2)),
+            (2, 2.0, 20.0)
+        );
+        assert_eq!(
+            (w[1].subtype(), w[1].extra(0), w[1].extra(4)),
+            (401, 1.0, 300.0)
+        );
+        assert_eq!(w[2].subtype(), 104);
+    }
+
     #[test]
     fn parses_player_wing() {
         let m = super::Mission::parse(

@@ -9621,6 +9621,11 @@ fn main() {
                     unit: unit as usize,
                     fallback: DVec3::new(w0.x, w0.y, 500.0),
                 }
+            } else if let Some((x, y, heading)) =
+                world::formed_takeoff(&wing.waypoints, m.player_num as usize)
+            {
+                // A pair or line take-off: the player's place in it.
+                Start::Takeoff { x, y, heading }
             } else if w0.kind.starts_with("TAKEOFF") {
                 match world::takeoff_spot(&ends, w0.x, w0.y) {
                     // The player's place in the flight lines up as the AI's would (`spawn`):
@@ -11305,6 +11310,7 @@ fn bomb_test(
         z: 1500.0,
         speed: 330.0,
         target: None,
+        extra: Vec::new(),
     };
     let Some(mut t) = traffic::Traffic::with_route(
         vfs,
@@ -11426,6 +11432,7 @@ fn ai_takeoff_test(a: &world::AircraftAssets) -> String {
         z,
         speed: 300.0,
         target: None,
+        extra: Vec::new(),
     };
     let mut pilot = ai::AiPilot::new(
         vec![wp("TAKEOFF", 0.0, 0.0), wp("NORMFLY", 20_000.0, 1500.0)],
@@ -11486,6 +11493,7 @@ fn ai_test(ac: il2_fm::Aircraft) -> String {
         z: 1500.0,
         speed: 350.0,
         target: None,
+        extra: Vec::new(),
     };
     let way = vec![
         wp(0.0, 10_000.0),

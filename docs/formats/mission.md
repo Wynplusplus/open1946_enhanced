@@ -98,8 +98,13 @@ the same after OpenIL2 writes it back (`il2_formats::mission_doc`, test
   `Parachute 0`, `skinN`, `noseartN`, `pilotN`, `numberOnN 0`, `spawnN`.
 - `[<flight>_Way]`: `KIND x y altitude speed [target index] &0|&1 [Fn]`. `TAKEOFF` and
   `LANDING` carry altitude and speed 0. The target is a flight and its waypoint index, or a
-  column or object and 0; `&1` is radio silence, `Fn` a formation. Triggered waypoints add a
-  `TRIGGERS …` line after theirs.
+  column or object and 0; `&1` is radio silence, `Fn` a formation.
+- **Waypoint subtypes** (`Way.load`): `TAKEOFF_001` … `_005`, `LANDING_101` … `_104`,
+  `NORMFLY_401` … `_405` and `_407`. A take-off or pattern subtype is followed by a `TRIGGERS`
+  line with its numbers: take-offs `trigger delay spacing ignoreAlt` (minutes, metres),
+  patterns `cycles delay orient size altDifference` (`_407` without the last). The line belongs
+  to the waypoint before it and is not a waypoint (`behavior/ai.md`, "Take-off subtypes",
+  "Flight patterns").
 - `[Chiefs]`: `name Category.Type army`, ships with `sleep skill slowfire` after the army.
   `[<name>_Road]`: `x y width`, and on every point but the last `wait nodes speed` (minutes, the
   number of road nodes to the next point, m/s).

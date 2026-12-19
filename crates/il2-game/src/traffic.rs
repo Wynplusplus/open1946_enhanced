@@ -242,6 +242,8 @@ pub struct Traffic {
     /// `Airport.takeoffRequest`: seconds a runway (keyed by its takeoff point) stays held after a
     /// clearance (300 ticks).
     takeoff_hold: HashMap<(i64, i64), f64>,
+    /// Flight patterns being flown, by flight (`AirGroup.setCAP`).
+    caps: HashMap<String, Cap>,
     /// `AirportCarrier.landingRequest` per ship: seconds the deck stays held after a clearance.
     carrier_hold: HashMap<(String, usize), f64>,
     /// Runway ends, for how soon a force-landed aircraft is taken away (near one: 30 s).
@@ -266,6 +268,17 @@ enum GMode {
 }
 
 #[derive(Clone)]
+/// A flight pattern in flight: its waypoints `first..=last` (the last over the first), the
+/// rounds still to fly, the climb per round (m), the timer (s, 0 for none) and when it runs out.
+struct Cap {
+    first: usize,
+    last: usize,
+    cycles: u32,
+    alt: f64,
+    delay: f64,
+    until: Option<f64>,
+}
+
 struct GTarg {
     mode: GMode,
     found: bool,
@@ -387,6 +400,7 @@ impl Traffic {
             gtarg: HashMap::new(),
             landing_hold: HashMap::new(),
             takeoff_hold: HashMap::new(),
+            caps: HashMap::new(),
             carrier_hold: HashMap::new(),
             player_queue_shift: None,
             airfields: Vec::new(),
@@ -676,6 +690,7 @@ impl Traffic {
             z: pos.z,
             speed: speed * 3.6,
             target: None,
+            extra: Vec::new(),
         };
         let mut pilot = AiPilot::new(vec![wp], 0, 0, 2);
         let classes_db = il2_data::Classes::new(vfs, &fms.keys);
@@ -743,6 +758,7 @@ impl Traffic {
             gtarg: HashMap::new(),
             landing_hold: HashMap::new(),
             takeoff_hold: HashMap::new(),
+            caps: HashMap::new(),
             carrier_hold: HashMap::new(),
             player_queue_shift: None,
             airfields: Vec::new(),
@@ -1995,6 +2011,122 @@ impl Traffic {
         }
     }
 
+    /// Flight patterns (`NORMFLY_401` … `_405`, `AirGroup.setCAP`; docs/behavior/ai.md "Flight
+    /// patterns"): when a flight's leader makes for one, a polygon of waypoints is laid out
+    /// around it for every aircraft of the flight; it is flown again `cycles` times, each time
+    /// higher by the altitude difference, and left when its timer runs out.
+    fn patterns(&mut self, field: &HeightField, rng: &mut Rng) {
+        // Each flight's leader: its lowest place still following waypoints.
+        let mut leads: HashMap<String, usize> = HashMap::new();
+        for (k, p) in self.planes.iter().enumerate() {
+            if p.removed || p.pilot.phase != Phase::Cruise {
+                continue;
+            }
+            let e = leads.entry(p.wing.clone()).or_insert(k);
+            if self.planes[*e].slot > p.slot {
+                *e = k;
+            }
+        }
+        for (wing, k) in leads {
+            let cur = self.planes[k].pilot.cur;
+            let Some(w) = self.planes[k].pilot.way.get(cur).cloned() else {
+                continue;
+            };
+            let kind = w.subtype();
+            if (401..=405).contains(&kind) && !self.caps.contains_key(&wing) {
+                let mut size = w.extra(3);
+                let mut orient = w.extra(2).to_radians();
+                let mut n = (kind - 401 + 3) as usize;
+                if kind == 405 {
+                    // A triangle turned at random, of a whole number of kilometres between
+                    // half the size and the size (the runtime's other random polygons fail).
+                    n = 3;
+                    orient = rng.range(0.0, 360.0);
+                    size = rng.range(size / 2.0, size).trunc();
+                }
+                let side = 1000.0 * size;
+                let radius = side / (2.0 * (std::f64::consts::PI / n as f64).sin());
+                let alt = w.extra(4);
+                let pts: Vec<il2_formats::mission::Waypoint> = (0..=n)
+                    .map(|j| {
+                        let a = orient + std::f64::consts::TAU * (j % n) as f64 / n as f64;
+                        let (x, y) = (w.x + radius * a.cos(), w.y + radius * a.sin());
+                        let ground = field.height_at(x, y);
+                        il2_formats::mission::Waypoint {
+                            kind: "NORMFLY".into(),
+                            x,
+                            y,
+                            z: (w.z + alt / n as f64 * j as f64).max(100.0 - ground),
+                            speed: w.speed,
+                            target: None,
+                            extra: Vec::new(),
+                        }
+                    })
+                    .collect();
+                let len = self.planes[k].pilot.way.len();
+                for p in self.planes.iter_mut().filter(|p| p.wing == wing) {
+                    if p.pilot.way.len() != len {
+                        continue;
+                    }
+                    p.pilot.way[cur].kind = "NORMFLY".into();
+                    for (j, q) in pts.iter().enumerate() {
+                        p.pilot.way.insert(cur + 1 + j, q.clone());
+                    }
+                }
+                self.caps.insert(
+                    wing.clone(),
+                    Cap {
+                        first: cur + 1,
+                        last: cur + 1 + n,
+                        cycles: w.extra(0).max(0.0) as u32,
+                        alt,
+                        delay: 60.0 * w.extra(1),
+                        until: None,
+                    },
+                );
+                continue;
+            }
+            let Some(c) = self.caps.get_mut(&wing) else {
+                continue;
+            };
+            let inside = (c.first..=c.last).contains(&cur);
+            if c.delay > 0.0 && c.until.is_none() && inside {
+                c.until = Some(self.clock + c.delay);
+            }
+            let jump = if c.until.is_some_and(|u| self.clock >= u) && inside {
+                // The timer is out: on past the pattern.
+                let to = c.last + 1;
+                self.caps.remove(&wing);
+                Some((to, None))
+            } else if cur == c.last && c.cycles > 0 {
+                c.cycles -= 1;
+                let (first, last, alt) = (c.first, c.last, c.alt);
+                if c.cycles == 0 && c.delay <= 0.0 {
+                    self.caps.remove(&wing);
+                }
+                Some((first, Some((first, last, alt))))
+            } else {
+                if cur > c.last {
+                    self.caps.remove(&wing);
+                }
+                None
+            };
+            if let Some((to, climb)) = jump {
+                for p in self.planes.iter_mut().filter(|p| p.wing == wing) {
+                    if let Some((first, last, alt)) = climb {
+                        for q in p.pilot.way.iter_mut().take(last + 1).skip(first) {
+                            let ground = field.height_at(q.x, q.y);
+                            q.z = (q.z + alt).max(100.0 - ground);
+                        }
+                    }
+                    if p.pilot.phase == Phase::Cruise && to < p.pilot.way.len() {
+                        p.pilot.cur = to;
+                    }
+                }
+            }
+        }
+    }
+
     /// Each aircraft keeps formation on the nearest flying aircraft ahead of it in its flight
     /// (`AirGroup.formationUpdate`): the leader chain re-forms as aircraft are lost. Wingmen
     /// keep their leader's waypoint.
@@ -2661,6 +2793,7 @@ impl Traffic {
             }
         }
         self.detect(&others, field);
+        self.patterns(field, rng);
         self.chain_leaders(&others);
         let mut messages: Vec<crate::maneuver::Message> = Vec::new();
         let time_ms = (self.clock * 1000.0) as u64;
@@ -3278,6 +3411,8 @@ impl Traffic {
                     .pilot
                     .to_line
                     .map(|(o, _)| ((o.x / 100.0).round() as i64, (o.y / 100.0).round() as i64));
+                // Pair and line take-offs don't use the runway's queue.
+                let key = key.filter(|_| !p.pilot.formed);
                 let held = key
                     .and_then(|k| self.takeoff_hold.get(&k))
                     .is_some_and(|&h| h > 0.0);
@@ -4684,7 +4819,7 @@ impl Traffic {
             let Some(w0) = wing
                 .waypoints
                 .first()
-                .filter(|w| w.kind.starts_with("TAKEOFF"))
+                .filter(|w| w.kind.starts_with("TAKEOFF") && !(2..=3).contains(&w.subtype()))
             else {
                 continue;
             };
@@ -4761,6 +4896,19 @@ fn spawn(
         let sim = world::spawn_airborne(a.fm.clone(), field, 1000.0, 100.0);
         return (sim, AiPilot::new(way, 0, i, skill));
     };
+    // Pair and line take-offs stand where the waypoint says, off their own heading.
+    if let Some((x, y, heading)) = world::formed_takeoff(&way, i) {
+        let (h, pitch) = a.parked;
+        let mut sim = world::spawn_on_ground(a.fm.clone(), field, x, y, heading, h, pitch);
+        sim.set_engines_cold();
+        let delay = 60.0 * w0.extra(1);
+        let mut p = AiPilot::new(way, 0, i, skill);
+        p.phase = Phase::Start;
+        p.formed = true;
+        p.delay = delay;
+        p.to_line = Some((glam::DVec2::new(x, y), heading));
+        return (sim, p);
+    }
     if w0.kind.starts_with("TAKEOFF") {
         if let Some((x, y, heading)) = world::takeoff_spot(runways, w0.x, w0.y) {
             let back = 40.0 * i as f64;
@@ -4778,8 +4926,14 @@ fn spawn(
             );
             let mut sim = sim;
             sim.set_engines_cold();
+            let delay = if w0.subtype() > 0 {
+                60.0 * w0.extra(1)
+            } else {
+                0.0
+            };
             let mut p = AiPilot::new(way, 0, i, skill);
             p.phase = Phase::Start;
+            p.delay = delay;
             p.to_line = Some((glam::DVec2::new(x, y), heading));
             return (sim, p);
         }
@@ -4860,6 +5014,7 @@ mod score_tests {
             z: 1000.0,
             speed: 300.0,
             target: None,
+            extra: Vec::new(),
         };
         t.player_wing = Some("r0100".into());
         let p = &mut t.planes[0];

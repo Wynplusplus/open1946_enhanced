@@ -96,6 +96,47 @@ clearance and run are as above, except:
 - **OpenIL2**: the gear comes up once airborne (the runtime raises it on the deck, where our
   gear would fold).
 
+**Take-off subtypes** (`Way.load`, `Wing.setOnAirport`, the `TAKEOFF` maneuver's cases;
+the numbers come from the `TRIGGERS` line after the waypoint, `formats/mission.md`):
+- **Delay** (every subtype `_001` … `_005`): the maneuver does nothing until the mission clock
+  passes the delay (minutes); engines stay off, brakes on.
+- **`TAKEOFF_002`, pairs** (`setonpair`): the leader stands on the waypoint facing the second
+  waypoint; the second aircraft `spacing` m to its right, the third `spacing` behind it, the
+  fourth `√2·spacing` behind and to the right (behind the second).
+- **`TAKEOFF_003`, line abreast** (`setonline`): each aircraft `spacing·place` m to the
+  leader's right.
+- Pairs and lines take off on their own heading: no runway queue and no hold, no 8 s wait
+  before asking (the clearance still needs nobody of ours nearer a point 60 m ahead), no
+  centre-line steering, and the climb-out ends as with bombs aboard (×1.7).
+- `TAKEOFF_001` is the ordinary take-off. `_004` lines up like `_003` at its parking place and
+  taxis to the runway, `_005` taxis from the runway's queue; OpenIL2 doesn't taxi (the
+  runtime's taxi paths are not ported), so both take the runway's queue.
+- The player's place in a pair or line is the one its `playerNum` has.
+- Not used by the runtime: the trigger and ignore-altitude numbers.
+
+## Flight patterns (`AirGroup.setCAP`)
+A `NORMFLY_401` … `_405` waypoint is a pattern to fly. Its `TRIGGERS` line gives `cycles delay
+orient size altDifference`. When the flight's leader makes for it (OpenIL2: the flight's lowest
+place still following waypoints):
+- **The shape:** a regular polygon centred on the waypoint, of `size` km sides: `_401` a
+  triangle, `_402` a square, `_403` a pentagon, `_404` a hexagon. Its first corner lies at
+  `orient` degrees counter-clockwise from east, the others counter-clockwise from it; a last
+  point lies over the first again.
+- **`_405`:** a triangle turned at random, of a whole number of km between half the size and
+  the size (rounded down). (The runtime draws a random corner count of 3–7 but takes the
+  corners from the triangle's table, so every count but 3 fails and is drawn again; only the
+  triangle is ever laid.)
+- **The points** go into every aircraft's route after the waypoint, at its speed. Corner `k` of
+  `n` stands `altDifference·k/n` m above the waypoint's altitude (at least 100 m above sea
+  level); the waypoint itself becomes an ordinary one.
+- **Rounds:** when the leader makes for the last point and rounds remain, the whole flight goes
+  back to the first point, every pattern point `altDifference` higher (at least 100 m), and a
+  round is used up.
+- **Timer** (`delay` minutes, if given): started when the leader makes for a pattern point;
+  once it runs out while the flight is in the pattern, it goes on to the waypoint after it.
+- `NORMFLY_407` (an artillery spotter's orbit) is not used by any shipped mission and is not
+  ported.
+
 Flights starting in the air begin at their first waypoint in echelon (40 m back, 30 m to the
 side per aircraft). The player starts in its own place (`playerNum`) of that echelon, or of the
 take-off line (40 m back per place, odd places 12 m aside), like the AI aircraft would.

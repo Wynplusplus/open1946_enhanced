@@ -973,6 +973,40 @@ pub fn takeoff_spot(
     Some((near.x as f64 - d * fx, near.y as f64 - d * fy, fy.atan2(fx)))
 }
 
+/// Where a flight's `i`-th aircraft stands for a pair or line take-off (`TAKEOFF_002`,
+/// `_003`; `Wing.setonpair`, `setonline`): the leader on the first waypoint facing the second,
+/// the others by the take-off spacing (the `TRIGGERS` line's third number, metres). Pairs: the
+/// second to the right, the third behind the leader, the fourth behind the second (diagonal
+/// `√2·spacing`); lines: each one `spacing` further to the right. `None` for other take-offs.
+pub fn formed_takeoff(way: &[il2_formats::mission::Waypoint], i: usize) -> Option<(f64, f64, f64)> {
+    let w0 = way.first()?;
+    let kind = w0.subtype();
+    // `_004` lines up the same way at its parking place and taxis out, which OpenIL2 doesn't:
+    // it takes the runway's queue.
+    if !(2..=3).contains(&kind) {
+        return None;
+    }
+    let heading = way
+        .get(1)
+        .map_or(0.0, |w1| (w1.y - w0.y).atan2(w1.x - w0.x));
+    let s = w0.extra(2);
+    let right = -std::f64::consts::FRAC_PI_2;
+    let (angle, d) = if kind == 2 {
+        match i {
+            1 => (heading + right, s),
+            2 => (heading + std::f64::consts::PI, s),
+            3 => (
+                heading - 0.75 * std::f64::consts::PI,
+                std::f64::consts::SQRT_2 * s,
+            ),
+            _ => (heading, 0.0),
+        }
+    } else {
+        (heading + right, s * i as f64)
+    };
+    Some((w0.x + d * angle.cos(), w0.y + d * angle.sin(), heading))
+}
+
 /// Parks the aircraft on the ground at a takeoff spot, at its `[Gear] H`/`Pitch` attitude.
 pub fn spawn_on_ground(
     ac: Aircraft,

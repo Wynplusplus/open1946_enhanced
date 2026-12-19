@@ -106,6 +106,13 @@ pub struct AiPilot {
     pub to_cleared: bool,
     /// Bombs aboard: the climb-out ends later (factor 1.7).
     pub to_heavy: bool,
+    /// A pair or line take-off (`TAKEOFF_002`, `_003`): off its own heading, without the 8 s
+    /// wait, the runway queue or the centre-line steering, climb-out as with bombs.
+    pub formed: bool,
+    /// The take-off waits until this much mission time has passed (the `TRIGGERS` delay).
+    pub delay: f64,
+    /// Mission time since the pilot began, s.
+    pub clock: f64,
     /// Pitch rate of the last step (for its change).
     to_wy: f64,
     rng: u64,
@@ -251,6 +258,9 @@ impl AiPilot {
             start_engine: None,
             to_request: false,
             to_cleared: false,
+            formed: false,
+            delay: 0.0,
+            clock: 0.0,
             to_heavy: false,
             to_wy: 0.0,
             rng: 0x9e37_79b9_7f4a_7c15 ^ ((index as u64 + 1) * 0x2545_f491),
@@ -291,6 +301,10 @@ impl AiPilot {
             tail_lock: true,
             ..Default::default()
         };
+        // The take-off's delay (`delayTimer`): nothing happens before it.
+        if self.clock < self.delay {
+            return self.ct;
+        }
         self.to_t += 0.25 * dt;
         let stage = |n: usize| s.engines.get(n).map_or(6, |e| e.stage);
         if let Some(n) = self.to_engine {
@@ -315,8 +329,9 @@ impl AiPilot {
             }
             return self.ct;
         }
-        // Engines turning: hold until 8 s (of the maneuver clock) have passed, then ask.
-        self.to_request = self.to_t >= 8.0;
+        // Engines turning: hold until 8 s (of the maneuver clock) have passed, then ask; a pair
+        // or line take-off asks at once.
+        self.to_request = self.formed || self.to_t >= 8.0;
         if self.to_cleared {
             self.to_request = false;
             self.to_t = 0.0;
@@ -386,7 +401,7 @@ impl AiPilot {
             self.ct.rudder = 8.0 * diff;
             if diff.abs() >= 1.0 {
                 self.ct.brakes = 1.0;
-            } else if s.ct.throttle > 0.3 {
+            } else if s.ct.throttle > 0.3 && !self.formed {
                 // Left of the line (positive offset): right rudder.
                 let off = h0.perp_dot(s.pos.truncate() - origin);
                 let fade = (3.0 - 3.0 * diff.abs()).min(1.0);
@@ -401,7 +416,11 @@ impl AiPilot {
         if alt > 5.0 || (carrier && !s.on_ground) {
             self.ct.gear = 0.0;
         }
-        let f = if self.to_heavy { 1.7 } else { 1.0 };
+        let f = if self.to_heavy || self.formed {
+            1.7
+        } else {
+            1.0
+        };
         let vmin = s.ac.vmin;
         if alt > 120.0 * f
             || v > vmin * 1.8 * f
@@ -438,6 +457,7 @@ impl AiPilot {
         terrain: &dyn Fn(f64, f64) -> f64,
         dt: f64,
     ) -> Inputs {
+        self.clock += dt;
         match self.phase {
             Phase::Start => return self.start(s, dt),
             Phase::Takeoff { heading } => return self.takeoff_run(s, ground, heading, dt),
