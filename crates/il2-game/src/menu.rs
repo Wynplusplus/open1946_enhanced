@@ -1017,6 +1017,10 @@ pub struct Menu {
     /// The Controls screen: the bindings, the row waiting for a key, `i18n/controls`.
     bind: crate::bindings::Bindings,
     ctrl_sel: Option<usize>,
+    /// The move command waiting for an axis on the Controls screen, the stick, and where its
+    /// axes stood when the row was chosen.
+    ctrl_axis: Option<(usize, Vec<(String, f64)>)>,
+    ctrl_joy: Option<crate::joystick::Joystick>,
     controls_labels: HashMap<String, String>,
     /// The Setup screens' settings (`setup.ini`), and Video Modes' until applied.
     setup: crate::setup::Setup,
@@ -1153,6 +1157,8 @@ impl Menu {
             arming: crate::arming::Arming::load(&crate::pilots::pilot_dir()),
             bind: crate::bindings::Bindings::default(),
             ctrl_sel: None,
+            ctrl_axis: None,
+            ctrl_joy: None,
             controls_labels: HashMap::new(),
             setup: crate::setup::Setup::load(&data_dir()),
             setup_edit: crate::setup::Setup::default(),
@@ -6593,6 +6599,13 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
         "controls" => {
             menu.open_controls();
             menu.ctrl_sel = Some(1);
+            Screen::Controls
+        }
+        "controls-axes" => {
+            // Scrolled to the stick's commands, Power waiting for an axis.
+            menu.open_controls();
+            menu.scroll[0] = usize::MAX;
+            menu.ctrl_axis = Some((0, Vec::new()));
             Screen::Controls
         }
         "arming" => {

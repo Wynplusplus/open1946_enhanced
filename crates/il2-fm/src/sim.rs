@@ -158,8 +158,11 @@ pub struct Sim {
     pub engines: Vec<EngineState>,
     /// The engines the pilot's engine controls act on (`EI.bCurControl`); all at first.
     pub selected: Vec<bool>,
-    /// Each engine's throttle: it follows the lever while the engine is selected.
+    /// Each engine's throttle: the selected engines take the lever when it moves
+    /// (`Controls.setPowerControl`); an engine's own axis sets it alone.
     pub engine_throttle: Vec<f64>,
+    /// The lever as last passed to the engines.
+    lever_last: f64,
     /// Difficulty Separate Engine Start: several stopped engines can't be started at once.
     pub separate_start: bool,
     /// How hard the airframe shakes (0…1), and the shake that guns, hits and engines add
@@ -279,6 +282,22 @@ impl Sim {
         };
         if let (Some(p), Some(st)) = (self.ac.engines.get(i), self.engines.get_mut(i)) {
             st.toggle(p, &env);
+        }
+    }
+
+    /// Sets engine `i`'s own throttle (`setPowerControl(v, engine)`, 0..1.1), whatever is
+    /// selected.
+    pub fn set_engine_throttle(&mut self, i: usize, v: f64) {
+        let max = self.ac.engines.get(i).map_or(1.1, |e| e.max_throttle());
+        if let Some(t) = self.engine_throttle.get_mut(i) {
+            *t = v.clamp(0.0, max.min(1.1));
+        }
+    }
+
+    /// Sets engine `i`'s propeller lever (`setPropControl(v, engine)`), if it has one.
+    pub fn set_engine_prop(&mut self, i: usize, l: f64) {
+        if let Some(st) = self.engines.get_mut(i).filter(|st| !st.prop_lever_cut) {
+            st.prop_manual = Some(l.clamp(0.0, 1.0));
         }
     }
 
@@ -470,6 +489,7 @@ impl Sim {
         Sim {
             selected: vec![true; engines.len()],
             engine_throttle: vec![0.0; engines.len()],
+            lever_last: f64::NAN,
             separate_start: false,
             realistic_landings: true,
             shake_level: 0.0,
@@ -836,14 +856,18 @@ impl Sim {
         let mut thrust = 0.0;
         let mut torque = 0.0;
         let throttle = self.ct.throttle;
-        // `EI.setThrottle`: the selected engines take the lever, the others keep theirs.
-        for (t, _) in self
-            .engine_throttle
-            .iter_mut()
-            .zip(&self.selected)
-            .filter(|(_, &s)| s)
-        {
-            *t = throttle;
+        // `setPowerControl`: when the lever moves the selected engines take it, the others keep
+        // theirs.
+        if throttle != self.lever_last {
+            self.lever_last = throttle;
+            for (t, _) in self
+                .engine_throttle
+                .iter_mut()
+                .zip(&self.selected)
+                .filter(|(_, &s)| s)
+            {
+                *t = throttle;
+            }
         }
         let (mut burn, mut burn_nitro) = (0.0, 0.0);
         for ((p, st), &throttle) in ac

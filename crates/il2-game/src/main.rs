@@ -75,7 +75,7 @@ use glam::{DMat4, DQuat, DVec3, Mat4};
 use il2_fm::{Inputs, Sim, TICK};
 use il2_formats::map::HeightField;
 use il2_render::{GpuMesh, Renderer};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -1936,7 +1936,10 @@ struct Game {
     bind: bindings::Bindings,
     #[cfg(feature = "gamepad")]
     gilrs: Option<Gilrs>,
-    joystick: Option<(joystick::Joystick, joystick::AxisMap)>,
+    /// The stick, and the axes `--joy-map` gives it instead of the saved ones.
+    joystick: Option<(joystick::Joystick, Option<Vec<joystick::AxisBind>>)>,
+    /// What each move command last set from its axis.
+    axis_last: HashMap<&'static str, f64>,
     /// The joystick is a gamepad and no axis mapping was given: the gamepad scheme applies.
     pad_mode: bool,
     /// The install, and a settings page from the Esc menu with its input for the next frame.
@@ -4579,6 +4582,7 @@ impl Game {
         }
         let mut pad_keys: Option<Vec<KeyCode>> = None;
         let mut pad_look: Option<PadLook> = None;
+        let mut axis_vals: Vec<(&'static str, f64)> = Vec::new();
         if let Some((j, _)) = self.joystick.as_mut().filter(|_| self.pad_mode) {
             j.poll();
             let (keys, look) = gamepad_input(
@@ -4591,35 +4595,33 @@ impl Game {
             );
             pad_keys = Some(keys);
             pad_look = Some(look);
-        } else if let Some((j, map)) = self.joystick.as_mut() {
+        } else if let Some((j, over)) = self.joystick.as_mut() {
             j.poll();
-            let dz = |v: f64| if v.abs() < 0.03 { 0.0 } else { v };
-            // Under mouse aim a stick only counts once it is clearly moved.
-            let moved = |v: f64| !aim || v.abs() > 0.1;
-            for (n, axis) in [map.aileron, map.elevator, map.rudder]
-                .into_iter()
-                .enumerate()
-            {
-                if let Some(v) = j.axis(axis).filter(|&v| moved(v)) {
-                    let c = &self.curves.0[n];
-                    let v = c.map(c.filtered(dz(v), &mut self.curve_last[n]));
-                    match n {
-                        0 => i.aileron = v,
-                        1 => i.elevator = v,
-                        _ => i.rudder = v,
-                    }
-                    self.manual[n] |= aim;
-                }
-            }
-            if let Some(v) = j.axis(map.throttle) {
-                let c = &self.curves.0[3];
-                let v = c.map(c.filtered(v, &mut self.curve_last[3]));
-                // Full travel maps to 0..100 %; boost stays on the keyboard.
-                if !i.wep {
-                    i.throttle = (v + 1.0) * 0.5;
-                }
-            }
+            let binds = over.as_ref().unwrap_or(&self.bind.axes);
+            axis_vals = binds
+                .iter()
+                .filter(|b| b.device == 0)
+                .filter_map(|b| {
+                    let v = j.axis_named(&b.axis)?;
+                    Some((b.cmd, if b.invert { -v } else { v }))
+                })
+                .collect();
             i.brakes = i.brakes.max(if j.buttons[1] { 1.0 } else { 0.0 });
+        }
+        // Tests: `IL2_AXES="U=-0.5,X=0.2"` holds axes of a stick that isn't there.
+        if let Ok(t) = std::env::var("IL2_AXES") {
+            let binds = &self.bind.axes;
+            for part in t.split(',') {
+                let Some((a, v)) = part.split_once('=') else {
+                    continue;
+                };
+                let Ok(v) = v.trim().parse::<f64>() else {
+                    continue;
+                };
+                for b in binds.iter().filter(|b| b.axis == a.trim()) {
+                    axis_vals.push((b.cmd, if b.invert { -v } else { v }));
+                }
+            }
         }
         #[cfg(feature = "gamepad")]
         if let Some(g) = self.gilrs.as_mut() {
@@ -4643,6 +4645,7 @@ impl Game {
                 }
             }
         }
+        self.apply_axes(&axis_vals, aim);
         self.pad_fire = pad_look.as_ref().is_some_and(|l| l.fire);
         if let Some(look) = pad_look {
             self.pad_look(look, dt);
@@ -4666,6 +4669,154 @@ impl Game {
                 }
             }
             self.pad_held = now;
+        }
+    }
+
+    /// The stick's axes on their move commands (`doCmdPilotMove`, docs/behavior/controls.md
+    /// "Joystick axes"). The flight controls follow their axes all the time; the others act
+    /// when their axis moves, as the original's axis events do, so the keys can still move
+    /// those levers.
+    fn apply_axes(&mut self, vals: &[(&'static str, f64)], aim: bool) {
+        let dz = |v: f64| if v.abs() < 0.03 { 0.0 } else { v };
+        for &(cmd, v) in vals {
+            let v = v.clamp(-1.0, 1.0);
+            // Moved since it last acted, by at least `step` of what it sets.
+            let last = self.axis_last.get(cmd).copied();
+            let mut moved = |x: f64, step: f64, last_map: &mut HashMap<&'static str, f64>| {
+                let go = last.is_none_or(|l| (x - l).abs() >= step);
+                if go {
+                    last_map.insert(cmd, x);
+                }
+                go
+            };
+            match cmd {
+                "aileron" | "elevator" | "rudder" => {
+                    // Under mouse aim a stick only counts once it is clearly moved.
+                    if aim && v.abs() <= 0.1 {
+                        continue;
+                    }
+                    let n = match cmd {
+                        "aileron" => 0,
+                        "elevator" => 1,
+                        _ => 2,
+                    };
+                    let c = &self.curves.0[n];
+                    let x = c.map(c.filtered(dz(v), &mut self.curve_last[n]));
+                    match n {
+                        0 => self.inputs.aileron = x,
+                        1 => self.inputs.elevator = x,
+                        _ => self.inputs.rudder = x,
+                    }
+                    self.manual[n] |= aim;
+                }
+                "power" => {
+                    let c = &self.curves.0[3];
+                    let x = c.map(c.filtered(v, &mut self.curve_last[3]));
+                    let p = (0.55 * x + 0.55).clamp(0.0, 1.1);
+                    if moved(p, 0.01, &mut self.axis_last) {
+                        self.inputs.throttle = p;
+                    }
+                }
+                // The engines' own levers wait for the start's lever setting to have reached
+                // every engine.
+                "power1" | "power2" | "power3" | "power4" | "prop1" | "prop2" | "prop3"
+                | "prop4"
+                    if self.clock < 0.5 => {}
+                "power1" | "power2" | "power3" | "power4" => {
+                    let p = (0.55 * v + 0.55).clamp(0.0, 1.1);
+                    if moved(p, 0.01, &mut self.axis_last) {
+                        let e = (cmd.as_bytes()[5] - b'1') as usize;
+                        self.sim.set_engine_throttle(e, p);
+                    }
+                }
+                "flaps" => {
+                    if self.sim.ac.controls.flap_steps {
+                        let f = 0.5 * v + 0.5;
+                        if moved(f, 0.005, &mut self.axis_last) {
+                            self.inputs.flaps = f;
+                        }
+                    } else {
+                        // Up-and-down flaps: raised below the centre, down above it.
+                        let f = if v < 0.0 { 0.0 } else { 1.0 };
+                        if moved(f, 0.5, &mut self.axis_last) {
+                            self.inputs.flaps = f;
+                            self.log(if f == 0.0 {
+                                "FlapsRaised"
+                            } else {
+                                "FlapsLanding"
+                            });
+                        }
+                    }
+                }
+                "brakes" | "brakes_left" | "brakes_right" => {
+                    // OpenIL2's brakes act on both wheels.
+                    self.inputs.brakes = self.inputs.brakes.max(0.5 * v + 0.5);
+                }
+                "pitch" => {
+                    let l = 0.5 * v + 0.5;
+                    if moved(l, 0.02, &mut self.axis_last) {
+                        self.sim.set_prop(Some(l));
+                    }
+                }
+                "prop1" | "prop2" | "prop3" | "prop4" => {
+                    let l = 0.5 * v + 0.5;
+                    if moved(l, 0.02, &mut self.axis_last) {
+                        let e = (cmd.as_bytes()[4] - b'1') as usize;
+                        self.sim.set_engine_prop(e, l);
+                    }
+                }
+                "radiator" => {
+                    let r = 0.5 * v + 0.5;
+                    if moved(r, 0.02, &mut self.axis_last) {
+                        self.sim.set_radiator(Some(r));
+                    }
+                }
+                "mixture" => {
+                    let m = 0.6 * v + 0.6;
+                    if moved(m, 0.02, &mut self.axis_last) {
+                        let cur = self.sim.first_selected().map_or(1.0, |e| e.mix);
+                        self.sim.change_mix(m - cur);
+                    }
+                }
+                "trimaileron" | "trimelevator" | "trimrudder" => {
+                    let t = 0.5 * v;
+                    if moved(t, 0.001, &mut self.axis_last) {
+                        let k = match cmd {
+                            "trimaileron" => 0,
+                            "trimelevator" => 1,
+                            _ => 2,
+                        };
+                        self.sim.trim_target[k] = t;
+                    }
+                }
+                "zoom" => {
+                    let f = (0.5 * v + 0.5) * 60.0 + 30.0;
+                    if moved(f, 0.1, &mut self.axis_last) {
+                        self.fov = f as f32;
+                    }
+                }
+                "LeanF" | "LeanS" | "Raise" => {
+                    if moved(v, 0.001, &mut self.axis_last) {
+                        // `HookPilot`: the axis spans the range with a tenth to spare.
+                        let [_, _, _, side_max, f_max, f_min, r_max, r_min] = LIMITS_6DOF;
+                        match cmd {
+                            "LeanF" => {
+                                let range = (f_max - LEAN_DEFAULT).max(LEAN_DEFAULT - f_min) * 1.1;
+                                self.lean_to[0] = (v * range + LEAN_DEFAULT).clamp(f_min, f_max);
+                            }
+                            "LeanS" => {
+                                self.lean_to[1] = (v * side_max * 1.1).clamp(-side_max, side_max);
+                            }
+                            _ => {
+                                let range = r_max.max(-r_min) * 1.1;
+                                self.lean_to[2] = (v * range).clamp(r_min, r_max);
+                            }
+                        }
+                    }
+                }
+                // `boost` (a supercharger boost lever) has nothing to move in OpenIL2.
+                _ => {}
+            }
         }
     }
 
@@ -10560,18 +10711,20 @@ fn main() {
         #[cfg(feature = "gamepad")]
         gilrs: Gilrs::new().ok(),
         joystick: {
-            let map = args
+            // `--joy-map` stands in for the saved axes.
+            let over = args
                 .joy_map
                 .as_deref()
                 .map(joystick::AxisMap::parse)
                 .transpose()
                 .unwrap_or_else(|e| fail(e))
-                .unwrap_or_default();
+                .map(|m| m.binds());
             joystick::Joystick::open().map(|(j, path)| {
                 eprintln!("joystick: {path}");
-                (j, map)
+                (j, over)
             })
         },
+        axis_last: HashMap::new(),
         pad_mode: false,
         install: args.root.clone(),
         settings: None,

@@ -368,3 +368,192 @@ mod tests {
         assert!(AxisMap::parse("flaps=1").is_err());
     }
 }
+
+/// The original's axis commands (`[HotKey move]`, `AircraftHotKeys.createPilotHotMoves`).
+pub const MOVES: [&str; 27] = [
+    "power",
+    "flaps",
+    "aileron",
+    "elevator",
+    "rudder",
+    "brakes",
+    "brakes_left",
+    "brakes_right",
+    "pitch",
+    "trimaileron",
+    "trimelevator",
+    "trimrudder",
+    "zoom",
+    "power1",
+    "power2",
+    "power3",
+    "power4",
+    "radiator",
+    "prop1",
+    "prop2",
+    "prop3",
+    "prop4",
+    "mixture",
+    "boost",
+    "LeanF",
+    "LeanS",
+    "Raise",
+];
+
+/// An axis's name as the original saves it (`AXE_X` … `AXE_V`, DirectInput's axes), from its
+/// input-event code: the sliders are the throttle and rudder codes. Other codes are OpenIL2's
+/// own `A<code>`.
+pub fn axis_name(code: u8) -> String {
+    match code {
+        ABS_X => "X".into(),
+        ABS_Y => "Y".into(),
+        ABS_Z => "Z".into(),
+        ABS_RX => "RX".into(),
+        ABS_RY => "RY".into(),
+        ABS_RZ => "RZ".into(),
+        0x06 => "U".into(),
+        0x07 => "V".into(),
+        c => format!("A{c}"),
+    }
+}
+
+/// The input-event code of an axis name, or `None` for a raw axis number (`#n`).
+pub fn axis_code(name: &str) -> Option<u8> {
+    Some(match name {
+        "X" => ABS_X,
+        "Y" => ABS_Y,
+        "Z" => ABS_Z,
+        "RX" => ABS_RX,
+        "RY" => ABS_RY,
+        "RZ" => ABS_RZ,
+        "U" => 0x06,
+        "V" => 0x07,
+        n => n.strip_prefix('A')?.parse().ok()?,
+    })
+}
+
+/// One axis given to a move command (`JoystickDevice0 AXE_U=-power`: device, axis, inverted).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AxisBind {
+    pub device: u8,
+    /// `X` … `V`, `A<code>`, or OpenIL2's raw axis number `#n`.
+    pub axis: String,
+    pub cmd: &'static str,
+    pub invert: bool,
+}
+
+impl AxisBind {
+    /// From a `[HotKey move]` line's key and command.
+    pub fn parse(key: &str, cmd: &str) -> Option<AxisBind> {
+        let (dev, axe) = key.trim().split_once(' ')?;
+        let device = dev.strip_prefix("JoystickDevice")?.parse().ok()?;
+        let axis = axe.trim();
+        let axis = axis.strip_prefix("AXE_").unwrap_or(axis).to_owned();
+        let cmd = cmd.trim();
+        let (invert, name) = match cmd.strip_prefix('-') {
+            Some(n) => (true, n),
+            None => (false, cmd),
+        };
+        let cmd = MOVES.iter().find(|&&m| m == name)?;
+        Some(AxisBind {
+            device,
+            axis,
+            cmd,
+            invert,
+        })
+    }
+
+    /// The `[HotKey move]` line.
+    pub fn line(&self) -> String {
+        let axe = if self.axis.starts_with('#') {
+            self.axis.clone()
+        } else {
+            format!("AXE_{}", self.axis)
+        };
+        let minus = if self.invert { "-" } else { "" };
+        format!("JoystickDevice{} {axe}={minus}{}", self.device, self.cmd)
+    }
+}
+
+/// The axes a stick drives unless set otherwise: X aileron, Y elevator, the twist (RZ)
+/// rudder, the slider (U) throttle, reversed.
+pub fn default_axes() -> Vec<AxisBind> {
+    [
+        ("X", "aileron", false),
+        ("Y", "elevator", false),
+        ("RZ", "rudder", false),
+        ("U", "power", true),
+    ]
+    .into_iter()
+    .map(|(a, c, invert)| AxisBind {
+        device: 0,
+        axis: a.into(),
+        cmd: MOVES.iter().find(|&&m| m == c).unwrap(),
+        invert,
+    })
+    .collect()
+}
+
+impl AxisMap {
+    /// `--joy-map` as axis bindings (raw axis numbers).
+    pub fn binds(&self) -> Vec<AxisBind> {
+        [
+            (self.aileron, "aileron"),
+            (self.elevator, "elevator"),
+            (self.rudder, "rudder"),
+            (self.throttle, "power"),
+        ]
+        .into_iter()
+        .filter_map(|(a, c)| {
+            let (n, invert) = a?;
+            Some(AxisBind {
+                device: 0,
+                axis: format!("#{n}"),
+                cmd: MOVES.iter().find(|&&m| m == c).unwrap(),
+                invert,
+            })
+        })
+        .collect()
+    }
+}
+
+impl Joystick {
+    /// An axis by its name (`X`, `U`, `A40`, `#2`), −1…1, once it has reported.
+    pub fn axis_named(&self, name: &str) -> Option<f64> {
+        let n = match name.strip_prefix('#') {
+            Some(n) => n.parse().ok()?,
+            None => self.info.axis_of(axis_code(name)?)?,
+        };
+        self.axis(Some((n, false)))
+    }
+
+    /// Every axis that has reported, by name, and its position.
+    pub fn named_axes(&self) -> Vec<(String, f64)> {
+        (0..self.info.axes.len().min(16))
+            .filter(|&i| self.seen[i])
+            .map(|i| (axis_name(self.info.axes[i]), self.axes[i]))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod axis_bind_tests {
+    use super::*;
+
+    #[test]
+    fn move_lines_round_trip() {
+        let b = AxisBind::parse("JoystickDevice0 AXE_U", "-power").unwrap();
+        assert_eq!((b.axis.as_str(), b.cmd, b.invert), ("U", "power", true));
+        assert_eq!(b.line(), "JoystickDevice0 AXE_U=-power");
+        assert!(AxisBind::parse("JoystickDevice0 AXE_X", "warp").is_none());
+        assert_eq!(axis_code("U"), Some(6));
+        assert_eq!(axis_code("A40"), Some(40));
+        assert_eq!(axis_name(ABS_RZ), "RZ");
+        let raw = AxisMap::parse("throttle=-2").unwrap().binds();
+        assert_eq!(raw[0].line(), "JoystickDevice0 #2=-power");
+        assert_eq!(
+            AxisBind::parse("JoystickDevice0 #2", "-power").unwrap(),
+            raw[0]
+        );
+    }
+}

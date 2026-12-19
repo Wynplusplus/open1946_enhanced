@@ -59,7 +59,7 @@ the triggers on `ABS_BRAKE` (left) and `ABS_GAS` (right). Triggers rest at −1;
 use the `BTN_TL2`/`BTN_TR2` buttons. Face buttons are taken by their letter codes (`BTN_A` 0x130, `BTN_B`
 0x131, `BTN_X` 0x133, `BTN_Y` 0x134), the order generic HID pads number them in.
 
-Gamepad scheme (unless `--joy-map` is given):
+Gamepad scheme (unless `--joy-map` is given; a stick uses "Joystick axes" below):
 - Sticks: dead zone 0.12 of the travel, then `m · (0.35 + 0.65 m²)` of the rest, gentle around the centre.
   Left stick: aileron and elevator.
 - Right stick: the view, at up to 2.5 rad/s: the head in the cockpit (as dragging the mouse), the orbit
@@ -72,6 +72,51 @@ Gamepad scheme (unless `--joy-map` is given):
   brakes (held), X dive brake, Y cockpit or outside view, Start boost, L3 engine start/stop.
 - With Back held: d-pad up/down elevator trim (up = nose down), A canopy, B dive brake, X tail wheel lock,
   Y next view target, Start stability assist mode (F7).
+
+## Joystick axes (`[HotKey move]`, `AircraftHotKeys.doCmdPilotMove`)
+A stick's axes drive the original's move commands. Each takes the axis's position v (−1…1,
+reversed for a command saved with a minus):
+- **Flight controls:** `aileron`, `elevator`, `rudder` set the controls to v, through the stick
+  response below. They follow the axis every frame (under mouse aim only once it's clearly
+  moved).
+- **The others act only when their axis moves**, as the original's axis events do, so the keys
+  can still move those levers:
+  - `power`: throttle `0.55·v + 0.55`, within 0…1.1, after the throttle's response curve; it
+    acts once that moves by 0.01.
+  - `power1`…`power4`: that engine's own throttle alone (`setPowerControl(v, engine)`).
+  - `flaps`: `0.5·v + 0.5`. Up-and-down flaps (`CFlapPos` under 3) go up below the centre and
+    down above it, logging `FlapsRaised` / `FlapsLanding`.
+  - `brakes`, `brakes_left`, `brakes_right`: `0.5·v + 0.5`. OpenIL2's brakes act on both wheels
+    together, so each side's axis brakes both.
+  - `pitch`: the selected engines' propeller levers, `0.5·v + 0.5`, once that moves by 0.02.
+  - `prop1`…`prop4`: that engine's propeller lever alone.
+  - `radiator`: the selected engines' radiators, `0.5·v + 0.5`, by 0.02.
+  - `mixture`: the selected engines' mixture, `0.6·v + 0.6`, by 0.02.
+  - `trimaileron`, `trimelevator`, `trimrudder`: the trim lever at `0.5·v`.
+  - `zoom`: the field of view, `(0.5·v + 0.5)·60 + 30` degrees.
+  - `LeanF`, `LeanS`, `Raise`: the head's lean forward, to the side and its raise
+    (`HookPilot`). The axis spans the range with a tenth to spare (forward from the default
+    lean), within the head-move limits.
+  - `boost` (a supercharger boost lever) has nothing to drive in OpenIL2.
+- **Engine levers:** the main throttle reaches the selected engines only when it moves
+  (`Controls.setPowerControl`), so an engine set by its own axis keeps its setting until then.
+  OpenIL2 applies the engines' own axes from half a second into the flight, after the start
+  has set the throttle.
+- **Saved form:** the pilot's `controls.ini` under `[HotKey move]`, as the original's
+  `settings.ini` has them: `JoystickDevice0 AXE_U=-power`.
+  - The axis names are DirectInput's: X, Y, Z, RX, RY, RZ, and the sliders U and V.
+  - OpenIL2 names the Linux axes by their input-event codes: `ABS_X`…`ABS_RZ` for those six,
+    `ABS_THROTTLE` for U, `ABS_RUDDER` for V, `A<code>` for others, and `#n` for a raw axis
+    number.
+  - A file without the section keeps the defaults: X aileron, Y elevator, RZ (the twist)
+    rudder, U (the slider) throttle reversed.
+  - `--joy-map` replaces them for one flight.
+  - OpenIL2 reads only the first device.
+- **Binding:** the Controls screen lists the move commands at the end, under `move` ("HOTAS
+  CONTROL"), with their axes. Click one and move an axis: the axis moved furthest past half its
+  travel takes the command, reversed when moved down. The axis leaves the command it had, and
+  the command its old axis. Backspace clears the command's axis and Escape gives up. (The
+  original's screen is laid out differently; this is OpenIL2's.)
 
 ## Stability assist (OpenIL2)
 An optional aid for flying, on unless started with `--no-assist`. It is not in the original. It has two

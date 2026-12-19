@@ -572,6 +572,8 @@ pub fn key_from_name(n: &str) -> Option<KeyCode> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bindings {
     pub keys: Vec<Vec<KeyCode>>,
+    /// The joystick axes given to move commands (`[HotKey move]`).
+    pub axes: Vec<crate::joystick::AxisBind>,
     map: HashMap<KeyCode, usize>,
     /// The snap view commands' keys, apart: they share keys with the pan views.
     snap: HashMap<KeyCode, usize>,
@@ -581,6 +583,7 @@ impl Default for Bindings {
     fn default() -> Self {
         let mut b = Bindings {
             keys: CMDS.iter().map(|c| c.defaults.to_vec()).collect(),
+            axes: crate::joystick::default_axes(),
             map: HashMap::new(),
             snap: HashMap::new(),
         };
@@ -666,10 +669,25 @@ impl Bindings {
         }
         let mut env: Option<String> = None;
         let mut seen = vec![false; CMDS.len()];
+        let mut axes: Option<Vec<crate::joystick::AxisBind>> = None;
         for l in text.lines() {
             let l = l.trim();
             if let Some(s) = l.strip_prefix("[HotKey ").and_then(|s| s.strip_suffix(']')) {
                 env = Some(s.trim().to_owned());
+                // A move section replaces the default axes, even empty.
+                if s.trim() == "move" {
+                    axes.get_or_insert_with(Vec::new);
+                }
+                continue;
+            }
+            if let (Some("move"), Some((k, c))) = (env.as_deref(), l.split_once('=')) {
+                if let (Some(a), Some(list)) =
+                    (crate::joystick::AxisBind::parse(k, c), axes.as_mut())
+                {
+                    // One command per axis.
+                    list.retain(|x| x.device != a.device || x.axis != a.axis);
+                    list.push(a);
+                }
                 continue;
             }
             if l.starts_with('[') {
@@ -712,8 +730,19 @@ impl Bindings {
                 }
             }
         }
+        if let Some(a) = axes {
+            b.axes = a;
+        }
         b.rebuild();
         b
+    }
+
+    /// Gives an axis to a move command (`GUIControls` with the stick): the axis leaves the
+    /// command it had, and the command its old axis.
+    pub fn bind_axis(&mut self, a: crate::joystick::AxisBind) {
+        self.axes
+            .retain(|x| x.cmd != a.cmd && (x.device != a.device || x.axis != a.axis));
+        self.axes.push(a);
     }
 
     pub fn to_ini(&self) -> String {
@@ -727,6 +756,11 @@ impl Bindings {
                     }
                 }
             }
+        }
+        out.push_str("[HotKey move]\n");
+        for a in &self.axes {
+            out.push_str(&a.line());
+            out.push('\n');
         }
         out
     }
@@ -791,6 +825,18 @@ mod tests {
         assert_eq!(o.translate(KeyCode::KeyG), None);
         assert_eq!(o.translate(KeyCode::Enter), Some(KeyCode::F14));
         assert_eq!(key_from_name("Underscore"), Some(KeyCode::Minus));
+        // Without a move section the default axes stay; the original's section replaces them.
+        assert_eq!(o.axes, crate::joystick::default_axes());
+        let m = Bindings::parse(
+            "[HotKey move]\nJoystickDevice0 AXE_Z=-power\nJoystickDevice0 AXE_X=aileron\n",
+        );
+        assert_eq!(m.axes.len(), 2);
+        assert_eq!(m.axes[0].line(), "JoystickDevice0 AXE_Z=-power");
+        let mut m2 = m.clone();
+        m2.bind_axis(crate::joystick::AxisBind::parse("JoystickDevice0 AXE_Z", "pitch").unwrap());
+        assert_eq!(m2.axes.len(), 2);
+        assert!(m2.axes.iter().all(|a| a.cmd != "power"));
+        assert_eq!(Bindings::parse(&m2.to_ini()), m2);
     }
 }
 

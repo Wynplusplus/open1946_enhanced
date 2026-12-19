@@ -1,10 +1,12 @@
 //! The Controls screen (`GUIControls`, docs/behavior/controls.md "Key bindings"): every command
-//! under its group's heading with its keys; click a row and press a key to bind it. Back
+//! under its group's heading with its keys; click a row and press a key to bind it, or for the
+//! stick's move commands move an axis ("Joystick axes"). Back
 //! (`ctrl.Apply`) saves, Default (`ctrl.Reset`) restores the defaults. The third lamp, the
 //! original's joystick Input setup, cycles OpenIL2's flight assist.
 
 use super::{Menu, Screen};
 use crate::bindings::{key_name, Bindings, CMDS, ENVS};
+use crate::joystick::{AxisBind, Joystick, MOVES};
 use winit::keyboard::KeyCode;
 
 /// Rows of the list: a heading (group index) or a command (command index).
@@ -12,6 +14,9 @@ use winit::keyboard::KeyCode;
 enum Row {
     Head(usize),
     Cmd(usize),
+    /// The stick's heading, and a move command.
+    MoveHead,
+    Move(usize),
 }
 
 fn rows() -> Vec<Row> {
@@ -25,7 +30,21 @@ fn rows() -> Vec<Row> {
                 .map(|(i, _)| Row::Cmd(i)),
         );
     }
+    out.push(Row::MoveHead);
+    out.extend((0..MOVES.len()).map(Row::Move));
     out
+}
+
+/// An axis moved past half its travel since `start`, and which way.
+fn moved_axis(start: &[(String, f64)], now: &[(String, f64)]) -> Option<(String, bool)> {
+    now.iter()
+        .filter_map(|(a, v)| {
+            let s = start.iter().find(|(b, _)| b == a).map_or(0.0, |x| x.1);
+            let d = v - s;
+            (d.abs() > 0.5).then(|| (a.clone(), d < 0.0, d.abs()))
+        })
+        .max_by(|a, b| a.2.total_cmp(&b.2))
+        .map(|(a, inv, _)| (a, inv))
 }
 
 impl Menu {
@@ -36,6 +55,7 @@ impl Menu {
         }
         self.bind = Bindings::load(&crate::pilots::pilot_dir());
         self.ctrl_sel = None;
+        self.ctrl_axis = None;
         self.scroll[0] = 0;
         self.screen = Screen::Controls;
     }
@@ -82,6 +102,37 @@ impl Menu {
             }
         }
 
+        // A move command takes the axis moved furthest past half its travel, reversed if moved
+        // down; Backspace clears it, Escape gives up.
+        if let Some((m, start)) = self.ctrl_axis.clone() {
+            let now = self
+                .ctrl_joy
+                .as_mut()
+                .map(|j| {
+                    j.poll();
+                    j.named_axes()
+                })
+                .unwrap_or_default();
+            if self.keys.contains(&KeyCode::Escape) {
+                self.ctrl_axis = None;
+                self.keys.clear();
+            } else if self.keys.contains(&KeyCode::Backspace) {
+                self.bind.axes.retain(|a| a.cmd != MOVES[m]);
+                self.bind.save(&crate::pilots::pilot_dir());
+                self.ctrl_axis = None;
+                self.keys.clear();
+            } else if let Some((axis, invert)) = moved_axis(&start, &now) {
+                self.bind.bind_axis(AxisBind {
+                    device: 0,
+                    axis,
+                    cmd: MOVES[m],
+                    invert,
+                });
+                self.bind.save(&crate::pilots::pilot_dir());
+                self.ctrl_axis = None;
+            }
+        }
+
         // The list: 32,32 962×562 on the dialog, rows 32 units, the wheel scrolls.
         let (lx, ly, lw, lh) = (
             px + x1024(32.0),
@@ -111,6 +162,66 @@ impl Menu {
                     let (_, key) = ENVS[g];
                     let t = self.ctrl_label(key, key);
                     self.hud.text_sized(lx + x1024(16.0), ty, &t, self.fs, head);
+                }
+                Row::MoveHead => {
+                    let t = self.ctrl_label("move", "HOTAS CONTROL");
+                    self.hud.text_sized(lx + x1024(16.0), ty, &t, self.fs, head);
+                }
+                Row::Move(m) => {
+                    let t = self.ctrl_label(MOVES[m], MOVES[m]);
+                    self.hud
+                        .text_sized(lx + x1024(48.0), ty, &t, self.fs, black);
+                    let chosen = self.ctrl_axis.as_ref().is_some_and(|c| c.0 == m);
+                    let v = if chosen {
+                        if self.ctrl_joy.is_some() {
+                            "?".to_owned()
+                        } else {
+                            "(no joystick)".to_owned()
+                        }
+                    } else {
+                        self.bind
+                            .axes
+                            .iter()
+                            .filter(|a| a.cmd == MOVES[m])
+                            .map(|a| {
+                                let minus = if a.invert { "-" } else { "" };
+                                format!("{minus}Joystick {}", a.axis)
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    };
+                    if chosen {
+                        self.hud.rect(
+                            field_x,
+                            y + 2.0,
+                            field_x + field_w,
+                            y + row_h - 2.0,
+                            [0.2, 0.3, 0.6, 0.35],
+                        );
+                    }
+                    self.hud
+                        .text_sized(field_x + 6.0, ty, &format!(" {v}"), self.fs, black);
+                    let hover = cx >= lx && cx <= lx + lw && cy >= y && cy < y + row_h;
+                    if hover && self.clicked {
+                        self.clicked = false;
+                        self.ctrl_sel = None;
+                        if chosen {
+                            self.ctrl_axis = None;
+                        } else {
+                            if self.ctrl_joy.is_none() {
+                                self.ctrl_joy = Joystick::open().map(|(j, _)| j);
+                            }
+                            let start = self
+                                .ctrl_joy
+                                .as_mut()
+                                .map(|j| {
+                                    j.poll();
+                                    j.named_axes()
+                                })
+                                .unwrap_or_default();
+                            self.ctrl_axis = Some((m, start));
+                        }
+                    }
                 }
                 Row::Cmd(i) => {
                     let c = &CMDS[i];
@@ -143,6 +254,7 @@ impl Menu {
                     let hover = cx >= lx && cx <= lx + lw && cy >= y && cy < y + row_h;
                     if hover && self.clicked {
                         self.ctrl_sel = if chosen { None } else { Some(i) };
+                        self.ctrl_axis = None;
                         self.clicked = false;
                     }
                 }
@@ -179,9 +291,25 @@ impl Menu {
             self.assist = self.assist.next();
             self.assist.save();
         }
-        if back || (self.ctrl_sel.is_none() && self.keys.contains(&KeyCode::Escape)) {
+        let waiting = self.ctrl_sel.is_some() || self.ctrl_axis.is_some();
+        if back || (!waiting && self.keys.contains(&KeyCode::Escape)) {
             self.bind.save(&crate::pilots::pilot_dir());
             self.screen = Screen::Main;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::moved_axis;
+
+    #[test]
+    fn the_axis_moved_furthest_binds() {
+        let start = vec![("X".to_string(), 0.0), ("U".to_string(), 0.9)];
+        assert_eq!(moved_axis(&start, &start), None);
+        let now = vec![("X".to_string(), 0.3), ("U".to_string(), -0.6)];
+        assert_eq!(moved_axis(&start, &now), Some(("U".to_string(), true)));
+        let now = vec![("X".to_string(), 0.8), ("U".to_string(), 0.9)];
+        assert_eq!(moved_axis(&start, &now), Some(("X".to_string(), false)));
     }
 }
