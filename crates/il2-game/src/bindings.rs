@@ -176,6 +176,7 @@ pub const CMDS: &[Cmd] = &[
     cmd!("aircraftView", "changeCockpit", LaunchApp2, [KeyS]),
     // Toggle Gunsight: the original's Shift F1; OpenIL2 binds no combinations, so F9.
     cmd!("aircraftView", "cockpitAim", F9),
+    cmd!("aircraftView", "cockpitUp", NumpadClearEntry, []),
     cmd!("aircraftView", "cockpitView0", BrowserBack, []),
     cmd!("aircraftView", "cockpitView1", BrowserFavorites, []),
     cmd!("aircraftView", "cockpitView2", BrowserForward, []),

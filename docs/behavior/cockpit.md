@@ -84,6 +84,20 @@ OpenIL2:
     `MaxPlateVisualDistance`). OpenIL2 leaves out its instanced objects (buildings, trees).
   - 2: drawn with everything.
 
+## Head up (`cockpitUp`, `CockpitPilot.doToggleUp`, `HookPilot.doUp`)
+- **What it does:** moves the pilot's eye to the cockpit's `CAMERAUP` hook, the head raised
+  over an open canopy (to see over the nose), and back.
+- **When:** only in the cockpit view, not while aiming (`cockpitAim`), with the pilot's
+  cockpit focused, and only for aircraft with cockpit door control (`bHasCockpitDoorControl`).
+  - Raising it needs the door open: control at least 0.5 and the door at least 0.99 open.
+  - Lowering it is always allowed.
+  - Raising also needs a `CAMERAUP` hook. In this install five cockpit meshes have one: the
+    A6M5c, A6M7 (62), D.XXI early and late, and F4U-1.
+  - The D.XXI's cockpits raise it only with the tilting canopy open (`tiltCanopyOpened`), and
+    lower it when the blister is gone.
+- **Reset:** entering a cockpit lowers the head (`focusEnter`).
+- **Key:** unbound.
+
 ## Speed bar (`HUD.renderSpeed`, `showPositionHint`)
 - **What it shows:** the player's heading, altitude and indicated airspeed, bottom left, 5 px
   from the edges, one line each with the heading lowest. Font: the HUD's (`TTFont.font[1]`,

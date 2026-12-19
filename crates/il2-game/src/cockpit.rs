@@ -39,6 +39,9 @@ pub struct Cockpit {
     /// The `CAMERAAIM` hook (a bomb sight's eyepiece) in body coordinates, the cockpit at
     /// rest (the original takes it in the constructor, before anything moves).
     sight: Option<Mat4>,
+    /// The `CAMERAUP` hook (the head raised over an open canopy, `cockpitUp`) in body
+    /// coordinates, the cockpit at rest.
+    pub up: Option<Vec3>,
     /// Looking through the sight (`bEntered`).
     pub sighting: bool,
     /// More values for the cockpit's code (`fm.actor.fSightCurForwardAngle`…).
@@ -234,6 +237,11 @@ impl Cockpit {
         let camera = hook("CAMERA");
         let rest = rig.pose(&vec![None; rig.names.len()]);
         let sight = hook("CAMERAAIM").map(|(i, local)| rest[i] * local);
+        let up = loader.hier_hooks(&path).ok().and_then(|h| {
+            h.into_iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case("CAMERAUP"))
+                .map(|(_, p)| p)
+        });
         let hier = il2_formats::him::Hier::parse(&vfs.read(&path).ok()?).ok()?;
         let visible = hier.nodes.iter().map(|n| !n.hidden).collect();
         let instruments = Instruments::new(classes.cockpit_pool(&cockpit_class));
@@ -254,6 +262,7 @@ impl Cockpit {
             accel: DVec3::ZERO,
             camera,
             sight,
+            up,
             sighting: false,
             extra: Vec::new(),
             posed: Vec::new(),

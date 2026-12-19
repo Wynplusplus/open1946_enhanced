@@ -1757,6 +1757,8 @@ struct Game {
     view_mirror: u8,
     /// `autopilotAuto`: leaving the pilot's seat for a gun engages the AI pilot.
     auto_autopilot: bool,
+    /// `cockpitUp`: the pilot's head raised over the open canopy (`HookPilot.bUp`).
+    head_up: bool,
     /// The speed bar's G warning blink (`cnt`, `timeLoadLimit`).
     g_blink: (u32, f64),
     /// `OrdinanceView`: the camera follows the player's latest bomb or rocket.
@@ -3814,6 +3816,29 @@ impl Game {
                 self.hud.message(format!("FOV {:.0}°", self.fov));
                 return false;
             }
+            KeyCode::NumpadClearEntry => {
+                // `cockpitUp`: in the pilot's cockpit, not aiming, with a cockpit door that is
+                // open (or the head already up), and a `CAMERAUP` hook to go to.
+                let inside = self.in_cockpit
+                    && self.orbit.is_none()
+                    && self.view_target == 0
+                    && self.station == 0;
+                let aiming = self.cockpit_state.as_ref().is_some_and(|c| c.sighting);
+                let has = self.cockpit_state.as_ref().is_some_and(|c| c.up.is_some());
+                let open = self.inputs.canopy >= 0.5 && self.sim.ct.canopy >= 0.99;
+                if std::env::var_os("IL2_TRACE").is_some() {
+                    eprintln!(
+                        "cockpitUp: inside {inside} aiming {aiming} up hook {has} door {} canopy {:.2}/{:.2}",
+                        self.sim.ac.controls.canopy, self.inputs.canopy, self.sim.ct.canopy
+                    );
+                }
+                if inside && !aiming && self.sim.ac.controls.canopy && (self.head_up || open) {
+                    if self.head_up || has {
+                        self.head_up = !self.head_up;
+                    }
+                }
+                return false;
+            }
             KeyCode::NumpadClear => {
                 self.auto_autopilot = !self.auto_autopilot;
                 let dir = menu::data_dir();
@@ -5222,6 +5247,7 @@ impl Game {
             return;
         }
         let was = self.station;
+        self.head_up = false;
         if was > 0 {
             self.assets.stations[was - 1].1.set_sighting(false);
         }
@@ -6311,12 +6337,21 @@ impl Game {
             }
         });
         let focus = focus.unwrap_or(s);
-        let cam = self.cockpit_state.as_ref().map(|c| c.eye).filter(|_| {
-            self.in_cockpit
-                && self.orbit.is_none()
-                && self.cockpit.is_some()
-                && self.view_target == 0
-        });
+        // `cockpitUp`: the head raised to the `CAMERAUP` hook.
+        let head_up = self.head_up;
+        let cam = self
+            .cockpit_state
+            .as_ref()
+            .map(|c| match c.up {
+                Some(u) if head_up => u,
+                _ => c.eye,
+            })
+            .filter(|_| {
+                self.in_cockpit
+                    && self.orbit.is_none()
+                    && self.cockpit.is_some()
+                    && self.view_target == 0
+            });
         // Mouse aim: the camera looks along the target (or around, with free look).
         let aim_view = (self.mouse_aim && self.view_target == 0 && !self.player_out)
             .then(|| self.free_look.unwrap_or(self.aim));
@@ -9355,6 +9390,7 @@ fn main() {
         setup_icon_types: setup::Setup::load(&menu::data_dir()).icon_types,
         draw_speed: 1,
         view_mirror: 2,
+        head_up: false,
         auto_autopilot: setup::Setup::load(&menu::data_dir()).auto_autopilot,
         status_panel: args.status_panel,
         g_blink: (0, 0.0),
