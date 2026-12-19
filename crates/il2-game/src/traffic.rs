@@ -167,6 +167,10 @@ pub struct Traffic {
     pub out_of_ammo: Vec<usize>,
     /// Ground-attack calls waiting for `leader_calls`.
     ground_calls: Vec<LeaderCall>,
+    /// Answers to cover requests (`requestCoverFor`): the helper, the pilot asking (AI
+    /// indices) and the answer: 0 unable, 1 coming, 2 all clear (`speakHelpFromAir`), 3 cover
+    /// provided (`speakCoverProvided`).
+    pub cover_calls: Vec<(usize, usize, u8)>,
     /// AI aircraft shot at this step that call out: index, shooter (0 the player, 1 + m) and
     /// what they say.
     pub shouts: Vec<(usize, usize, Shout)>,
@@ -332,6 +336,7 @@ impl Traffic {
             booms: Vec::new(),
             out_of_ammo: Vec::new(),
             ground_calls: Vec::new(),
+            cover_calls: Vec::new(),
             shouts: Vec::new(),
             check_six: Vec::new(),
             love: None,
@@ -649,6 +654,7 @@ impl Traffic {
             booms: Vec::new(),
             out_of_ammo: Vec::new(),
             ground_calls: Vec::new(),
+            cover_calls: Vec::new(),
             shouts: Vec::new(),
             check_six: Vec::new(),
             love: None,
@@ -1941,6 +1947,141 @@ impl Traffic {
         }
     }
 
+    /// `Pilot.setManeuverByTask`, defence: a pilot with an enemy fighter within 300 m behind
+    /// it, and no wingman already on that fighter, asks for cover: a leader (of fighters, the
+    /// even places; of attack aircraft of skill 2+ flying a plain waypoint) its wingman, then
+    /// the wingman's wingman, else at skill 2+ the nearest friendly fighter within 8 km; others
+    /// of skill 2+ that fighter (`requestCoverFor`).
+    fn cover_requests(&mut self, others: &[crate::maneuver::Other]) {
+        use crate::maneuver::*;
+        let wingman_of = |planes: &[AiPlane], n: usize| {
+            planes.iter().position(|q| {
+                q.wing == planes[n].wing
+                    && !q.removed
+                    && !q.sim.structure.destroyed
+                    && q.human.is_none()
+                    && q.man.leader == Some(1 + n)
+            })
+        };
+        for n in 0..self.planes.len() {
+            let p = &self.planes[n];
+            if p.removed
+                || p.sim.structure.destroyed
+                || p.human.is_some()
+                || p.man.task != TASK_DEFENCE
+                || p.decide != 0
+            {
+                continue;
+            }
+            let Some(d) = p
+                .man
+                .danger
+                .and_then(|i| others.iter().find(|o| o.id == i && o.ok))
+            else {
+                continue;
+            };
+            let rel = d.pos - p.sim.pos;
+            let fwd = p.sim.ori * DVec3::X;
+            let flat = DVec3::new(fwd.x, fwd.y, 0.0).normalize_or_zero();
+            let (dist, behind) = (rel.length(), rel.dot(flat) < 0.0);
+            if !(behind && dist < 300.0 && d.fighter) {
+                continue;
+            }
+            let wingman = wingman_of(&self.planes, n);
+            if wingman.is_some_and(|w| self.planes[w].man.target == Some(d.id)) {
+                continue;
+            }
+            let fighter = self.classes[p.class].assets.fighter;
+            let leader = if fighter {
+                p.slot % 2 == 0
+            } else {
+                p.man.leader.is_none()
+            };
+            let skill = p.man.skill;
+            let plain = p
+                .pilot
+                .way
+                .get(p.pilot.cur)
+                .is_some_and(|w| w.kind == "NORMFLY");
+            let nearest_fighter = |planes: &[AiPlane], classes: &[ClassAssets]| {
+                let me = &planes[n];
+                planes
+                    .iter()
+                    .enumerate()
+                    .filter(|(k, q)| {
+                        *k != n
+                            && q.army == me.army
+                            && !q.removed
+                            && !q.sim.structure.destroyed
+                            && q.human.is_none()
+                            && classes[q.class].assets.fighter
+                    })
+                    .map(|(k, q)| ((q.sim.pos - me.sim.pos).length(), k))
+                    .filter(|&(d, _)| d <= 8000.0)
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, k)| k)
+            };
+            if leader {
+                if !(fighter || (p.stormovik && skill > 1 && plain)) {
+                    continue;
+                }
+                let Some(w) = wingman else { continue };
+                if !self.request_cover(w, n, others) {
+                    if let Some(ww) = wingman_of(&self.planes, w) {
+                        self.request_cover(ww, n, others);
+                    } else if skill >= 2 {
+                        if let Some(f) = nearest_fighter(&self.planes, &self.classes) {
+                            self.request_cover(f, n, others);
+                        }
+                    }
+                }
+            } else if skill >= 2 {
+                if let Some(f) = nearest_fighter(&self.planes, &self.classes) {
+                    self.request_cover(f, n, others);
+                }
+            }
+        }
+    }
+
+    /// `Pilot.requestCoverFor`: AI pilot `h` is asked to cover AI pilot `r`. Busy with its own
+    /// attacker (an enemy fighter on it within 600 + 200·skill m), it declines; otherwise it goes
+    /// for the attacker of `r` (within 3 km of it) or answers that `r` is clear.
+    fn request_cover(&mut self, h: usize, r: usize, others: &[crate::maneuver::Other]) -> bool {
+        use crate::maneuver::*;
+        let ok = |id: Option<usize>| id.and_then(|i| others.iter().find(|o| o.id == i && o.ok));
+        let hp = &self.planes[h];
+        if let Some(hd) = ok(hp.man.danger) {
+            let on_me = hd.id >= 1
+                && self
+                    .planes
+                    .get(hd.id - 1)
+                    .is_some_and(|q| q.man.target == Some(1 + h));
+            if on_me
+                && (hd.pos - hp.sim.pos).length() <= 600.0 + 200.0 * hp.man.skill as f64
+                && !hd.stormovik
+                && !hd.bomber
+            {
+                self.cover_calls.push((h, r, 0));
+                return false;
+            }
+        }
+        let rp = &self.planes[r];
+        if let Some(rd) = ok(rp.man.danger).filter(|d| (d.pos - rp.sim.pos).length() <= 3000.0) {
+            let id = rd.id;
+            let hp = &mut self.planes[h];
+            hp.man.set_task(TASK_ATTACK_AIR);
+            if hp.man.get_maneuver() != ATTACK {
+                hp.man.set_maneuver(ATTACK);
+            }
+            hp.man.target = Some(id);
+            let kind = if hp.man.rnd.int(0, 1) == 0 { 3 } else { 1 };
+            self.cover_calls.push((h, r, kind));
+            return true;
+        }
+        self.cover_calls.push((h, r, 2));
+        true
+    }
+
     /// `AirGroupList.addAirGroup(enemies)` and `setEnemyFighters`.
     fn know(&mut self, mine: &str, theirs: &str, others: &[crate::maneuver::Other]) {
         if self
@@ -3231,6 +3372,7 @@ impl Traffic {
         for (wing, cover, lead) in orders {
             apply_cover(&mut self.planes, &wing, cover, lead, &others);
         }
+        self.cover_requests(&others);
         // What the pilots' maneuvers did to others: danger felt, being shot at.
         for m in messages {
             match m {

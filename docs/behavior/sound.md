@@ -135,5 +135,10 @@ wounded and at least two aircraft of its squadron about.
   "Target destroyed" (its target gone) or "Repeat attack" + "Over", at most once a minute per
   side (`speakEndGattack`). Paratrooper and supply drops (`BombGunPara`) are not told apart
   from bombs.
-The original's other calls (the cover replies to Cover Me, the bombardier's corrections…) are
-not ported.
+- cover requests (`Pilot.requestCoverFor`, below in `ai.md`): the pilot asked answers "This is <n>"
+  + "Negative", "Unable" or "Unable to comply" when its own attacker keeps it busy; "I'll be right
+  there" or "I got it, hold on", or (half the time) "Roger, I've got you covered", "Roger, I'm
+  right with you" or "Copy, I'll cover you" (half of those after the asking pilot's place word)
+  when it goes; "You're all clear" or "Your six is clear" when the attacker is gone or far. One
+  clock per pilot: 45 s after the first kinds, 30 s after the cover-provided words.
+The original's other calls (the bombardier's corrections, the rear gunners…) are not ported.

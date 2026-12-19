@@ -2158,6 +2158,7 @@ impl Game {
         let out: Vec<usize> = std::mem::take(&mut t.out_of_ammo);
         let shouts = std::mem::take(&mut t.shouts);
         let six = std::mem::take(&mut t.check_six);
+        let covers = std::mem::take(&mut t.cover_calls);
         let now = self.clock;
         let alive = !self.sim.structure.destroyed;
         let me = alive.then_some(self.sim.pos);
@@ -2305,6 +2306,65 @@ impl Game {
                 ][(self.combat.rng.uniform() * 3.0) as usize % 3];
                 said.push((c, v, vec![ti, w.to_owned()]));
             }
+        }
+        // Answers to cover requests (`speakHelpFromAir`, at most every 45 s, and
+        // `speakCoverProvided`, every 30 s, on one clock per pilot).
+        for (h, r, kind) in covers {
+            let helper = 1 + h;
+            let (Some((side, branch)), Some((_, _, v)), Some(ti)) = (
+                t.side_of(helper),
+                t.own_voice(helper, alive),
+                t.squadron_place(helper).and_then(radio::this_is),
+            ) else {
+                continue;
+            };
+            let cooldown = if kind == 3 { 30.0 } else { 45.0 };
+            if side != army || !self.radio.ready("helpfromair", helper, now, cooldown) {
+                continue;
+            }
+            let c = radio::speech_country(&branch, side).to_owned();
+            let pick3 = |rng: &mut weapons::Rng, w: [&str; 3]| {
+                w[(rng.uniform() * 3.0) as usize % 3].to_owned()
+            };
+            let mut words = vec![ti];
+            match kind {
+                0 => words.push(pick3(
+                    &mut self.combat.rng,
+                    ["Negative", "Unable", "Unable_to_comply"],
+                )),
+                1 => words.push(pick3(
+                    &mut self.combat.rng,
+                    [
+                        "I_ll_be_right_there",
+                        "I_got_it_Hold_on",
+                        "I_ll_be_right_there",
+                    ],
+                )),
+                2 => words.push(pick3(
+                    &mut self.combat.rng,
+                    ["You_re_all_clear", "Your_six_is_clear", "Your_six_is_clear"],
+                )),
+                _ => {
+                    // Half the time the place of the pilot covered first.
+                    if self.combat.rng.uniform() < 0.5 {
+                        if let Some(o) = t
+                            .squadron_place(1 + r)
+                            .and_then(|k| orders::place_word(k / 4, k % 4))
+                        {
+                            words.push(o.to_owned());
+                        }
+                    }
+                    words.push(pick3(
+                        &mut self.combat.rng,
+                        [
+                            "Roger_I_ve_got_you_covered",
+                            "Roger_I_m_right_with_you",
+                            "Copy_I_ll_cover_you",
+                        ],
+                    ));
+                }
+            }
+            said.push((c, v, words));
         }
         for (m, from, shout) in shouts {
             let who = 1 + m;

@@ -802,6 +802,17 @@ argument `AirGroup` always passes):
 - skills 2–3: `COVER_DRAG_AND_BAG` (74) with a spread of ±350 m, level with the leader, 100–300
   m behind it, or 10–100 m behind and 20 m below (by flying − skill = 0, 1, 2).
 
+In defence (`Pilot.setManeuverByTask`, task 4), a pilot with an enemy fighter within 300 m and
+behind it (in its heading's frame), whose wingman is not already after that fighter, asks for
+cover (`requestCoverFor`): a leader (of fighters, an even place; of others, one without a
+leader; and only fighters, or attack aircraft of skill 2+ on a plain waypoint) asks its wingman,
+and when that one declines the wingman's wingman, or with none at skill 2+ the nearest friendly
+AI fighter within 8 km; a pilot not leading asks that fighter at skill 2+. The pilot asked
+declines when an enemy fighter (not an attack aircraft or bomber) is on it within
+600 + 200 × skill m; otherwise it goes for the asking pilot's attacker (within 3 km of that
+pilot) with task attack and maneuver `ATTACK`, or finds the pilot clear. (The original also
+declines for transports; OpenIL2 does not mark transports.)
+
 A wingman already covering is left to it (`COVER`, 74, 76, or the catch-up 53 while its task
 is defending); 53 met in formation flying does not count.
 
