@@ -47,6 +47,72 @@ pub struct Theater {
     pub links: Vec<(String, Option<String>, Option<String>)>,
 }
 
+/// DGen's options from the install's `conf.ini`: every line not starting with `;` is searched
+/// for the option's name, wherever it stands (DGen reads them so).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Options {
+    /// `CampaignLength`: `=Long` 1, `=Medium` 2, `=Short` 5, `=VeryShort` 9 schedule dates
+    /// folded into each kept one; 0 (no such line, or another value) keeps them all.
+    pub length: usize,
+    /// `NoBadWeather`: cloud types above 3 become 3.
+    pub no_bad_weather: bool,
+}
+
+impl Options {
+    pub fn parse(conf: &str) -> Options {
+        let mut o = Options::default();
+        for l in conf.lines().filter(|l| !l.starts_with(';')) {
+            if l.contains("CampaignLength") {
+                o.length = if l.contains("=Long") {
+                    1
+                } else if l.contains("=Medium") {
+                    2
+                } else if l.contains("=Short") {
+                    5
+                } else if l.contains("=VeryShort") {
+                    9
+                } else {
+                    0
+                };
+            }
+            if l.contains("NoBadWeather") {
+                o.no_bad_weather = true;
+            }
+        }
+        o
+    }
+
+    pub fn read(root: &Path) -> Options {
+        Options::parse(&latin1(
+            &std::fs::read(root.join("conf.ini")).unwrap_or_default(),
+        ))
+    }
+}
+
+/// `CampaignLength`: DGen writes a condensed copy of the `[Schedule]` keeping dates 0, n + 1,
+/// 2(n + 1)…, each with the points of the dates since the last one kept (its own included);
+/// what is left after the last kept date goes on the last date.
+pub fn condense(schedule: &[(u32, i32)], n: usize) -> Vec<(u32, i32)> {
+    if n == 0 {
+        return schedule.to_vec();
+    }
+    let mut out = Vec::new();
+    let mut sum = 0;
+    for (i, &(d, p)) in schedule.iter().enumerate() {
+        sum += p;
+        if i % (n + 1) == 0 {
+            out.push((d, sum));
+            sum = 0;
+        }
+    }
+    if sum != 0 {
+        if let Some(&(d, _)) = schedule.last() {
+            out.push((d, sum));
+        }
+    }
+    out
+}
+
 fn latin1(d: &[u8]) -> String {
     d.iter().map(|&b| b as char).collect()
 }
@@ -145,6 +211,13 @@ pub fn load(root: &Path, name: &str) -> Result<Theater, String> {
     }
     if t.ops.is_empty() {
         return Err(format!("{name}: no operations"));
+    }
+    // DGen condenses European campaigns only (its Pacific branches skip it).
+    let pacific = t.ops.iter().any(|o| pacific_rule(&o.name).is_some());
+    let n = Options::read(root).length;
+    if !pacific && n > 0 {
+        t.schedule = condense(&t.schedule, n);
+        t.dates = t.schedule.iter().map(|s| s.0).collect();
     }
     Ok(t)
 }
@@ -802,7 +875,13 @@ fn season_map(map: &str, month: u32) -> (String, bool) {
 }
 
 /// DGen's time (hours), cloud type and cloud height.
-fn weather(map: &str, winter: bool, night: bool, rng: &mut Rng) -> (f64, u32, f64) {
+fn weather(
+    map: &str,
+    winter: bool,
+    night: bool,
+    no_bad_weather: bool,
+    rng: &mut Rng,
+) -> (f64, u32, f64) {
     let quarter = rng.below(4) as f64 * 0.25;
     let time = if night {
         rng.below(5) as f64 + quarter
@@ -827,6 +906,9 @@ fn weather(map: &str, winter: bool, night: bool, rng: &mut Rng) -> (f64, u32, f6
             break;
         }
         r -= n;
+    }
+    if no_bad_weather {
+        cloud = cloud.min(3);
     }
     let mut height = (rng.below(11) + 5) as f64 * 100.0;
     if map.contains("Hawaii") {
@@ -1862,7 +1944,8 @@ pub fn generate(
         let c = class.trim_start_matches("air.").to_ascii_uppercase();
         c.contains("TB_3") || c.contains("HE_111") && (date > 30000 || rng.below(2) == 1)
     };
-    let (time, cloud, cloud_height) = weather(&t.map, winter, night, &mut rng);
+    let no_bad = Options::read(w.root).no_bad_weather;
+    let (time, cloud, cloud_height) = weather(&t.map, winter, night, no_bad, &mut rng);
     let hour = time as usize;
     let mut m = String::new();
     m += &format!("[MAIN]\n  MAP {map_ini}\n  TIME {time:.2}\n  CloudType {cloud}\n  CloudHeight {cloud_height:.1}\n  army {}\n  playerNum 0\n  player {player_wing}\n", me + 1);
@@ -2197,6 +2280,38 @@ mod tests {
     }
 
     #[test]
+    fn options_and_condensing() {
+        let o = Options::parse("[DGen]\nHistoricalRanks=1\nCampaignLength=Medium\n");
+        assert_eq!(
+            o,
+            Options {
+                length: 2,
+                no_bad_weather: false
+            }
+        );
+        assert_eq!(Options::parse("CampaignLength=VeryShort").length, 9);
+        assert_eq!(Options::parse("CampaignLength = Long").length, 0);
+        assert!(Options::parse("NoBadWeather=0").no_bad_weather);
+        assert!(!Options::parse(";NoBadWeather").no_bad_weather);
+        let s: Vec<(u32, i32)> = (0..8).map(|i| (50217 + i, 10 * i as i32 + 1)).collect();
+        // Kept: dates 0, 3, 6; then what is left (date 7) on the last date.
+        assert_eq!(
+            condense(&s, 2),
+            vec![
+                (50217, 1),
+                (50220, 11 + 21 + 31),
+                (50223, 41 + 51 + 61),
+                (50224, 71)
+            ]
+        );
+        assert_eq!(condense(&s, 0), s);
+        let mut rng = Rng(3);
+        for _ in 0..200 {
+            assert!(weather("Kurland", false, false, true, &mut rng).1 <= 3);
+        }
+    }
+
+    #[test]
     fn map_time_and_weather() {
         assert_eq!(season_map("Moscow", 7), ("Moscow/sload.ini".into(), false));
         assert_eq!(season_map("Moscow", 12), ("Moscow/load.ini".into(), true));
@@ -2206,13 +2321,13 @@ mod tests {
         );
         let mut rng = Rng(7);
         for _ in 0..500 {
-            let (t, c, h) = weather("Smolensk", false, false, &mut rng);
+            let (t, c, h) = weather("Smolensk", false, false, false, &mut rng);
             assert!((5.0..=16.75).contains(&t) && c <= 6 && (500.0..=1500.0).contains(&h));
-            let (t, c, _) = weather("Moscow", true, false, &mut rng);
+            let (t, c, _) = weather("Moscow", true, false, false, &mut rng);
             assert!((7.0..=14.75).contains(&t) && c <= 5);
-            let (t, _, _) = weather("Smolensk", false, true, &mut rng);
+            let (t, _, _) = weather("Smolensk", false, true, false, &mut rng);
             assert!(t < 5.0);
-            assert_eq!(weather("Hawaii", false, false, &mut rng).1, 0);
+            assert_eq!(weather("Hawaii", false, false, false, &mut rng).1, 0);
         }
     }
 

@@ -317,8 +317,8 @@ The cloud type (0 clear to 6 thunderstorm) is drawn from a table of 40 for the m
 | Moscow, Berlin, Smolensk, summer | 12 | 14 | 8 | 2 | 2 | 1 | 1 |
 
 The cloud height is 500 to 1500 m in steps of 100. On Hawaii the sky is clear, with the cloud
-height at 1500 m. DGen also has an option, not ported, that caps the cloud type at 3, and a
-mode, not ported, that sets the time by the number of sorties flown that day.
+height at 1500 m. With the `NoBadWeather` option (below) cloud types above 3 become 3. DGen
+also has a mode, not ported, that sets the time by the number of sorties flown that day.
 
 ### Airfields
 The player's side flies from the player's base. The other side flies from its airfield
@@ -449,6 +449,26 @@ whose class `IsAirport`. Single ships remain targets of the "ships" kind.
 
 The dynamic campaign setup offers each theater's aircraft of the side, and the sorties flown and won
 are counted in `$XDG_DATA_HOME/openil2/dynamic.ini`.
+
+## DGen options
+DGen reads its options from the install's `conf.ini`: every line not starting with `;`, in any
+section, is searched for each option's name as plain text (so `NoBadWeather=0` turns that one
+on). The install's `[DGen]` section has `HistoricalRanks=1` and `CampaignLength=Medium`.
+- `CampaignLength`: with `=Long`, `=Medium`, `=Short` or `=VeryShort` in the line (exactly
+  so), DGen writes a condensed copy of the theater's `.DB` (`<Theater>Condensed.DB`) whose
+  `[Schedule]` keeps every second, third, sixth or tenth date (dates 0, n + 1, 2(n + 1)… for
+  n = 1, 2, 5, 9). Each kept date carries the points of the dates since the last one kept, its
+  own included, and what is left after the last kept date goes on the theater's last date, so
+  the front still moves the whole way in fewer dates. Another value keeps the schedule. DGen's
+  Pacific branches (Japanese, US and British navy, and the US, RAF and Dutch pilots of a Pacific
+  theater) do not condense; OpenIL2 skips it for theaters whose operations follow the Pacific
+  rules.
+- `NoBadWeather`: cloud types above 3 become 3.
+- Not ported: `PromotionRate`, `MissionDistance`, `SlowFire`, `RandomFlights`, `MaxFLAK`,
+  `MaxBomberSkill`, `CampaignDifficulty`, `CampaignAI`, `CampaignMissions`, `OperationVictory`,
+  `OperationDefeat`, `WarVictory`, `WarDefeat`, `NoActiveFrontline`, `NoAirfieldHighlight`,
+  `UseParkedPlanes`, `HistoricalRanks` (DGen's rank counts for replacements), `UseParachutes`,
+  `AirIntensity` and `GroundIntensity`.
 
 ## Front (dynamic campaigns)
 DGen moves the front by the theater's `[Schedule]`. Each line is a date and the day's points
