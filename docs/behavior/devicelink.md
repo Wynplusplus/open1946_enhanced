@@ -20,4 +20,18 @@ rate, altitude, compass heading, roll, pitch, fuel, load factor, shake 0, gear p
 It accepts 81–99 (power, flaps, aileron, elevator, rudder, brakes, propeller pitch, trims; −1…1),
 103 (engine on/off), 105 (WEP), 165 (gear), 173 (air brake), 175 (tail lock) and 181–189
 (weapons, `1` start, `0` stop). Stick axes set this way hold until the keyboard moves them.
-Camera, padlock, radio and the dedicated-server keys (1001+) are not answered.
+Camera, padlock and radio readings and the dedicated-server keys (1001+) are not answered.
+
+- **How the keys are numbered:** each key is twice the original's parameter number, plus one
+  for set. Those parameters name hot key commands (`ParameterMisc` and the like), and setting
+  one presses its command once.
+- **Commands OpenIL2 sets this way** (DeviceLink.txt lists them):
+  - the pilot's engine, gear, flap, hook, wing-fold, canopy, chocks and bomb-sight commands
+    (101–217, beyond the special cases above);
+  - the cockpit views, field-of-view steps, outside, padlock and follow views (301–399, and
+    447 `cockpitUp`);
+  - the misc commands: autopilot, eject, lights, smoke, map, chat, icons, mirror, the
+    network statistics, time compression, pause, time skip and mute (401–449).
+- **Key 6:** answers 1 for these keys.
+- **Commands OpenIL2 lacks:** setting one does nothing (manual gear, feathering, extinguisher,
+  supercharger stages, drop tanks, docking, gun pods, chocks, quick track, radio).

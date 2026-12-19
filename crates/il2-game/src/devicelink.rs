@@ -17,15 +17,149 @@ pub enum Command {
     PropPitch(f64),
     Trim(usize, f64),
     ToggleEngine,
-    /// Next magneto setting.
-    Magneto,
     ToggleWep,
     ToggleGear,
     ToggleAirbrake,
     ToggleTailLock,
     /// Trigger group (0..3) and whether to fire.
     Fire(usize, bool),
+    /// A hot key command pressed once, by name.
+    Hotkey(&'static str),
 }
+
+/// The set keys that press a hot key command once (the original's `ParameterMisc` and the like;
+/// the wire key is twice the original's parameter number, plus one).
+pub const HOTKEYS: &[(u32, &str)] = &[
+    (101, "AIRCRAFT_STABILIZER"),
+    (103, "AIRCRAFT_TOGGLE_ENGINE"),
+    (105, "Boost"),
+    (107, "MagnetoPlus"),
+    (109, "MagnetoMinus"),
+    (111, "CompressorPlus"),
+    (113, "CompressorMinus"),
+    (115, "EngineSelectAll"),
+    (117, "EngineSelectNone"),
+    (119, "EngineSelectLeft"),
+    (121, "EngineSelectRight"),
+    (123, "EngineSelect1"),
+    (125, "EngineSelect2"),
+    (127, "EngineSelect3"),
+    (129, "EngineSelect4"),
+    (131, "EngineSelect5"),
+    (133, "EngineSelect6"),
+    (135, "EngineSelect7"),
+    (137, "EngineSelect8"),
+    (139, "EngineToggleAll"),
+    (141, "EngineToggleLeft"),
+    (143, "EngineToggleRight"),
+    (145, "EngineToggle1"),
+    (147, "EngineToggle2"),
+    (149, "EngineToggle3"),
+    (151, "EngineToggle4"),
+    (153, "EngineToggle5"),
+    (155, "EngineToggle6"),
+    (157, "EngineToggle7"),
+    (159, "EngineToggle8"),
+    (161, "EngineExtinguisher"),
+    (163, "EngineFeather"),
+    (165, "Gear"),
+    (167, "AIRCRAFT_GEAR_UP_MANUAL"),
+    (169, "AIRCRAFT_GEAR_DOWN_MANUAL"),
+    (171, "Radiator"),
+    (173, "AIRCRAFT_TOGGLE_AIRBRAKE"),
+    (175, "AIRCRAFT_TAILWHEELLOCK"),
+    (177, "AIRCRAFT_DROP_TANKS"),
+    (179, "AIRCRAFT_DOCK_UNDOCK"),
+    (191, "GunPods"),
+    (193, "SIGHT_AUTO_ONOFF"),
+    (195, "SIGHT_DIST_PLUS"),
+    (197, "SIGHT_DIST_MINUS"),
+    (199, "SIGHT_SIDE_RIGHT"),
+    (201, "SIGHT_SIDE_LEFT"),
+    (203, "SIGHT_ALT_PLUS"),
+    (205, "SIGHT_ALT_MINUS"),
+    (207, "SIGHT_SPD_PLUS"),
+    (209, "SIGHT_SPD_MINUS"),
+    (211, "WINGFOLD"),
+    (213, "COCKPITDOOR"),
+    (215, "AIRCRAFT_CARRIERHOOK"),
+    (217, "AIRCRAFT_BRAKESHOE"),
+    (301, "changeCockpit"),
+    (303, "cockpitView0"),
+    (305, "cockpitView1"),
+    (307, "cockpitView2"),
+    (309, "cockpitView3"),
+    (311, "cockpitView4"),
+    (313, "cockpitView5"),
+    (315, "cockpitView6"),
+    (317, "cockpitView7"),
+    (319, "cockpitView8"),
+    (321, "cockpitView9"),
+    (323, "fov90"),
+    (325, "fov85"),
+    (327, "fov80"),
+    (329, "fov75"),
+    (331, "fov70"),
+    (333, "fov65"),
+    (335, "fov60"),
+    (337, "fov55"),
+    (339, "fov50"),
+    (341, "fov45"),
+    (343, "fov40"),
+    (345, "fov35"),
+    (347, "fov30"),
+    (349, "fovSwitch"),
+    (351, "fovInc"),
+    (353, "fovDec"),
+    (355, "CockpitView"),
+    (357, "CockpitShow"),
+    (359, "OutsideView"),
+    (361, "NextView"),
+    (363, "NextViewEnemy"),
+    (365, "OutsideViewFly"),
+    (367, "PadlockView"),
+    (369, "PadlockViewFriend"),
+    (371, "PadlockViewGround"),
+    (373, "PadlockViewFriendGround"),
+    (375, "PadlockViewNext"),
+    (377, "PadlockViewPrev"),
+    (379, "PadlockViewForward"),
+    (381, "ViewEnemyAir"),
+    (383, "ViewFriendAir"),
+    (385, "ViewEnemyDirectAir"),
+    (387, "ViewEnemyGround"),
+    (389, "ViewFriendGround"),
+    (391, "ViewEnemyDirectGround"),
+    (393, "OutsideViewFollow"),
+    (395, "NextViewFollow"),
+    (397, "NextViewEnemyFollow"),
+    (399, "cockpitAim"),
+    (401, "autopilot"),
+    (403, "autopilotAuto"),
+    (405, "ejectPilot"),
+    (407, "cockpitDim"),
+    (409, "cockpitLight"),
+    (411, "toggleNavLights"),
+    (413, "toggleLandingLight"),
+    (415, "toggleSmokes"),
+    (417, "pad"),
+    (419, "chat"),
+    (421, "onlineRating"),
+    (423, "showPositionHint"),
+    (425, "iconTypes"),
+    (427, "showMirror"),
+    (429, "quickSaveNetTrack"),
+    (431, "radioMuteKey"),
+    (433, "radioChannelSwitch"),
+    (435, "timeSpeedUp"),
+    (437, "timeSpeedNormal"),
+    (439, "timeSpeedDown"),
+    (441, "timeSpeedPause"),
+    (443, "onlineRatingPage"),
+    (445, "soundMuteKey"),
+    (447, "cockpitUp"),
+    (449, "timeSkip"),
+];
 
 /// What the client can read, gathered by the game each frame.
 pub struct Readings<'a> {
@@ -198,7 +332,8 @@ fn handle(data: &[u8], r: &Readings, commands: &mut Vec<Command>) -> Vec<String>
             6 => num(0).map(|k| {
                 vec![
                     (k as u32).to_string(),
-                    (SETS.contains(&(k as u32)) as u8).to_string(),
+                    ((SETS.contains(&(k as u32)) || HOTKEYS.iter().any(|h| h.0 == k as u32)) as u8)
+                        .to_string(),
                 ]
             }),
             20 => Some(one(r.time_of_day)),
@@ -270,7 +405,6 @@ fn handle(data: &[u8], r: &Readings, commands: &mut Vec<Command>) -> Vec<String>
             93 => axis(num(0)).map(Command::PropPitch),
             95 | 97 | 99 => axis(num(0)).map(|v| Command::Trim(((key - 95) / 2) as usize, v)),
             103 => Some(Command::ToggleEngine),
-            107 | 109 => Some(Command::Magneto),
             105 => Some(Command::ToggleWep),
             165 => Some(Command::ToggleGear),
             173 => Some(Command::ToggleAirbrake),
@@ -284,7 +418,10 @@ fn handle(data: &[u8], r: &Readings, commands: &mut Vec<Command>) -> Vec<String>
                 commands.push(Command::Fire(0, on));
                 Some(Command::Fire(1, on))
             }
-            _ => None,
+            _ => HOTKEYS
+                .iter()
+                .find(|h| h.0 == key)
+                .map(|h| Command::Hotkey(h.1)),
         };
         commands.extend(cmd);
     }
@@ -337,5 +474,38 @@ mod tests {
             ]
         );
         assert_eq!(cmds, vec![Command::Power(0.5), Command::Fire(0, true)]);
+        // Hot key commands by their set keys; key 6 reports them settable.
+        let mut cmds = Vec::new();
+        let a = handle(b"R/109/401/6\\323", &r, &mut cmds);
+        assert_eq!(a, vec!["/6\\323\\1".to_owned()]);
+        assert_eq!(
+            cmds,
+            vec![
+                Command::Hotkey("MagnetoMinus"),
+                Command::Hotkey("autopilot")
+            ]
+        );
+        // Every one names a command OpenIL2 has.
+        let lacking = [
+            "CompressorPlus",
+            "CompressorMinus",
+            "EngineExtinguisher",
+            "EngineFeather",
+            "AIRCRAFT_GEAR_UP_MANUAL",
+            "AIRCRAFT_GEAR_DOWN_MANUAL",
+            "AIRCRAFT_DROP_TANKS",
+            "AIRCRAFT_DOCK_UNDOCK",
+            "GunPods",
+            "AIRCRAFT_BRAKESHOE",
+            "quickSaveNetTrack",
+            "radioMuteKey",
+            "radioChannelSwitch",
+        ];
+        let missing: Vec<&str> = HOTKEYS
+            .iter()
+            .map(|h| h.1)
+            .filter(|n| !lacking.contains(n) && !crate::bindings::CMDS.iter().any(|c| c.name == *n))
+            .collect();
+        assert!(missing.is_empty(), "{missing:?}");
     }
 }

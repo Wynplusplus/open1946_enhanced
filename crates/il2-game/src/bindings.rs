@@ -56,9 +56,52 @@ pub fn is_named(env: &str) -> bool {
     env == "SnapView" || env == "HeadMove"
 }
 
-/// Commands sent by name (their group's, or the network statistics').
+/// Pilot commands sent by name, not by a canonical key (no spare key codes are left).
+pub const PILOT_NAMED: &[&str] = &[
+    "RudderLeft",
+    "RudderRight",
+    "AIRCRAFT_RUDDER_CENTRE",
+    "AIRCRAFT_TRIM_V_0",
+    "AIRCRAFT_TRIM_H_0",
+    "AIRCRAFT_TRIM_R_0",
+    "Step0",
+    "Step10",
+    "Step20",
+    "Step30",
+    "Step40",
+    "Step50",
+    "Step60",
+    "Step70",
+    "Step80",
+    "Step90",
+    "Step100",
+    "Mix0",
+    "Mix10",
+    "Mix20",
+    "Mix30",
+    "Mix40",
+    "Mix50",
+    "Mix60",
+    "Mix70",
+    "Mix80",
+    "Mix90",
+    "Mix100",
+    "MagnetoMinus",
+    "EngineSelect5",
+    "EngineSelect6",
+    "EngineSelect7",
+    "EngineSelect8",
+    "EngineToggle5",
+    "EngineToggle6",
+    "EngineToggle7",
+    "EngineToggle8",
+];
+
+/// Commands sent by name (their group's, the network statistics' and `PILOT_NAMED`).
 pub fn named(c: &Cmd) -> bool {
-    is_named(c.env) || c.name.starts_with("onlineRating")
+    is_named(c.env)
+        || c.name.starts_with("onlineRating")
+        || (c.env == "pilot" && PILOT_NAMED.contains(&c.name))
 }
 
 pub const ENVS: [(&str, &str); 9] = [
@@ -131,6 +174,44 @@ pub const CMDS: &[Cmd] = &[
     cmd!("pilot", "MixMinus20", KeyJ),
     // Unbound in the original's defaults, where M opens the map pad.
     cmd!("pilot", "MagnetoPlus", F30, []),
+    // Sent by name (`PILOT_NAMED`).
+    cmd!("pilot", "RudderLeft", Meta, []),
+    cmd!("pilot", "RudderRight", Meta, []),
+    cmd!("pilot", "AIRCRAFT_RUDDER_CENTRE", Meta, []),
+    cmd!("pilot", "AIRCRAFT_TRIM_V_0", Meta, []),
+    cmd!("pilot", "AIRCRAFT_TRIM_H_0", Meta, []),
+    cmd!("pilot", "AIRCRAFT_TRIM_R_0", Meta, []),
+    cmd!("pilot", "Step0", Meta, []),
+    cmd!("pilot", "Step10", Meta, []),
+    cmd!("pilot", "Step20", Meta, []),
+    cmd!("pilot", "Step30", Meta, []),
+    cmd!("pilot", "Step40", Meta, []),
+    cmd!("pilot", "Step50", Meta, []),
+    cmd!("pilot", "Step60", Meta, []),
+    cmd!("pilot", "Step70", Meta, []),
+    cmd!("pilot", "Step80", Meta, []),
+    cmd!("pilot", "Step90", Meta, []),
+    cmd!("pilot", "Step100", Meta, []),
+    cmd!("pilot", "Mix0", Meta, []),
+    cmd!("pilot", "Mix10", Meta, []),
+    cmd!("pilot", "Mix20", Meta, []),
+    cmd!("pilot", "Mix30", Meta, []),
+    cmd!("pilot", "Mix40", Meta, []),
+    cmd!("pilot", "Mix50", Meta, []),
+    cmd!("pilot", "Mix60", Meta, []),
+    cmd!("pilot", "Mix70", Meta, []),
+    cmd!("pilot", "Mix80", Meta, []),
+    cmd!("pilot", "Mix90", Meta, []),
+    cmd!("pilot", "Mix100", Meta, []),
+    cmd!("pilot", "MagnetoMinus", Meta, []),
+    cmd!("pilot", "EngineSelect5", Meta, []),
+    cmd!("pilot", "EngineSelect6", Meta, []),
+    cmd!("pilot", "EngineSelect7", Meta, []),
+    cmd!("pilot", "EngineSelect8", Meta, []),
+    cmd!("pilot", "EngineToggle5", Meta, []),
+    cmd!("pilot", "EngineToggle6", Meta, []),
+    cmd!("pilot", "EngineToggle7", Meta, []),
+    cmd!("pilot", "EngineToggle8", Meta, []),
     cmd!("pilot", "AIRCRAFT_FLAPS_NOTCH_UP", KeyV),
     cmd!("pilot", "AIRCRAFT_FLAPS_NOTCH_DOWN", KeyF),
     cmd!("pilot", "Gear", KeyG),

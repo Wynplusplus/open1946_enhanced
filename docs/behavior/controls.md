@@ -170,6 +170,22 @@ fire their groups as before, whatever is selected.
   as all are in the original), \` chat; OpenIL2's own commands: F4 mouse aim, F7 flight assist, Tab next
   weapon group, C free look, Backspace fly again.
 
+## More pilot commands (`AircraftHotKeys.doCmdPilot`)
+All are unbound by default, as in the original.
+- **`RudderLeft` / `RudderRight`:** full rudder while held; releasing centres it.
+- **`AIRCRAFT_RUDDER_CENTRE`:** centres the rudder.
+- **`AIRCRAFT_TRIM_V_0`, `_H_0`, `_R_0`:** put the elevator, aileron or rudder trim to zero,
+  if the aircraft has that trim.
+- **`Step0` … `Step100`:** set the propeller lever of the selected engines to 0–100 %. Only
+  under complex engine management, and not while the pitch is automatic.
+- **`Mix0` … `Mix100`:** set the mixture to 0–100 %, where 100 % is the normal mixture. Only
+  under complex engine management.
+- **`MagnetoMinus`:** steps the selected engines' magnetos down one (both → right → left →
+  off; the original's `getControlMagnetos() − 1`) and logs `MagnetoSetup<n>`. Only under
+  complex engine management.
+- **`EngineSelect5`–`8` and `EngineToggle5`–`8`:** as the engine 1–4 commands, for engines
+  past the fourth.
+
 ## Engine selection
 Multi-engined aircraft (`[Aircraft] Type`, the FM's `Scheme`, above 1) have a selection of the
 engines the pilot's engine controls act on (`EnginesInterface.bCurControl`), all at first. The

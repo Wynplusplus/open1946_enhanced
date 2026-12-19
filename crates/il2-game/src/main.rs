@@ -1815,6 +1815,8 @@ struct Game {
     head_keys: [bool; 6],
     /// The network statistics shown (`HUD.bDrawNetStat`), and their page.
     net_stat: Option<usize>,
+    /// `RudderLeft` / `RudderRight` held: full rudder (−1, 1), 0 none.
+    rudder_full: i8,
     /// `ScreenShot` pressed: this frame is saved (`ScrShot`); in a network game at most one
     /// every 10 s (real time). The format from Setup.
     grab: bool,
@@ -4432,6 +4434,9 @@ impl Game {
             i.throttle = (i.throttle - 0.5 * dt).max(0.0);
         }
         i.brakes = if k(KeyCode::KeyB) { 1.0 } else { 0.0 };
+        if self.rudder_full != 0 {
+            i.rudder = self.rudder_full as f64;
+        }
         let mut pad_keys: Option<Vec<KeyCode>> = None;
         let mut pad_look: Option<PadLook> = None;
         if let Some((j, _)) = self.joystick.as_mut().filter(|_| self.pad_mode) {
@@ -5486,6 +5491,112 @@ impl Game {
         }
     }
 
+    /// The pilot commands sent by name (`AircraftHotKeys.doCmdPilot`): full rudder while
+    /// held, rudder and trims to centre, propeller pitch and mixture to fixed settings,
+    /// magneto down a step, engines 5–8 selected or toggled.
+    fn pilot_command(&mut self, name: &str, down: bool) {
+        match (name, down) {
+            ("RudderLeft", true) => self.rudder_full = -1,
+            ("RudderRight", true) => self.rudder_full = 1,
+            ("RudderLeft" | "RudderRight", false) => {
+                self.rudder_full = 0;
+                self.inputs.rudder = 0.0;
+            }
+            (_, false) => {}
+            ("AIRCRAFT_RUDDER_CENTRE", _) => self.inputs.rudder = 0.0,
+            ("AIRCRAFT_TRIM_V_0" | "AIRCRAFT_TRIM_H_0" | "AIRCRAFT_TRIM_R_0", _) => {
+                let axis = match name {
+                    "AIRCRAFT_TRIM_H_0" => 0,
+                    "AIRCRAFT_TRIM_V_0" => 1,
+                    _ => 2,
+                };
+                if self.sim.ac.controls.trim[axis] {
+                    self.sim.trim_target[axis] = 0.0;
+                }
+            }
+            ("MagnetoMinus", _) => {
+                let complex = self.sim.complex_engine;
+                if let Some(m) = self.sim.first_selected().map(|e| e.magneto) {
+                    if complex && m > 0 {
+                        for ((p, st), _) in self
+                            .sim
+                            .ac
+                            .engines
+                            .iter()
+                            .zip(&mut self.sim.engines)
+                            .zip(&self.sim.selected)
+                            .filter(|(_, &s)| s)
+                        {
+                            st.set_magneto(p, m - 1);
+                        }
+                        self.log(&format!("MagnetoSetup{}", m - 1));
+                    }
+                }
+            }
+            _ if name.starts_with("Step") => {
+                // Only with complex engine management, and not while the pitch is automatic.
+                let v = name[4..].parse::<f64>().unwrap_or(100.0) / 100.0;
+                let manual = self
+                    .sim
+                    .first_selected()
+                    .is_some_and(|e| e.prop_manual.is_some());
+                if self.sim.complex_engine && manual {
+                    self.sim.set_prop(Some(v));
+                }
+            }
+            _ if name.starts_with("Mix") => {
+                // Mix100 is the normal mixture (1.0); the setting snaps to the engine's steps.
+                let v = name[3..].parse::<f64>().unwrap_or(100.0) / 100.0;
+                if self.sim.complex_engine {
+                    let cur = self.sim.first_selected().map_or(1.0, |e| e.mix);
+                    self.sim.change_mix(v - cur);
+                }
+            }
+            _ if name.starts_with("EngineSelect") || name.starts_with("EngineToggle") => {
+                let toggle = name.starts_with("EngineToggle");
+                let i = name[12..].parse::<usize>().unwrap_or(1) - 1;
+                if i >= self.sim.engines.len() {
+                    return;
+                }
+                if toggle {
+                    self.sim.selected[i] = !self.sim.selected[i];
+                    let on = self.sim.selected[i];
+                    self.log(&format!(
+                        "EngineSelect{}{}",
+                        i + 1,
+                        if on { "" } else { "OFF" }
+                    ));
+                } else {
+                    self.sim.selected.iter_mut().for_each(|s| *s = false);
+                    self.sim.selected[i] = true;
+                    self.log(&format!("EngineSelect{}", i + 1));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Presses and releases the command `name` once (DeviceLink's set keys): by its canonical
+    /// key, or by name for the commands sent so.
+    fn press_command(&mut self, name: &str) {
+        let Some(c) = bindings::CMDS.iter().find(|c| c.name == name) else {
+            return;
+        };
+        if bindings::named(c) {
+            for down in [true, false] {
+                match c.env {
+                    "pilot" => self.pilot_command(c.name, down),
+                    "HeadMove" => self.head_move_key(c.name, down),
+                    "misc" => self.net_stat_key(c.name, down),
+                    _ => self.snap_key(c.name, down),
+                }
+            }
+        } else {
+            self.press_key(c.canon);
+            self.release_key(c.canon);
+        }
+    }
+
     /// `onlineRating` held shows the network statistics, `onlineRatingPage` turns their page.
     fn net_stat_key(&mut self, name: &str, down: bool) {
         match (name, down) {
@@ -5722,6 +5833,7 @@ impl Game {
             wep: self.inputs.wep,
             tail_lock: self.inputs.tail_lock,
         };
+        let mut hotkeys = Vec::new();
         for c in dl.poll(&r) {
             use devicelink::Command as C;
             let i = &mut self.inputs;
@@ -5739,12 +5851,15 @@ impl Game {
                     .sim
                     .toggle_engines(self.sim.on_ground && self.sim.vel.length() < 1.0),
                 C::ToggleWep => i.wep = !i.wep,
-                C::Magneto => self.sim.cycle_magneto(),
                 C::ToggleGear => i.gear = if i.gear > 0.5 { 0.0 } else { 1.0 },
                 C::ToggleAirbrake => i.airbrake = if i.airbrake > 0.5 { 0.0 } else { 1.0 },
                 C::ToggleTailLock => i.tail_lock = !i.tail_lock,
                 C::Fire(g, on) => self.dl_fire[g.min(3)] = on,
+                C::Hotkey(name) => hotkeys.push(name),
             }
+        }
+        for name in hotkeys {
+            self.press_command(name);
         }
         // Stick axes set over DeviceLink hold until the keyboard moves them.
         let k = |c: KeyCode| self.keys.contains(&c);
@@ -6172,7 +6287,9 @@ impl Game {
                         .map_or("", |x| x.name);
                     for (at, down) in [(t, true), (t + 0.5, false)] {
                         if self.clock >= at && self.clock - dt < at {
-                            if c.starts_with("onlineRating") {
+                            if bindings::PILOT_NAMED.contains(&c) {
+                                self.pilot_command(c, down);
+                            } else if c.starts_with("onlineRating") {
                                 self.net_stat_key(c, down);
                             } else if c.starts_with("Head_") {
                                 self.head_move_key(c, down);
@@ -7658,6 +7775,12 @@ impl ApplicationHandler for Game {
                 if let PhysicalKey::Code(c) = event.physical_key {
                     let down = event.state == ElementState::Pressed;
                     match self.bind.named_of(c) {
+                        Some(("pilot", name)) => {
+                            if !event.repeat {
+                                self.pilot_command(name, down);
+                            }
+                            return;
+                        }
                         Some(("misc", name)) if self.net.is_some() => {
                             if !event.repeat {
                                 self.net_stat_key(name, down);
@@ -9915,6 +10038,7 @@ fn main() {
         head_to: None,
         head_keys: [false; 6],
         net_stat: None,
+        rudder_full: 0,
         grab: false,
         last_grab: None,
         screenshot_type: setup::Setup::load(&menu::data_dir()).screenshot_type,
