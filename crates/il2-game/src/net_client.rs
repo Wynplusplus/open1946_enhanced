@@ -74,6 +74,11 @@ pub struct Client {
     /// The mission's actor ids as the server gave them (`3` messages).
     actor_ids: Vec<u16>,
     actor_set: HashSet<u16>,
+    /// Messages to mission actors not yet read; the game has paired the actors; the
+    /// `[Buildings]` manager's id.
+    actor_msgs: Vec<(u16, Vec<u8>)>,
+    bound: bool,
+    houses_id: Option<u16>,
 }
 
 impl Client {
@@ -182,6 +187,9 @@ impl Client {
             scores: HashMap::new(),
             actor_ids: Vec::new(),
             actor_set: HashSet::new(),
+            actor_msgs: Vec::new(),
+            bound: false,
+            houses_id: None,
         };
         say!(
             c,
@@ -298,28 +306,10 @@ impl Client {
                         body: m.body,
                     });
                 } else if self.actor_set.contains(&id) {
-                    // A mission actor's death (`68`, the killer referenced) or state on
-                    // joining (`73`, a short: dead when positive).
-                    match m.body.first() {
-                        Some(68) => {
-                            let r = if m.body.len() >= 3 {
-                                let n = m.body.len();
-                                u16::from_be_bytes([m.body[n - 2], m.body[n - 1]])
-                            } else {
-                                0
-                            };
-                            let by = if r & 0x8000 != 0 { r & 0x7fff } else { 0 };
-                            say!(self, "ground object {id} destroyed by {by}");
-                            self.events.push(GameEvent::GroundDead { id, by });
-                        }
-                        Some(73)
-                            if m.body.len() >= 3
-                                && i16::from_be_bytes([m.body[1], m.body[2]]) > 0 =>
-                        {
-                            say!(self, "ground object {id} already destroyed");
-                            self.events.push(GameEvent::GroundDead { id, by: 0 });
-                        }
-                        _ => {}
+                    // Mission actors' news waits until the game has paired the actors.
+                    self.actor_msgs.push((id, m.body));
+                    if self.bound {
+                        self.actor_news();
                     }
                 } else if self.users.contains_key(&id)
                     && matches!(
@@ -357,6 +347,60 @@ impl Client {
                 self.events.push(GameEvent::ToOwn(m.body));
             }
             o => say!(self, "guaranteed {o:#06x}: {}", hex(&m.body)),
+        }
+    }
+
+    /// Reads the mission actors' news: house deaths and house states (`HouseManager`), deaths
+    /// of statics and guns (`68`, the killer referenced) and their states on joining (`73`, a
+    /// short: dead when positive).
+    fn actor_news(&mut self) {
+        let ref_at = |b: &[u8]| {
+            let n = b.len();
+            if n >= 3 {
+                u16::from_be_bytes([b[n - 2], b[n - 1]])
+            } else {
+                0
+            }
+        };
+        for (id, body) in std::mem::take(&mut self.actor_msgs) {
+            if Some(id) == self.houses_id {
+                if body.len() == 10 {
+                    // A block of 64 houses: the alive bits.
+                    let block = u16::from_be_bytes([body[0], body[1]]) as u32;
+                    let mask = i64::from_be_bytes(body[2..10].try_into().unwrap());
+                    say!(self, "houses {}…: alive bits {mask:#018x}", block * 64);
+                    for k in 0..64 {
+                        if mask & (1 << k) == 0 {
+                            self.events.push(GameEvent::HouseDead {
+                                n: block * 64 + k,
+                                by: 0,
+                            });
+                        }
+                    }
+                } else if body.len() >= 6 {
+                    let n = u32::from_be_bytes([body[0], body[1], body[2], body[3]]);
+                    let r = ref_at(&body);
+                    say!(self, "house {n} destroyed by {}", r & 0x7fff);
+                    self.events.push(GameEvent::HouseDead {
+                        n,
+                        by: if r & 0x8000 != 0 { r & 0x7fff } else { 0 },
+                    });
+                }
+                continue;
+            }
+            match body.first() {
+                Some(68) => {
+                    let r = ref_at(&body);
+                    let by = if r & 0x8000 != 0 { r & 0x7fff } else { 0 };
+                    say!(self, "ground object {id} destroyed by {by}");
+                    self.events.push(GameEvent::GroundDead { id, by });
+                }
+                Some(73) if body.len() >= 3 && i16::from_be_bytes([body[1], body[2]]) > 0 => {
+                    say!(self, "ground object {id} already destroyed");
+                    self.events.push(GameEvent::GroundDead { id, by: 0 });
+                }
+                _ => {}
+            }
         }
     }
 
@@ -532,6 +576,19 @@ impl Client {
 }
 
 impl Link for Client {
+    fn bind_actors(&mut self, houses: Option<u16>) {
+        self.houses_id = houses;
+        self.bound = true;
+        self.actor_news();
+    }
+    fn house_death(&mut self, n: u32) {
+        let Some(hid) = self.houses_id else { return };
+        // The killer must be named, or the others ignore it: our aircraft.
+        let Some(own) = self.own else { return };
+        let mut body = n.to_be_bytes().to_vec();
+        body.extend_from_slice(&(own | 0x8000).to_be_bytes());
+        self.ch.send_guaranteed(hid, body);
+    }
     fn actor_ids(&self) -> Vec<u16> {
         self.actor_ids.clone()
     }

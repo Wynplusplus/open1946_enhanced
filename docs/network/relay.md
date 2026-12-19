@@ -117,8 +117,25 @@ a mirror. Their deaths:
   units (destructible) but not the moving columns, whose movement it doesn't replicate, and no
   gun fires (the master's `70`/`84` are not ported). A unit it destroys dies at once instead
   of waiting for the master. Respawns (`82`) are left to each machine's own respawn timer.
-  Columns, ships, bridges and houses are not shared yet. Test hook:
+  Columns, ships and bridges are not shared yet. Test hook:
   `IL2_NET_KILL_GROUND=k,t` destroys the k-th shared object at t s as if we had.
+
+## Houses (`HouseManager`)
+The mission's `[Buildings]` are one actor, numbering its houses in line order with plates left
+out (from 0). It has no master: whichever machine destroys a house kills it at once and
+tells the others.
+- **A house destroyed:** guaranteed, the house's number (4, int) and the killer (one
+  reference). A message without a killer is ignored. A machine that receives one for a house
+  still standing kills it and passes the message on to every channel but the one it came
+  from (the server thus relays it).
+- **A machine that joins** gets, for each block of 64 houses whose state differs from the
+  mission's (a `[Buildings]` line's flag 0 is a house destroyed from the start): the block
+  number (2, short) and the 64 houses' alive bits (8, long; house `64·block + k` is bit `k`).
+  The two messages are told apart by length (more than 4 bytes plus a reference: a block).
+- OpenIL2 shares house deaths both ways; it names its own aircraft as the killer, so it
+  sends nothing for a house it destroys while not flying. Messages to the mission's actors
+  that arrive before the game has loaded are kept until it has. Test hook:
+  `IL2_NET_KILL_HOUSE=n,t` destroys mission house n at t s.
 
 ## Statistics (`NetUser`, `NetUserStat`)
 A record (big-endian): eight ints (missions, sorties, take-offs, landings, ditchings,

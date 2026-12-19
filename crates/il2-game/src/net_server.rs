@@ -105,6 +105,11 @@ pub enum GameEvent {
         id: u16,
         by: u16,
     },
+    /// Mission house `n` (`[Buildings]` lines but plates, counted from 0) was destroyed.
+    HouseDead {
+        n: u32,
+        by: u16,
+    },
 }
 
 /// The owner of the game's own objects in the relay.
@@ -233,6 +238,11 @@ pub struct Server {
     /// seed).
     ground_kinds: HashMap<u16, UnitKind>,
     dead_ground: HashMap<u16, i16>,
+    /// The `[Buildings]` manager's id, its houses' starting states (alive), and the houses
+    /// destroyed since.
+    houses_id: Option<u16>,
+    houses_init: Vec<bool>,
+    dead_houses: std::collections::BTreeSet<u32>,
     /// Our own statistics (the host's user).
     own_stat: UserStat,
     own_cur: UserStat,
@@ -305,6 +315,11 @@ impl Server {
                 _ => None,
             })
             .collect();
+        let houses_id = plan
+            .iter()
+            .zip(&actor_ids)
+            .find(|(e, _)| matches!(e, crate::net_actors::Entry::Houses))
+            .map(|(_, &id)| id);
         let born = born_places(&file);
         let m = il2_formats::mission::Mission::parse(text.as_bytes());
         let spots = crate::net_actors::first_static(vfs, &format!("maps/{}", m.map))
@@ -334,6 +349,14 @@ impl Server {
             own_stay: -1,
             ground_kinds,
             dead_ground: HashMap::new(),
+            houses_id,
+            houses_init: m
+                .buildings
+                .iter()
+                .filter(|b| !b.class.starts_with("Plate"))
+                .map(|b| b.flag != 0)
+                .collect(),
+            dead_houses: std::collections::BTreeSet::new(),
             own_stat: UserStat::default(),
             own_cur: UserStat::default(),
             own_flying: false,
@@ -763,6 +786,15 @@ impl Server {
             }
             return;
         }
+        // A house destroyed (`HouseManager`): its number, the killer; passed on to the others.
+        if Some(m.obj) == self.houses_id {
+            if m.body.len() == 6 {
+                let n = u32::from_be_bytes([m.body[0], m.body[1], m.body[2], m.body[3]]);
+                let by = ref_at_end(&m.body).map_or(0, |r| self.relay.global(cid, r));
+                self.house_death(n, by, Some(cid));
+            }
+            return;
+        }
         // A death request for a static (`100`, the killer referenced; StationaryGeneric).
         if self.ground_kinds.contains_key(&m.obj) {
             if m.body.first() == Some(&100) {
@@ -780,6 +812,15 @@ impl Server {
                     self.clients[i].loaded = true;
                     let out = self.relay.catch_up(self.clients[i].peer());
                     self.send(out);
+                    // The houses' states where they differ from the mission's (`fullUpdateChannel`):
+                    // block number (2) and 64 alive bits (8).
+                    if let Some(hid) = self.houses_id {
+                        for (block, mask) in self.house_blocks() {
+                            let mut body = (block as u16).to_be_bytes().to_vec();
+                            body.extend_from_slice(&mask.to_be_bytes());
+                            self.clients[i].ch.send_guaranteed(hid | 0x8000, body);
+                        }
+                    }
                     // The ground objects already destroyed (`netFirstUpdate`: `73`).
                     let dead: Vec<(u16, i16)> =
                         self.dead_ground.iter().map(|(&k, &v)| (k, v)).collect();
@@ -939,6 +980,62 @@ fn ground_body(kind_byte: u8, kind: UnitKind, seed: i16, by: Option<u16>) -> Vec
 }
 
 impl Server {
+    /// The house blocks whose alive bits differ from the mission's, with their bits.
+    fn house_blocks(&self) -> Vec<(usize, i64)> {
+        let n = self.houses_init.len();
+        (0..n / 64 + 1)
+            .filter_map(|b| {
+                let mut now = 0i64;
+                let mut init = 0i64;
+                for k in 0..64 {
+                    let i = b * 64 + k;
+                    if i >= n {
+                        break;
+                    }
+                    if self.houses_init[i] {
+                        init |= 1 << k;
+                        if !self.dead_houses.contains(&(i as u32)) {
+                            now |= 1 << k;
+                        }
+                    }
+                }
+                (now != init).then_some((b, now))
+            })
+            .collect()
+    }
+
+    /// House `n` destroyed by aircraft `by` (global id), heard from client `from` (or our own
+    /// game): passed on to every other machine once.
+    fn house_death(&mut self, n: u32, by: u16, from: Option<ClientId>) {
+        let Some(hid) = self.houses_id else { return };
+        if n as usize >= self.houses_init.len() || !self.dead_houses.insert(n) {
+            return;
+        }
+        say!(self, "house {n} destroyed by {by}");
+        let to: Vec<ClientId> = self
+            .clients
+            .iter()
+            .filter(|c| c.loaded && Some(c.id) != from)
+            .map(|c| c.id)
+            .collect();
+        let out = to
+            .into_iter()
+            .map(|to| {
+                let mut body = n.to_be_bytes().to_vec();
+                body.extend_from_slice(&self.relay.local(to, by).to_be_bytes());
+                Out::Guaranteed {
+                    to,
+                    obj: hid | 0x8000,
+                    body,
+                }
+            })
+            .collect();
+        self.send(out);
+        if from.is_some() {
+            self.events.push(GameEvent::HouseDead { n, by });
+        }
+    }
+
     /// A static or gun destroyed (by the aircraft `by`, global id, 0 for none): we are its
     /// master; everyone is told (`send_DeathCommand`) and the game hears of it.
     fn ground_death(&mut self, id: u16, by: u16) {
@@ -1089,6 +1186,10 @@ pub trait Link {
     fn actor_ids(&self) -> Vec<u16>;
     /// We destroyed mission actor `id` (a static or a gun).
     fn ground_death(&mut self, id: u16, kind: UnitKind);
+    /// We destroyed mission house `n`.
+    fn house_death(&mut self, n: u32);
+    /// The game has paired the mission's actors; the `[Buildings]` manager is `houses`.
+    fn bind_actors(&mut self, _houses: Option<u16>) {}
 }
 
 impl Link for Server {
@@ -1100,6 +1201,10 @@ impl Link for Server {
     }
     fn actor_ids(&self) -> Vec<u16> {
         self.mission.actor_ids.clone()
+    }
+    fn house_death(&mut self, n: u32) {
+        let by = if self.own_flying { self.own_gid() } else { 0 };
+        Server::house_death(self, n, by, None);
     }
     fn ground_death(&mut self, id: u16, _kind: UnitKind) {
         let by = if self.own_flying { self.own_gid() } else { 0 };

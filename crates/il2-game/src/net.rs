@@ -211,6 +211,8 @@ pub enum Event {
     Credit(Credit),
     /// Co-op: ground unit (column, unit) destroyed, by pilot `from` (0 the host's side).
     GroundDead(u32, usize, usize),
+    /// Mission house `n` destroyed elsewhere (original protocol).
+    HouseDead(u32),
 }
 
 /// A kill the host credits to a client pilot (`Tally::credit` as the client sees it).
@@ -1066,6 +1068,7 @@ impl Net {
                     }
                 }
                 GameEvent::Message(m) => events.push(Event::Message(m)),
+                GameEvent::HouseDead { n, .. } => events.push(Event::HouseDead(n)),
                 GameEvent::GroundDead { id, by } => {
                     let cu = match &self.role {
                         Role::Original(o) => o.ground_rev.get(&id).copied(),
@@ -1429,6 +1432,13 @@ impl Net {
         }
     }
 
+    /// We destroyed mission house `n` (original protocol).
+    pub fn house_dead(&mut self, n: u32) {
+        if let Role::Original(o) = &mut self.role {
+            o.server.house_death(n);
+        }
+    }
+
     /// The statics and guns shared over the original protocol (column, unit), in id order.
     pub fn shared_ground(&self) -> Vec<(usize, usize)> {
         match &self.role {
@@ -1448,14 +1458,16 @@ impl Net {
         &mut self,
         vfs: &Vfs,
         text: &str,
-        ground: &crate::ground::Ground,
+        ground: Option<&crate::ground::Ground>,
         field: &il2_formats::map::HeightField,
     ) {
         let Role::Original(o) = &mut self.role else {
             return;
         };
         use il2_formats::ntrk_play::UnitKind;
-        let kinds: Vec<UnitKind> = ground.actors.iter().map(|a| a.0).collect();
+        let kinds: Vec<UnitKind> = ground
+            .map(|g| g.actors.iter().map(|a| a.0).collect())
+            .unwrap_or_default();
         let plan = crate::net_actors::plan(vfs, text, &kinds, &|x, y| field.is_water(x, y));
         let ids = o.server.actor_ids();
         if ids.len() != plan.len() {
@@ -1464,8 +1476,16 @@ impl Net {
                 ids.len(),
                 plan.len()
             );
+            o.server.bind_actors(None);
             return;
         }
+        let houses = plan
+            .iter()
+            .zip(&ids)
+            .find(|(e, _)| matches!(e, crate::net_actors::Entry::Houses))
+            .map(|(_, &id)| id);
+        o.server.bind_actors(houses);
+        let Some(ground) = ground else { return };
         let mut k = 0;
         for (e, &id) in plan.iter().zip(&ids) {
             if let crate::net_actors::Entry::Unit(kind) = e {

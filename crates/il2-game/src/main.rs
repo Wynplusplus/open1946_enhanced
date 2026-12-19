@@ -1802,6 +1802,10 @@ struct Game {
     ordnance_specs:
         std::collections::HashMap<String, Option<std::sync::Arc<weapons::OrdnanceSpec>>>,
     clock: f64,
+    /// Original-protocol houses: how much of the kill log was looked at, and the objects the
+    /// others destroyed.
+    houses_seen: usize,
+    remote_houses: std::collections::HashSet<usize>,
     /// Leave after this many seconds (automated runs).
     quit_after: Option<f64>,
     objectives: objectives::Tracker,
@@ -4906,6 +4910,42 @@ impl Game {
     /// Multiplayer: messages in (damage to us, others' rounds, news), our state out.
     fn net_step(&mut self) {
         let Some(net) = self.net.as_mut() else { return };
+        // Tests (`IL2_NET_KILL_HOUSE=n,t`): at t s we destroy mission house n.
+        if let Some((n, t)) = std::env::var("IL2_NET_KILL_HOUSE").ok().and_then(|v| {
+            let (n, t) = v.split_once(',')?;
+            Some((n.parse::<usize>().ok()?, t.parse::<f64>().ok()?))
+        }) {
+            static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if self.clock >= t && !DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                if let Some(&Some(o)) = self.view.objects.mission_houses.get(n) {
+                    eprintln!("test: destroying mission house {n}");
+                    self.view.objects.kill(o);
+                }
+            }
+        }
+        // Mission houses destroyed here since the last look: told to the others (original
+        // protocol; the ones the others destroyed are not told back).
+        if net.original_role().is_some() {
+            let killed = &self.view.objects.killed;
+            if self.houses_seen < killed.len() {
+                let new: Vec<usize> = killed[self.houses_seen..].to_vec();
+                self.houses_seen = killed.len();
+                for o in new {
+                    if self.remote_houses.remove(&o) {
+                        continue;
+                    }
+                    if let Some(n) = self
+                        .view
+                        .objects
+                        .mission_houses
+                        .iter()
+                        .position(|&h| h == Some(o))
+                    {
+                        net.house_dead(n as u32);
+                    }
+                }
+            }
+        }
         // Tests (`IL2_NET_KILL_GROUND=k,t`): at t s we destroy the k-th shared ground object.
         if let Some((k, t)) = std::env::var("IL2_NET_KILL_GROUND").ok().and_then(|v| {
             let (k, t) = v.split_once(',')?;
@@ -4969,6 +5009,12 @@ impl Game {
                         },
                     );
                     eprintln!("net: kill credited by the host");
+                }
+                net::Event::HouseDead(n) => {
+                    if let Some(&Some(o)) = self.view.objects.mission_houses.get(n as usize) {
+                        self.remote_houses.insert(o);
+                        self.view.objects.kill(o);
+                    }
                 }
                 net::Event::GroundDead(who, col, unit) => {
                     if let Some(g) = self.ground.as_mut() {
@@ -9772,8 +9818,8 @@ fn main() {
     let mut columns = mission
         .as_ref()
         .filter(|m| {
-            (!args.no_ai && !m.chiefs.is_empty())
-                || ((!args.no_ai || original_mp) && ground::has_stationary_units(m))
+            let any = !m.chiefs.is_empty() || ground::has_stationary_units(m);
+            (original_mp && any) || (!args.no_ai && any)
         })
         .map(|m| {
             let mut g = ground::Ground::from_mission(
@@ -9794,13 +9840,11 @@ fn main() {
             g.no_respawn();
         }
     }
-    // Over the original protocol: the statics and guns shared with the other machines.
-    if let (Some(n), Some(g), Some(path)) =
-        (net_conn.as_mut(), columns.as_ref(), args.mission.as_ref())
-    {
+    // Over the original protocol: the houses, statics and guns shared with the other machines.
+    if let (Some(n), Some(path)) = (net_conn.as_mut(), args.mission.as_ref()) {
         if n.original_role().is_some() {
             if let Some(d) = vfs.read(path).ok().or_else(|| std::fs::read(path).ok()) {
-                n.bind_ground(&vfs, &String::from_utf8_lossy(&d), g, &field);
+                n.bind_ground(&vfs, &String::from_utf8_lossy(&d), columns.as_ref(), &field);
             }
         }
     }
@@ -10845,6 +10889,8 @@ fn main() {
         head_to: None,
         head_keys: [false; 6],
         net_stat: None,
+        houses_seen: 0,
+        remote_houses: Default::default(),
         rudder_full: 0,
         grab: false,
         last_grab: None,

@@ -156,8 +156,18 @@ pub fn add_mission(
     }
     for h in &m.buildings {
         let full = format!("com.maddox.il2.objects.buildings.{}", h.class);
+        // Houses are numbered for the network (`HouseManager`): plates are not houses.
+        let is_house = !h.class.starts_with("Plate");
+        if is_house {
+            b.mission_houses.push(None);
+        }
         match b.house_class(statics_ini, &full, h.flag != 0, true) {
-            Some((c, stand, profile)) => b.place_destructible(c, h.x, h.y, -h.yaw, stand, profile),
+            Some((c, stand, profile)) => {
+                if is_house && h.flag != 0 {
+                    *b.mission_houses.last_mut().unwrap() = Some(b.next_index());
+                }
+                b.place_destructible(c, h.x, h.y, -h.yaw, stand, profile)
+            }
             // A destroyed house without a `MeshDead` is not drawn by the runtime either.
             None if h.flag == 0 && b.house_class(statics_ini, &full, true, true).is_some() => {}
             None => skipped.push(full),

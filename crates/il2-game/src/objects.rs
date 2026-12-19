@@ -95,6 +95,8 @@ pub struct MapObjects {
     pub collapses: Vec<(DVec3, DVec3, f64)>,
     /// The map's house blocks: key -> the object of each house in order.
     blocks: HashMap<u32, Vec<Option<usize>>>,
+    /// The mission's houses (`[Buildings]` lines but plates, in order): their objects.
+    pub mission_houses: Vec<Option<usize>>,
 }
 
 /// Per-class placement rules from `static.ini`.
@@ -351,6 +353,8 @@ pub struct Builder<'a> {
     blocks: HashMap<u32, Vec<Option<usize>>>,
     pub skipped: Vec<String>,
     pub season: String,
+    /// The mission's houses (`[Buildings]` lines but plates, in order): their objects.
+    pub mission_houses: Vec<Option<usize>>,
 }
 
 impl<'a> Builder<'a> {
@@ -369,6 +373,7 @@ impl<'a> Builder<'a> {
             blocks: HashMap::new(),
             skipped: Vec::new(),
             season: season.to_owned(),
+            mission_houses: Vec::new(),
         }
     }
 
@@ -457,6 +462,11 @@ impl<'a> Builder<'a> {
             profile,
             alive: true,
         });
+    }
+
+    /// The index the next placed object gets (until `finish` reorders them).
+    pub fn next_index(&self) -> usize {
+        self.objects.len()
     }
 
     /// Adds a map's `.static` houses, plates and bridges.
@@ -683,6 +693,10 @@ impl<'a> Builder<'a> {
                 *o = new_index[*o];
             }
         }
+        let mut mission_houses = self.mission_houses;
+        for o in mission_houses.iter_mut().flatten() {
+            *o = new_index[*o];
+        }
         let mut blocks = self.blocks;
         for slots in blocks.values_mut() {
             for o in slots.iter_mut().flatten() {
@@ -725,6 +739,7 @@ impl<'a> Builder<'a> {
             bridge_of,
             collapses: Vec::new(),
             blocks,
+            mission_houses,
         }
     }
 }
