@@ -120,6 +120,15 @@ fn placed(f: &SectFile, sect: &str) -> Vec<Placed> {
         .collect()
 }
 
+/// The kinds of `[RespawnTime]`, in `Mission::respawn` order.
+pub const RESPAWN_KINDS: [&str; 5] = [
+    "Bigship",
+    "Ship",
+    "Aeroanchored",
+    "Artillery",
+    "Searchlight",
+];
+
 #[derive(Clone, Debug)]
 pub struct Mission {
     pub stationary: Vec<Placed>,
@@ -136,6 +145,11 @@ pub struct Mission {
     pub cloud_height: f64,
     /// `[MAIN] ShipHP` (0.001–100, 1 without it): big ships' hit points scale.
     pub ship_hp: f64,
+    /// A dogfight: the mission has born places (`[BornPlace]`).
+    pub dogfight: bool,
+    /// `[RespawnTime]` (s, 20–1 000 000, 1800 without it) of destroyed objects in dogfights:
+    /// Bigship, Ship, Aeroanchored, Artillery, Searchlight (`Mission.respawnTime`).
+    pub respawn: [f64; 5],
     /// `[WEATHER]` WindDirection (degrees it blows from), WindSpeed (m/s at 10 m), Gust and
     /// Turbulence, when given (the runtime derives the missing ones from the clouds).
     pub wind: [Option<f64>; 4],
@@ -236,6 +250,14 @@ impl Mission {
                 .map(f64::from)
                 .filter(|v| (0.001..=100.0).contains(v))
                 .unwrap_or(1.0),
+            dogfight: f
+                .section_ci("BornPlace")
+                .is_some_and(|s| !s.entries.is_empty()),
+            respawn: RESPAWN_KINDS.map(|k| {
+                f.section_ci("RespawnTime")
+                    .and_then(|s| s.get_ci(k).and_then(atof))
+                    .map_or(1800.0, |v| f64::from(v).clamp(20.0, 1_000_000.0))
+            }),
             wind: ["WindDirection", "WindSpeed", "Gust", "Turbulence"].map(|k| {
                 f.section_ci("WEATHER")
                     .and_then(|s| s.get_ci(k).and_then(atof))

@@ -7325,6 +7325,12 @@ fn main() {
         .map(|m| {
             ground::Ground::from_mission(&vfs, &fms, m, &field, &objects::season(&vfs, &args.map))
         });
+    if args.play.is_some() {
+        // Tracks bring their own deaths and respawns.
+        if let Some(g) = columns.as_mut() {
+            g.no_respawn();
+        }
+    }
     let units_in_ground = columns.is_some();
     let mut batteries = Vec::new();
     // Co-op clients: the host's guns do the shooting.

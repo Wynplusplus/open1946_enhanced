@@ -50,6 +50,23 @@ struct UnitClass {
     tgt: u8,
 }
 
+/// The `[RespawnTime]` kind of a static's class (`Mission::respawn` index): big ships 0, small
+/// ships 1, balloons 2, guns 3, searchlights 4 (the classes that call `Mission.respawnTime`).
+fn respawn_kind(class: &str, big_ship: bool) -> Option<usize> {
+    let c = class.to_ascii_lowercase();
+    if c.starts_with("ships.") {
+        Some(if big_ship { 0 } else { 1 })
+    } else if c.starts_with("vehicles.aeronautics.") {
+        Some(2)
+    } else if c.starts_with("vehicles.artillery.") {
+        Some(3)
+    } else if c.starts_with("vehicles.lights.") {
+        Some(4)
+    } else {
+        None
+    }
+}
+
 /// Ground target kinds (the `Tgt*` interfaces) for the radio's Ground Targets orders.
 pub const TGT_TANK: u8 = 1;
 pub const TGT_FLAK: u8 = 2;
@@ -202,6 +219,8 @@ pub struct Unit {
     /// been credited.
     hit_by: Option<usize>,
     credited: bool,
+    /// Dogfights: the ground clock (s) at which it comes back after being destroyed.
+    respawn_at: Option<f64>,
 }
 
 pub struct Column {
@@ -215,6 +234,9 @@ pub struct Column {
     pub units: Vec<Unit>,
     /// A mission's `[NStationary]` object: one unit that never moves.
     pub fixed: bool,
+    /// Dogfights: seconds before a destroyed static comes back (`Mission.respawnTime` of its
+    /// kind); none in other missions and for vehicles that are not guns, lights or balloons.
+    respawn: Option<f64>,
     /// Seconds left in the spread-out formation an enemy brought on (`curState` 1), and how
     /// far the units have spread into it (0 single file … 1).
     alert: f64,
@@ -442,6 +464,7 @@ impl Ground {
                         ship: ShipState::default(),
                         hit_by: None,
                         credited: false,
+                        respawn_at: None,
                     });
                 }
             }
@@ -461,6 +484,7 @@ impl Ground {
                 wait_left: 0.0,
                 units,
                 fixed: false,
+                respawn: None,
                 alert: 0.0,
                 spread: 0.0,
                 pass: None,
@@ -527,8 +551,14 @@ impl Ground {
                     ship: ShipState::default(),
                     hit_by: None,
                     credited: false,
+                    respawn_at: None,
                 }],
                 fixed: true,
+                respawn: m
+                    .dogfight
+                    .then(|| respawn_kind(&st.class, !g.classes[i].parts.is_empty()))
+                    .flatten()
+                    .map(|k| m.respawn[k]),
                 alert: 0.0,
                 spread: 0.0,
                 pass: None,
@@ -735,6 +765,7 @@ impl Ground {
 
     /// Moves every column along its road.
     pub fn step(&mut self, field: &HeightField, bridges: Option<&dyn Bridges>, dt: f64) {
+        self.respawn_statics();
         self.step_routes(field, bridges, dt);
         // Track playback: units on recorded paths go where the recording sent them.
         let clock = self.clock;
@@ -1719,6 +1750,41 @@ impl Ground {
         out
     }
 
+    /// No static comes back (track playback).
+    pub fn no_respawn(&mut self) {
+        for c in &mut self.columns {
+            c.respawn = None;
+        }
+    }
+
+    /// Dogfights: a destroyed gun, light, balloon or ship static comes back, whole, after its
+    /// kind's respawn time × 1…1.2 (`send_DeathCommand`, the respawn in `Move.tick`).
+    fn respawn_statics(&mut self) {
+        let clock = self.clock;
+        for (ci, col) in self.columns.iter_mut().enumerate() {
+            let Some(t) = col.respawn else { continue };
+            for u in &mut col.units {
+                if u.alive {
+                    continue;
+                }
+                match u.respawn_at {
+                    None => {
+                        let mut rng = crate::weapons::Rng::new(clock.to_bits() ^ ci as u64);
+                        u.respawn_at = Some(clock + rng.range(t, t * 1.2));
+                    }
+                    Some(at) if clock >= at && u.credited => {
+                        u.alive = true;
+                        u.ship = ShipState::default();
+                        u.hit_by = None;
+                        u.credited = false;
+                        u.respawn_at = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     /// Co-op: another machine destroyed unit (column, unit), `by` whom (see `hit_by`); a unit
     /// already dead stays as it is.
     pub fn destroy_remote(&mut self, col: usize, unit: usize, by: Option<usize>) {
@@ -2442,5 +2508,69 @@ mod formation_tests {
                 (10.0, 10.0)
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod respawn_tests {
+    use super::*;
+
+    #[test]
+    fn kinds() {
+        assert_eq!(
+            respawn_kind("vehicles.artillery.Artillery$Flak18_88mm", false),
+            Some(3)
+        );
+        assert_eq!(
+            respawn_kind("vehicles.lights.Searchlight$SL_ManualBlue", false),
+            Some(4)
+        );
+        assert_eq!(
+            respawn_kind("ships.Ship$Destroyer_USSR_Type7", true),
+            Some(0)
+        );
+        assert_eq!(respawn_kind("ships.Ship$Tral", false), Some(1));
+        assert_eq!(respawn_kind("vehicles.cars.Car$GAZ_M1", false), None);
+    }
+
+    /// In a dogfight a destroyed gun comes back after its respawn time × 1…1.2; in other
+    /// missions it stays down.
+    #[test]
+    fn gun_comes_back_in_dogfights() {
+        let Ok(root) = std::env::var("IL2_ROOT") else {
+            return;
+        };
+        let vfs = il2_vfs::Vfs::open_install(root).unwrap();
+        let fms = il2_data::FlightModels::open(&vfs).unwrap();
+        let field = HeightField::from_raw(4, 4, &[0; 16]);
+        for dogfight in [true, false] {
+            let born = if dogfight {
+                "[BornPlace]\n  1 1000 100 100\n"
+            } else {
+                ""
+            };
+            let text = format!(
+                "[MAIN]\n  MAP Kiev/load.ini\n[NStationary]\n  1_Static vehicles.artillery.\
+                 Artillery$Flak18_88mm 1 50 50 0 0 0 1 0\n[RespawnTime]\n  Artillery 30\n{born}"
+            );
+            let m = Mission::parse(text.as_bytes());
+            assert_eq!((m.dogfight, m.respawn[3]), (dogfight, 30.0));
+            let mut g = Ground::from_mission(&vfs, &fms, &m, &field, "summer");
+            assert_eq!(g.columns.len(), 1);
+            g.destroy(Victim::Unit(0, 0));
+            g.take_deaths();
+            let mut back = None;
+            for k in 0..800 {
+                g.step(&field, None, 0.1);
+                if g.columns[0].units[0].alive {
+                    back = Some(k as f64 * 0.1);
+                    break;
+                }
+            }
+            match back {
+                Some(t) => assert!(dogfight && (29.0..=36.5).contains(&t), "{t}"),
+                None => assert!(!dogfight),
+            }
+        }
     }
 }

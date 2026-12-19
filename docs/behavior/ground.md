@@ -31,6 +31,14 @@ below). The rest is OpenIL2's own:
 - Blasts: TNT received (the realistic bomb-sight falloff, `damage.md`, radius 3 m) above
   `40·PanzerBodyTop` kg (at least 0.08 kg) destroys a vehicle.
 - Wrecks stay where they were lost, sunk a little and tilted. The rest of the column drives on.
+- Respawn (`Mission.respawnTime`, the guns' `send_DeathCommand` and `Move.tick`): in a dogfight
+  (a mission with `[BornPlace]`) a destroyed `[NStationary]` gun (`vehicles.artillery`),
+  searchlight (`vehicles.lights`), balloon (`vehicles.aeronautics`) or ship (`ships`, big ships
+  with parts as Bigship, the rest as Ship) comes back whole where it stood after its kind's
+  `[RespawnTime]` (seconds, 1800 when missing, 20–1 000 000) × a random 1–1.2. Other statics,
+  columns, and everything in other missions stay destroyed; track playback leaves respawns to
+  the track. Over the original protocol the runtime's master sends the respawn as message 82;
+  OpenIL2 does not replicate ground objects there (`docs/roadmap.md`).
 
 ## Column formations (`ChiefGround`)
 A vehicle column moves at its slowest live unit's `SpeedAverage` (`groupSpeed`), or the

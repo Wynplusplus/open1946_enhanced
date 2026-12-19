@@ -415,11 +415,12 @@ impl Editor {
         self.dirty = true;
     }
 
-    /// Respawn time of a kind of object (`[RespawnTime]`, seconds), if set.
-    fn respawn(&self, kind: &str) -> Option<u32> {
+    /// Respawn time of a kind of object (`[RespawnTime]`, seconds; 1800 without it).
+    fn respawn(&self, kind: &str) -> u32 {
         self.doc
             .get("RespawnTime", kind)
             .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(1800)
     }
 
     /// Changes born place `i`, keeping what follows the position on its line.
@@ -2241,19 +2242,29 @@ impl Menu {
             *cy += self.elh() + 8.0;
             for kind in RESPAWN_KINDS {
                 let t = e.respawn(kind);
-                let label = t.map_or("never".to_owned(), |t| format!("{} min", t / 60));
-                let s = self.stepper(x, *cy, w, kind, &label);
-                if s != 0 {
-                    let m = (t.unwrap_or(0) / 60) as i32 + s * 5;
-                    if m <= 0 {
-                        let sec = e.doc.section_mut("RespawnTime");
-                        sec.entries.retain(|(k, _)| k != kind);
-                        if sec.entries.is_empty() {
-                            e.doc.remove_section("RespawnTime");
-                        }
-                    } else {
-                        e.doc
-                            .set("RespawnTime", kind, (m.min(600) * 60).to_string());
+                let label = if t % 60 == 0 {
+                    format!("{} min", t / 60)
+                } else {
+                    format!("{t} s")
+                };
+                let st = self.stepper(x, *cy, w, kind, &label);
+                if st != 0 {
+                    // 5-minute steps from 1 minute up to 1000 hours; the original builder
+                    // writes all five kinds.
+                    let m = ((t / 60) as i32 + st * 5).clamp(1, 60_000);
+                    let m = if st < 0 && t / 60 <= 5 { 1 } else { m };
+                    let all: Vec<u32> = RESPAWN_KINDS
+                        .iter()
+                        .map(|k| {
+                            if *k == kind {
+                                m as u32 * 60
+                            } else {
+                                e.respawn(k)
+                            }
+                        })
+                        .collect();
+                    for (k, v) in RESPAWN_KINDS.iter().zip(all) {
+                        e.doc.set("RespawnTime", k, v.to_string());
                     }
                     e.dirty = true;
                 }

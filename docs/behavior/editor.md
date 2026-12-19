@@ -63,8 +63,8 @@ pixel, its parking spots.
   from 0 on saving): Front marker places one of the side where clicked; the selected one can
   change side or be deleted; drawn as diamonds in the side's colour; the briefing map draws the
   front from them. And the respawn times of destroyed objects in dogfights (`[RespawnTime]`:
-  Bigship, Ship, Aeroanchored, Artillery, Searchlight, in seconds), in 5-minute steps up to 10
-  hours, "never" removing the line.
+  Bigship, Ship, Aeroanchored, Artillery, Searchlight, in seconds; 30 minutes when missing), in
+  5-minute steps from 1 minute; a change writes all five, as the original builder does.
 
 ## Saving and flying
 Save writes `Missions/Builder/<name>.mis` and its briefing `<name>.properties` (`Name`,
