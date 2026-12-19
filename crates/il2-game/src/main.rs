@@ -1759,6 +1759,12 @@ struct Game {
     auto_autopilot: bool,
     /// `cockpitUp`: the pilot's head raised over the open canopy (`HookPilot.bUp`).
     head_up: bool,
+    /// The keyboard views (`HookKeys`): pan mode (else snap), the snap keys held (azimuth sum
+    /// and count, tangage sum and count), and where the head is turning to (`_Azimut`,
+    /// `_Tangage`, degrees, azimuth positive to the right).
+    pan_view: bool,
+    snaps: (i32, i32, i32, i32),
+    head_to: Option<(f64, f64)>,
     /// The speed bar's G warning blink (`cnt`, `timeLoadLimit`).
     g_blink: (u32, f64),
     /// `OrdinanceView`: the camera follows the player's latest bomb or rocket.
@@ -2316,6 +2322,7 @@ impl Game {
         }
         if self.padlock_forward && !lost {
             self.head = (0.0, 0.0);
+            self.head_to = None;
             self.padlock = Some((i, 0.0));
             return;
         }
@@ -2330,6 +2337,7 @@ impl Game {
         if out > 4.0 {
             self.padlock = None;
             self.head = (0.0, 0.0);
+            self.head_to = None;
         } else {
             self.padlock = Some((i, out));
         }
@@ -3882,6 +3890,32 @@ impl Game {
                 st.save(&dir);
                 return false;
             }
+            KeyCode::Numpad1
+            | KeyCode::Numpad2
+            | KeyCode::Numpad3
+            | KeyCode::Numpad4
+            | KeyCode::Numpad5
+            | KeyCode::Numpad6
+            | KeyCode::Numpad7
+            | KeyCode::Numpad8
+            | KeyCode::Numpad9 => {
+                // The pan views (`HookKeys.panSet`), in pan mode.
+                if self.pan_view {
+                    let (a, t) = match code {
+                        KeyCode::Numpad5 => (0, 0),
+                        KeyCode::Numpad8 => (0, 1),
+                        KeyCode::Numpad2 => (0, -1),
+                        KeyCode::Numpad4 => (-1, 0),
+                        KeyCode::Numpad6 => (1, 0),
+                        KeyCode::Numpad7 => (-1, 1),
+                        KeyCode::Numpad9 => (1, 1),
+                        KeyCode::Numpad1 => (-1, -1),
+                        _ => (1, -1),
+                    };
+                    self.pan_set(a, t);
+                }
+                return false;
+            }
             KeyCode::Meta => {
                 // `StationaryCameraView`: the next static camera the side may use, by name
                 // (`StaticCamera_<n>` sorted as text), from the first.
@@ -3954,6 +3988,7 @@ impl Game {
                 self.orbit = None;
                 self.in_cockpit = true;
                 self.head = (0.0, 0.0);
+                self.head_to = None;
             }
             KeyCode::F2 | KeyCode::F3 | KeyCode::F8 if !self.view_allowed(code) => {
                 self.hud
@@ -4091,6 +4126,7 @@ impl Game {
             KeyCode::F31 | KeyCode::F32 | KeyCode::F33 | KeyCode::F34 | KeyCode::F35 => {
                 if code != KeyCode::F32 && self.padlock.take().is_some() {
                     self.head = (0.0, 0.0);
+                    self.head_to = None;
                 } else if !self.difficulty.has(difficulty::Flag::NoPadlock) && self.in_cockpit {
                     // (friend, ground): F31 enemy aircraft, F33 friend aircraft, F34 enemy
                     // ground, F35 friend ground; F32 the next of the same kind.
@@ -4265,6 +4301,7 @@ impl Game {
         let moved = dx != 0.0 || dy != 0.0;
         if look.recenter {
             self.head = (0.0, 0.0);
+            self.head_to = None;
             self.orbit = None;
             self.free_look = None;
             return;
@@ -4292,6 +4329,7 @@ impl Game {
             None if cockpit => {
                 self.head.0 = (self.head.0 - dx).clamp(-2.6, 2.6);
                 self.head.1 = (self.head.1 - dy).clamp(-0.6, 1.4);
+                self.head_to = None;
             }
             None => self.orbit = Some((std::f64::consts::PI + dx, 0.25, 25.0)),
         }
@@ -5282,6 +5320,110 @@ impl Game {
         true
     }
 
+    /// The pilot's head limits (`CockpitPilot`: steps 45°/30°, ±145°, −60°…90°).
+    const HEAD_STEP: (f64, f64) = (45.0, 30.0);
+    const HEAD_MAX_AZ: f64 = 145.0;
+    const HEAD_TAN: (f64, f64) = (-60.0, 90.0);
+
+    /// Where the head looks now, as the original's azimuth (right) and tangage, degrees.
+    fn head_degrees(&self) -> (f64, f64) {
+        (-self.head.0.to_degrees(), self.head.1.to_degrees())
+    }
+
+    /// Whether the keyboard views act: the pilot's cockpit, no padlock.
+    fn head_keys_on(&self) -> bool {
+        self.in_cockpit
+            && self.orbit.is_none()
+            && self.view_target == 0
+            && self.station == 0
+            && self.padlock.is_none()
+    }
+
+    /// `HookPilot.panSet`: steps from where the head is going (none: straight ahead).
+    fn pan_set(&mut self, a: i32, t: i32) {
+        if !self.head_keys_on() {
+            return;
+        }
+        let (step_a, step_t) = Self::HEAD_STEP;
+        let (mut az, mut tan) = self.head_to.unwrap_or_else(|| self.head_degrees());
+        if a == 0 && t == 0 {
+            (az, tan) = (0.0, 0.0);
+        }
+        // At a limit, first back onto the step grid.
+        if az == -Self::HEAD_MAX_AZ {
+            let mut n = (az / step_a) as i32;
+            if (-az) % step_a > 0.01 * step_a {
+                n -= 1;
+            }
+            az = n as f64 * step_a;
+        } else if az == Self::HEAD_MAX_AZ {
+            let mut n = (az / step_a) as i32;
+            if az % step_a > 0.01 * step_a {
+                n += 1;
+            }
+            az = n as f64 * step_a;
+        }
+        az = (az + a as f64 * step_a).clamp(-Self::HEAD_MAX_AZ, Self::HEAD_MAX_AZ);
+        tan = (tan + t as f64 * step_t).clamp(Self::HEAD_TAN.0, Self::HEAD_TAN.1);
+        self.head_to = Some((az, tan));
+    }
+
+    /// The snap views (`HookKeys.snapSet`): while keys are held the head looks at their mean
+    /// direction (45° per azimuth unit, 44° per tangage unit; 10 leaves that axis alone).
+    fn snap_key(&mut self, name: &str, down: bool) {
+        if name == "SnapPanSwitch" {
+            if down {
+                // `setMode`: the other mode, the held snaps forgotten.
+                self.pan_view = !self.pan_view;
+                self.snaps = (0, 0, 0, 0);
+                self.head_to = None;
+            }
+            return;
+        }
+        let Some((a, t)) = name
+            .strip_prefix("Snap_")
+            .and_then(|r| r.split_once('_'))
+            .map(|(a, t)| {
+                let n = |s: &str| {
+                    s.strip_prefix('m').map_or_else(
+                        || s.parse::<i32>().unwrap_or(0),
+                        |v| -v.parse::<i32>().unwrap_or(0),
+                    )
+                };
+                (n(a), n(t))
+            })
+        else {
+            return;
+        };
+        // `Snap_0_2` and `Snap_0_m2` turn only the tangage.
+        let a = if t.abs() == 2 && a == 0 { 10 } else { a };
+        let s = if down { 1 } else { -1 };
+        if a != 10 {
+            self.snaps.0 += s * a;
+            self.snaps.1 += s;
+        }
+        self.snaps.2 += s * t;
+        self.snaps.3 += s;
+        let (sa, na, st, nt) = self.snaps;
+        let az = if na > 0 { sa as f64 / na as f64 } else { 0.0 };
+        let tan = if nt > 0 { st as f64 / nt as f64 } else { 0.0 };
+        if self.head_keys_on() {
+            self.head_to = Some((45.0 * az, 44.0 * tan));
+        }
+    }
+
+    /// Turns the head toward its keyboard target at `HookView.koofSpeed` (6°/30 ms, 200°/s).
+    fn turn_head(&mut self, dt: f64) {
+        let Some((az, tan)) = self.head_to else {
+            return;
+        };
+        let step = 200.0 * dt;
+        let (ca, ct) = self.head_degrees();
+        let towards = |cur: f64, to: f64| cur + (to - cur).clamp(-step, step);
+        let (na, nt) = (towards(ca, az), towards(ct, tan));
+        self.head = ((-na).to_radians(), nt.to_radians());
+    }
+
     fn switch_station(&mut self, n: usize) {
         if n > self.assets.stations.len()
             || self.sim.structure.destroyed
@@ -5726,6 +5868,11 @@ impl Game {
         if self.padlock.is_some() {
             let dt = self.last.elapsed().as_secs_f64().min(0.1);
             self.padlock_step(dt);
+        }
+        // The keyboard views turn the head in real time (`Time.currentReal`).
+        {
+            let dt = self.last.elapsed().as_secs_f64().min(0.1);
+            self.turn_head(dt);
         }
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f64().min(0.25) * self.time_scale;
@@ -7230,6 +7377,15 @@ impl ApplicationHandler for Game {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                // Snap mode: the snap views' keys first (`HookKeys`).
+                if let PhysicalKey::Code(c) = event.physical_key {
+                    if let Some(name) = self.bind.snap_of(c) {
+                        if (!self.pan_view || name == "SnapPanSwitch") && !event.repeat {
+                            self.snap_key(name, event.state == ElementState::Pressed);
+                            return;
+                        }
+                    }
+                }
                 // The key pressed stands for its command's canonical key (bindings.rs).
                 let code = match event.physical_key {
                     PhysicalKey::Code(c) => self.bind.translate(c),
@@ -7306,6 +7462,7 @@ impl ApplicationHandler for Game {
                         // Looking around: the head turns up to 150° either side.
                         self.head.0 = (self.head.0 - dx).clamp(-2.6, 2.6);
                         self.head.1 = (self.head.1 - dy).clamp(-0.6, 1.4);
+                        self.head_to = None;
                     }
                 }
                 self.cursor = Some((position.x, position.y));
@@ -9455,6 +9612,9 @@ fn main() {
         draw_speed: 1,
         view_mirror: 2,
         head_up: false,
+        pan_view: true,
+        snaps: (0, 0, 0, 0),
+        head_to: None,
         auto_autopilot: setup::Setup::load(&menu::data_dir()).auto_autopilot,
         status_panel: args.status_panel,
         g_blink: (0, 0.0),

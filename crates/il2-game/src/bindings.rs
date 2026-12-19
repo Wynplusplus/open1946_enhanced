@@ -50,9 +50,11 @@ macro_rules! cmd {
 }
 
 /// The key groups in screen order, with the section label keys of `i18n/controls`.
-pub const ENVS: [(&str, &str); 6] = [
+pub const ENVS: [(&str, &str); 8] = [
     ("pilot", "pilot"),
     ("aircraftView", "aircraftView"),
+    ("SnapView", "SnapView"),
+    ("PanView", "PanView"),
     ("misc", "misc"),
     ("orders", "orders"),
     ("timeCompression", "timeCompression"),
@@ -166,6 +168,42 @@ pub const CMDS: &[Cmd] = &[
     cmd!("aircraftView", "fov40", IntlYen, []),
     cmd!("aircraftView", "fov35", NumpadEqual, []),
     cmd!("aircraftView", "fov30", ContextMenu, []),
+    // The pan views (`HookKeys` "PanView"): the numpad keys are their own canonical keys.
+    cmd!("PanView", "PanReset", Numpad5),
+    cmd!("PanView", "PanUp", Numpad8),
+    cmd!("PanView", "PanDown", Numpad2),
+    cmd!("PanView", "PanLeft2", Numpad4),
+    cmd!("PanView", "PanRight2", Numpad6),
+    cmd!("PanView", "PanLeft", Numpad7),
+    cmd!("PanView", "PanRight", Numpad9),
+    cmd!("PanView", "PanLeft3", Numpad1),
+    cmd!("PanView", "PanRight3", Numpad3),
+    // The snap views ("SnapView"): in their own table (`Bindings::snap_of`), used in snap
+    // mode; their canonical key is never sent.
+    cmd!("SnapView", "SnapPanSwitch", Meta, []),
+    cmd!("SnapView", "Snap_0_0", Meta, [Numpad8]),
+    cmd!("SnapView", "Snap_0_1", Meta, []),
+    cmd!("SnapView", "Snap_0_m1", Meta, []),
+    cmd!("SnapView", "Snap_m1_0", Meta, [Numpad7]),
+    cmd!("SnapView", "Snap_1_0", Meta, [Numpad9]),
+    cmd!("SnapView", "Snap_m1_1", Meta, []),
+    cmd!("SnapView", "Snap_1_1", Meta, []),
+    cmd!("SnapView", "Snap_m1_m1", Meta, []),
+    cmd!("SnapView", "Snap_1_m1", Meta, []),
+    cmd!("SnapView", "Snap_m3_0", Meta, [Numpad1]),
+    cmd!("SnapView", "Snap_3_0", Meta, [Numpad3]),
+    cmd!("SnapView", "Snap_m3_1", Meta, []),
+    cmd!("SnapView", "Snap_3_1", Meta, []),
+    cmd!("SnapView", "Snap_m3_m1", Meta, []),
+    cmd!("SnapView", "Snap_3_m1", Meta, []),
+    cmd!("SnapView", "Snap_0_2", Meta, [Numpad5]),
+    cmd!("SnapView", "Snap_m2_2", Meta, []),
+    cmd!("SnapView", "Snap_2_2", Meta, []),
+    cmd!("SnapView", "Snap_0_m2", Meta, [Numpad2]),
+    cmd!("SnapView", "Snap_m2_m2", Meta, []),
+    cmd!("SnapView", "Snap_2_m2", Meta, []),
+    cmd!("SnapView", "Snap_m2_0", Meta, [Numpad4]),
+    cmd!("SnapView", "Snap_2_0", Meta, [Numpad6]),
     cmd!("aircraftView", "fovSwitch", Eject, []),
     cmd!("aircraftView", "fovInc", Sleep, []),
     cmd!("aircraftView", "fovDec", WakeUp, []),
@@ -388,6 +426,8 @@ pub fn key_from_name(n: &str) -> Option<KeyCode> {
 pub struct Bindings {
     pub keys: Vec<Vec<KeyCode>>,
     map: HashMap<KeyCode, usize>,
+    /// The snap view commands' keys, apart: they share keys with the pan views.
+    snap: HashMap<KeyCode, usize>,
 }
 
 impl Default for Bindings {
@@ -395,6 +435,7 @@ impl Default for Bindings {
         let mut b = Bindings {
             keys: CMDS.iter().map(|c| c.defaults.to_vec()).collect(),
             map: HashMap::new(),
+            snap: HashMap::new(),
         };
         b.rebuild();
         b
@@ -404,11 +445,22 @@ impl Default for Bindings {
 impl Bindings {
     fn rebuild(&mut self) {
         self.map.clear();
+        self.snap.clear();
         for (i, ks) in self.keys.iter().enumerate() {
+            let m = if CMDS[i].env == "SnapView" {
+                &mut self.snap
+            } else {
+                &mut self.map
+            };
             for k in ks {
-                self.map.insert(*k, i);
+                m.insert(*k, i);
             }
         }
+    }
+
+    /// The snap view command `k` is bound to (`SnapPanSwitch` and `Snap_…`).
+    pub fn snap_of(&self, k: KeyCode) -> Option<&'static str> {
+        self.snap.get(&k).map(|&i| CMDS[i].name)
     }
 
     /// The canonical key of the command `k` is bound to; Escape is always itself.
@@ -431,7 +483,12 @@ impl Bindings {
         if self.keys[i].contains(&k) {
             self.keys[i] = vec![k];
         } else {
-            if let Some(j) = self.command_of(k) {
+            let other = if CMDS[i].env == "SnapView" {
+                self.snap.get(&k).copied()
+            } else {
+                self.command_of(k)
+            };
+            if let Some(j) = other {
                 self.keys[j].retain(|&x| x != k);
             }
             let ks = &mut self.keys[i];
@@ -538,7 +595,19 @@ mod tests {
         let mut b = Bindings::default();
         // Every canonical key is unique, and the defaults translate to themselves.
         for (i, c) in CMDS.iter().enumerate() {
-            assert!(CMDS[..i].iter().all(|d| d.canon != c.canon), "{}", c.name);
+            if c.env == "SnapView" {
+                for k in c.defaults {
+                    assert_eq!(b.snap_of(*k), Some(c.name));
+                }
+                continue;
+            }
+            assert!(
+                CMDS[..i]
+                    .iter()
+                    .all(|d| d.env == "SnapView" || d.canon != c.canon),
+                "{}",
+                c.name
+            );
             for k in c.defaults {
                 assert_eq!(b.translate(*k), Some(c.canon));
             }
@@ -546,7 +615,8 @@ mod tests {
         assert_eq!(b.translate(KeyCode::Equal), Some(KeyCode::PageUp));
         assert_eq!(b.translate(KeyCode::Escape), Some(KeyCode::Escape));
         assert_eq!(b.translate(KeyCode::KeyX), Some(KeyCode::KeyX));
-        assert_eq!(b.translate(KeyCode::Numpad5), None);
+        assert_eq!(b.translate(KeyCode::Numpad5), Some(KeyCode::Numpad5));
+        assert_eq!(b.snap_of(KeyCode::Numpad5), Some("Snap_0_2"));
         // Gear onto H: H leaves the mixture, G stays with the gear as its second key.
         let gear = CMDS.iter().position(|c| c.name == "Gear").unwrap();
         let mix = CMDS.iter().position(|c| c.name == "MixPlus20").unwrap();

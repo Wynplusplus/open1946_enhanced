@@ -98,6 +98,29 @@ OpenIL2:
 - **Reset:** entering a cockpit lowers the head (`focusEnter`).
 - **Key:** unbound.
 
+## Keyboard views (`HookKeys`, `HookPilot.snapSet`, `panSet`)
+Two sets of commands share the numpad: the pan views (on at the start, `bPanView`) and the snap
+views. `SnapPanSwitch` (unbound in OpenIL2; F9 in the original, where OpenIL2 has
+`cockpitAim`) changes between them. Each change forgets the held snaps and looks ahead.
+- **Pan views:** each press moves the head's target one step from where it was going.
+  - The steps are 45° in azimuth and 30° in tangage. The head is held within ±145° and
+    −60°…90° (`CockpitPilot`'s defaults).
+  - At an azimuth limit the target first goes back onto the step grid.
+  - `PanReset` (numpad 5) looks ahead.
+  - The keys: `PanUp` 8, `PanDown` 2, `PanLeft2` 4, `PanRight2` 6, and the diagonal ones
+    `PanLeft` 7 and `PanRight` 9 (up), `PanLeft3` 1 and `PanRight3` 3 (down).
+- **Snap views (`Snap_<a>_<t>`, `m` for minus):** while held, the head looks at the mean of
+  the held keys' directions; with none held it looks ahead.
+  - 45° per azimuth unit and 44° per tangage unit. `Snap_0_2` and `Snap_0_m2` leave the
+    azimuth to the other keys held.
+  - Defaults: 8 ahead, 7/9 front left/right, 4/6 left/right, 1/3 back left/right, 5 up,
+    2 down.
+- **Turning:** the head turns toward the target at `HookView.koofSpeed` (6) per 30 ms of
+  real time, 200°/s.
+- **When they act:** not while padlocked, and in OpenIL2 only in the pilot's cockpit. The
+  original also turns the gunner's and the outside view.
+- **Mouse look:** moving the mouse takes the head from the keys' target.
+
 ## Speed bar (`HUD.renderSpeed`, `showPositionHint`)
 - **What it shows:** the player's heading, altitude and indicated airspeed, bottom left, 5 px
   from the edges, one line each with the heading lowest. Font: the HUD's (`TTFont.font[1]`,
