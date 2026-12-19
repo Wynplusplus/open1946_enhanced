@@ -395,6 +395,16 @@ fn look_camera(
     (proj * view.as_mat4(), eye)
 }
 
+/// Following a bomb or rocket (`OrdinanceView`): 15 m behind it along its path and 3 m up.
+fn ordnance_camera(at: DVec3, vel: DVec3, field: &HeightField, aspect: f32) -> (Mat4, DVec3) {
+    let dir = vel.normalize_or(DVec3::X);
+    let mut eye = at - dir * 15.0 + DVec3::Z * 3.0;
+    eye.z = eye.z.max(field.height_at(eye.x, eye.y) + 1.5);
+    let view = DMat4::look_at_rh(DVec3::ZERO, at - eye, DVec3::Z);
+    let proj = Mat4::perspective_rh(55f32.to_radians(), aspect, 0.3, 150_000.0);
+    (proj * view.as_mat4(), eye)
+}
+
 /// Following the player's paratrooper: 14 m off and a little above, looking at him.
 fn para_camera(at: DVec3, field: &HeightField, aspect: f32) -> (Mat4, DVec3) {
     let mut eye = at + DVec3::new(-10.0, -8.0, 4.0);
@@ -1733,6 +1743,8 @@ struct Game {
     muted: bool,
     /// The cockpit view's horizontal field of view, degrees (`Main3D.FOVX`).
     fov: f32,
+    /// `OrdinanceView`: the camera follows the player's latest bomb or rocket.
+    ord_view: bool,
     /// `OutsideViewFly`: on (`Some`), with the fly-by camera's place once chosen.
     fly_cam: Option<Option<(DVec3, f64)>>,
     /// `ViewEnemyAir` and the like: (ground, enemy, directed, the target) the outside camera
@@ -3739,10 +3751,18 @@ impl Game {
         }
         if matches!(
             code,
-            KeyCode::F1 | KeyCode::F2 | KeyCode::F3 | KeyCode::F8 | KeyCode::Paste
+            KeyCode::F1
+                | KeyCode::F2
+                | KeyCode::F3
+                | KeyCode::F8
+                | KeyCode::Paste
+                | KeyCode::Again
+                | KeyCode::Copy
+                | KeyCode::Cut
         ) {
             self.look = None;
             self.fly_cam = None;
+            self.ord_view = false;
         }
         match code {
             KeyCode::Again | KeyCode::Copy | KeyCode::Cut => {
@@ -3776,6 +3796,18 @@ impl Game {
                     _ => (f.clamp(35.0, 90.0) - 5.0).max(30.0),
                 };
                 self.hud.message(format!("FOV {:.0}°", self.fov));
+                return false;
+            }
+            KeyCode::Suspend => {
+                // `OrdinanceView`: the player's latest bomb or rocket in flight.
+                let any = self.combat.projectiles.iter().any(|p| p.owner == 0);
+                if any && !self.difficulty.has(difficulty::Flag::NoOutsideViews) {
+                    self.ord_view = true;
+                    self.in_cockpit = false;
+                    self.orbit = None;
+                    self.look = None;
+                    self.fly_cam = None;
+                }
                 return false;
             }
             KeyCode::Paste => {
@@ -5622,9 +5654,17 @@ impl Game {
                 let Ok(t) = t.trim().parse::<f64>() else {
                     continue;
                 };
+                let code = bindings::key_from_debug(name.trim());
                 if self.clock >= t && self.clock - dt < t {
-                    if let Some(code) = bindings::key_from_debug(name.trim()) {
+                    if let Some(code) = code {
                         self.press_key(code);
+                        self.keys.insert(code);
+                    }
+                }
+                // Held for half a second, for the keys read while down (triggers).
+                if self.clock >= t + 0.5 && self.clock - dt < t + 0.5 {
+                    if let Some(code) = code {
+                        self.release_key(code);
                     }
                 }
             }
@@ -6191,6 +6231,21 @@ impl Game {
         if look_at.is_none() {
             self.look = None;
         }
+        // The followed bomb or rocket; once it's gone the view goes back to the aircraft.
+        let ordnance = self
+            .ord_view
+            .then(|| {
+                self.combat
+                    .projectiles
+                    .iter()
+                    .rev()
+                    .find(|p| p.owner == 0)
+                    .map(|p| (p.pos, p.vel))
+            })
+            .flatten();
+        if ordnance.is_none() {
+            self.ord_view = false;
+        }
         let field = &self.field;
         let (Some(r), Some(terrain), Some(plane)) =
             (self.renderer.as_mut(), self.terrain.as_mut(), &self.plane)
@@ -6258,6 +6313,11 @@ impl Game {
                 let (frame, fov) = station_view(info, cp, self.station_aim[n]);
                 let (vp, near, eye) = station_camera(s, frame, r.aspect(), fov);
                 (vp, eye, Some(near))
+            }
+            (None, None) if ordnance.is_some() => {
+                let (at, v) = ordnance.unwrap();
+                let (vp, eye) = ordnance_camera(at, v, field, r.aspect());
+                (vp, eye, None)
             }
             (None, None) if self.fly_cam.is_some() => {
                 let place = self.fly_cam.as_mut().expect("fly camera");
@@ -9042,6 +9102,7 @@ fn main() {
         muted: false,
         fov: 90.0,
         fly_cam: None,
+        ord_view: false,
         look: None,
         cockpit_dim: false,
         cockpit_light: false,

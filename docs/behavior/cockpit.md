@@ -246,6 +246,11 @@ mouse turns the head (azimuth ±145°, tangage −60…90°). Its trigger group 
   ground. It watches the aircraft pass and is placed anew once the aircraft is twice as far from
   it as when it was placed (at least 20 m). It's refused on the own aircraft under
   `NoOwnPlayerViews`.
+- **`OrdinanceView` (unbound):** the camera follows the player's latest bomb or rocket still in
+  flight (`myLatestReleasedOrdinance`: the newest ordnance the player's aircraft owns). OpenIL2
+  places it 15 m behind along the path and 3 m up, at least 1.5 m above the ground. When that
+  bomb or rocket is gone the view returns to the aircraft. Refused under `NoOutsideViews` or
+  with nothing in flight.
 - **`ViewEnemyAir`, `ViewFriendAir`, `ViewEnemyDirectAir`, `ViewEnemyGround`, `ViewFriendGround`,
   `ViewEnemyDirectGround`:** these need outside views, own-aircraft views and the padlock to be
   allowed.
