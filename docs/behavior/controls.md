@@ -196,7 +196,28 @@ fire their groups as before, whatever is selected.
   `Joystick0 JoystickDevice0`). OpenIL2 writes the same form to `controls.ini` in the user data
   directory, headed `[OpenIL2 controls]` to say it lists every key (a command it doesn't name
   has no key); it can read an original `settings.ini`, where unnamed commands keep OpenIL2's
-  defaults. Combinations with Shift/Ctrl/Alt and joystick buttons are not supported yet.
+  defaults.
+- **Combinations, stick buttons and the hat** (`HotKeyEnv` keys are pairs: a held key and the
+  key pressed):
+  - A combination is one modifier (Shift, Ctrl or Alt) held with a key: `Shift 4`. With
+    several held, Ctrl counts first, then Alt, then Shift.
+  - A key pressed with a modifier held runs the combination's command if one is bound; if
+    not, the key's own command, as without the modifier. The command is released with the
+    key, even if the modifier was let go first.
+  - The first stick's buttons are `Joystick0 JoystickDevice0` … (from 0). Its hat's eight
+    directions are `Pov0 JoystickPov0` … `Pov315` (degrees clockwise from forward). They press
+    and release their commands as keys do.
+  - In snap mode the hat's snap views come first, in pan mode its pan views (as for keys).
+  - A command has at most two of these besides its two keys. Binding one works as for keys:
+    on the screen, hold the modifier and press the key, or press the button or hat.
+  - OpenIL2's file lists them since it is marked `[OpenIL2 triggers]`; older files keep the
+    default ones. In an original file that has any, the commands keep only the ones listed.
+  - The defaults are the original's: Ctrl and Shift arrows and Z/X for the trims and their
+    resets, Shift 0–4 the propeller steps, Ctrl T drop tanks, Alt Space weapon 4, the Ctrl,
+    Shift and Alt F-keys for the other outside and padlock views, Shift F1 gunsight, Ctrl E
+    bail out, Ctrl L and Ctrl D cockpit light and dimmer; buttons 1–4 (`Joystick0`–`3`) fire
+    weapons 1–4, and the hat snaps or pans the view. OpenIL2 adds the brakes on button 5
+    (`Joystick4`).
 - Escape is not bindable: it opens the Mission menu.
 - The screen: the list at 32,32 962×562 (rows 32 units; group headings at x 16 in colour
   182,54,2, commands at x 48, their keys in a field 320 wide ending 48 from the right), the wheel
@@ -208,9 +229,9 @@ fire their groups as before, whatever is selected.
   pitch auto, E/Q prop pitch ±, H/J mixture ±, M map pad (magnetos unbound, as the original), F/V flaps down/up, G gear, R
   radiator, N air brake, B brakes, L tail wheel lock, Space guns 1+2, Enter guns 2, U weapon 3,
   K weapon 4, T wing fold, Y hook, P canopy, D bomb bay, F1 cockpit, F2 outside, F3 chase, F8
-  next aircraft, A autopilot (as the original), F12 bail out (the original's Ctrl E), S pilot
+  next aircraft, A autopilot (as the original), F12 bail out (and the original's Ctrl E), S pilot
   or gunner position (the original's C runs free look; the jumps to
-  cockpit #1…#10 unbound, as the original), F9 toggle gunsight (the original's Shift F1),
+  cockpit #1…#10 unbound, as the original), F9 toggle gunsight (and the original's Shift F1),
   Insert bomb sight automation, Home/End sight distance ± (the other sight commands unbound,
   as all are in the original), \` chat; OpenIL2's own commands: F4 mouse aim, F7 flight assist, Tab next
   weapon group, C free look, Backspace fly again.

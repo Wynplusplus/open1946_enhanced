@@ -348,7 +348,7 @@ pub const CMDS: &[Cmd] = &[
     cmd!("aircraftView", "fovSwitch", Eject, []),
     cmd!("aircraftView", "fovInc", Sleep, []),
     cmd!("aircraftView", "fovDec", WakeUp, []),
-    // The other outside views: the original's are Ctrl and Shift combinations, so unbound.
+    // The other outside views: the original's Ctrl and Shift combinations (`DEFAULT_TRIGGERS`).
     cmd!("aircraftView", "NextViewEnemy", Again, []),
     cmd!("aircraftView", "NextViewFollow", Copy, []),
     cmd!("aircraftView", "NextViewEnemyFollow", Cut, []),
@@ -372,7 +372,7 @@ pub const CMDS: &[Cmd] = &[
     cmd!("aircraftView", "ViewEnemyDirectGround", Help, []),
     // Crew stations: the original's C runs OpenIL2's free look, so S by default.
     cmd!("aircraftView", "changeCockpit", LaunchApp2, [KeyS]),
-    // Toggle Gunsight: the original's Shift F1; OpenIL2 binds no combinations, so F9.
+    // Toggle Gunsight: F9 besides the original's Shift F1.
     cmd!("aircraftView", "cockpitAim", F9),
     cmd!("aircraftView", "cockpitUp", NumpadClearEntry, []),
     cmd!("aircraftView", "cockpitView0", BrowserBack, []),
@@ -397,9 +397,9 @@ pub const CMDS: &[Cmd] = &[
     cmd!("misc", "pad", KeyM),
     // Autopilot: the AI pilot flies the aircraft (`autopilot`, A as in the original).
     cmd!("misc", "autopilot", KeyA),
-    // Bail out: the original's Ctrl E; OpenIL2 binds no combinations, so F12.
+    // Bail out: F12 besides the original's Ctrl E.
     cmd!("misc", "ejectPilot", F12),
-    // Lights and air-show smoke: the original's are Ctrl combinations, so unbound.
+    // Lights and air-show smoke: the cockpit light's are Ctrl combinations (`DEFAULT_TRIGGERS`).
     cmd!("misc", "soundMuteKey", Turbo, []),
     cmd!("misc", "cockpitDim", AudioVolumeDown, []),
     cmd!("misc", "cockpitLight", AudioVolumeUp, []),
@@ -533,6 +533,140 @@ const DIGITS: [KeyCode; 10] = [
     KeyCode::Digit9,
 ];
 
+/// The modifiers a key can be combined with (`HotKeyEnv`: one held key and the key pressed).
+pub const MODS: [&str; 3] = ["Shift", "Ctrl", "Alt"];
+
+/// A binding other than a plain key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Trigger {
+    /// A key pressed with a modifier held: 1 Shift, 2 Ctrl, 3 Alt (`Shift 4`).
+    Combo(u8, KeyCode),
+    /// A button of the first stick, from 0 (`Joystick0 JoystickDevice0`).
+    Button(u8),
+    /// A direction of the first stick's hat, in degrees clockwise from forward
+    /// (`Pov90 JoystickPov0`).
+    Pov(u16),
+}
+
+impl Trigger {
+    /// From the original's name.
+    pub fn parse(n: &str) -> Option<Trigger> {
+        let (a, b) = n.trim().split_once(' ')?;
+        let b = b.trim();
+        if let Some(m) = MODS.iter().position(|m| m.eq_ignore_ascii_case(a)) {
+            return Some(Trigger::Combo(m as u8 + 1, key_from_name(b)?));
+        }
+        if b == "JoystickDevice0" {
+            let n: u8 = a.strip_prefix("Joystick")?.parse().ok()?;
+            return (n < 32).then_some(Trigger::Button(n));
+        }
+        if b == "JoystickPov0" {
+            let d: u16 = a.strip_prefix("Pov")?.parse().ok()?;
+            return (d < 360 && d % 45 == 0).then_some(Trigger::Pov(d));
+        }
+        None
+    }
+
+    /// The original's name.
+    pub fn name(&self) -> Option<String> {
+        Some(match *self {
+            Trigger::Combo(m, k) => format!("{} {}", MODS.get(m as usize - 1)?, key_name(k)?),
+            Trigger::Button(n) => format!("Joystick{n} JoystickDevice0"),
+            Trigger::Pov(d) => format!("Pov{d} JoystickPov0"),
+        })
+    }
+
+    /// The hat direction of its two axes (−1, 0 or 1 each; y negative forward).
+    pub fn pov_of(x: f64, y: f64) -> Option<Trigger> {
+        let (x, y) = (
+            if x > 0.5 {
+                1
+            } else if x < -0.5 {
+                -1
+            } else {
+                0
+            },
+            if y > 0.5 {
+                1
+            } else if y < -0.5 {
+                -1
+            } else {
+                0
+            },
+        );
+        let d = match (x, y) {
+            (0, -1) => 0,
+            (1, -1) => 45,
+            (1, 0) => 90,
+            (1, 1) => 135,
+            (0, 1) => 180,
+            (-1, 1) => 225,
+            (-1, 0) => 270,
+            (-1, -1) => 315,
+            _ => return None,
+        };
+        Some(Trigger::Pov(d))
+    }
+}
+
+/// The original's combinations, stick buttons and hat directions (its `settings.ini`), plus
+/// OpenIL2's brakes on the fifth button.
+const DEFAULT_TRIGGERS: &[(&str, &str, &str)] = &[
+    ("pilot", "Shift Z", "AIRCRAFT_TRIM_R_0"),
+    ("pilot", "Shift X", "AIRCRAFT_TRIM_R_0"),
+    ("pilot", "Ctrl Z", "AIRCRAFT_TRIM_R_MINUS"),
+    ("pilot", "Ctrl X", "AIRCRAFT_TRIM_R_PLUS"),
+    ("pilot", "Ctrl T", "AIRCRAFT_DROP_TANKS"),
+    ("pilot", "Shift 4", "Step90"),
+    ("pilot", "Shift 3", "Step60"),
+    ("pilot", "Shift 2", "Step30"),
+    ("pilot", "Shift 1", "Step0"),
+    ("pilot", "Shift 0", "StepAuto"),
+    ("pilot", "Shift Up", "AIRCRAFT_TRIM_V_0"),
+    ("pilot", "Shift Left", "AIRCRAFT_TRIM_H_0"),
+    ("pilot", "Ctrl Down", "AIRCRAFT_TRIM_V_PLUS"),
+    ("pilot", "Ctrl Right", "AIRCRAFT_TRIM_H_PLUS"),
+    ("pilot", "Ctrl Up", "AIRCRAFT_TRIM_V_MINUS"),
+    ("pilot", "Ctrl Left", "AIRCRAFT_TRIM_H_MINUS"),
+    ("pilot", "Alt Space", "Weapon3"),
+    ("pilot", "Joystick0 JoystickDevice0", "Weapon0"),
+    ("pilot", "Joystick1 JoystickDevice0", "Weapon1"),
+    ("pilot", "Joystick2 JoystickDevice0", "Weapon2"),
+    ("pilot", "Joystick3 JoystickDevice0", "Weapon3"),
+    ("pilot", "Joystick4 JoystickDevice0", "Brake"),
+    ("aircraftView", "Ctrl F8", "NextViewEnemyFollow"),
+    ("aircraftView", "Ctrl F2", "NextViewEnemy"),
+    ("aircraftView", "Ctrl F1", "CockpitShow"),
+    ("aircraftView", "Alt F7", "ViewEnemyDirectGround"),
+    ("aircraftView", "Alt F6", "ViewEnemyDirectAir"),
+    ("aircraftView", "Shift F8", "NextViewFollow"),
+    ("aircraftView", "Shift F7", "ViewFriendGround"),
+    ("aircraftView", "Shift F6", "ViewFriendAir"),
+    ("aircraftView", "Shift F5", "PadlockViewFriendGround"),
+    ("aircraftView", "Shift F4", "PadlockViewFriend"),
+    ("aircraftView", "Shift F2", "NextView"),
+    ("aircraftView", "Shift F1", "cockpitAim"),
+    ("SnapView", "Pov0 JoystickPov0", "Snap_0_2"),
+    ("SnapView", "Pov45 JoystickPov0", "Snap_1_0"),
+    ("SnapView", "Pov90 JoystickPov0", "Snap_2_0"),
+    ("SnapView", "Pov135 JoystickPov0", "Snap_3_0"),
+    ("SnapView", "Pov180 JoystickPov0", "Snap_0_m1"),
+    ("SnapView", "Pov225 JoystickPov0", "Snap_m3_0"),
+    ("SnapView", "Pov270 JoystickPov0", "Snap_m2_0"),
+    ("SnapView", "Pov315 JoystickPov0", "Snap_m1_0"),
+    ("PanView", "Pov0 JoystickPov0", "PanUp"),
+    ("PanView", "Pov45 JoystickPov0", "PanRight"),
+    ("PanView", "Pov90 JoystickPov0", "PanRight2"),
+    ("PanView", "Pov135 JoystickPov0", "PanRight3"),
+    ("PanView", "Pov180 JoystickPov0", "PanDown"),
+    ("PanView", "Pov225 JoystickPov0", "PanLeft3"),
+    ("PanView", "Pov270 JoystickPov0", "PanLeft2"),
+    ("PanView", "Pov315 JoystickPov0", "PanLeft"),
+    ("misc", "Ctrl L", "cockpitLight"),
+    ("misc", "Ctrl E", "ejectPilot"),
+    ("misc", "Ctrl D", "cockpitDim"),
+];
+
 /// The original's name of a key; `None` for keys it can't be bound to here (Escape stays the
 /// pause menu's).
 pub fn key_name(k: KeyCode) -> Option<String> {
@@ -574,9 +708,14 @@ pub struct Bindings {
     pub keys: Vec<Vec<KeyCode>>,
     /// The joystick axes given to move commands (`[HotKey move]`).
     pub axes: Vec<crate::joystick::AxisBind>,
+    /// Each command's combinations, stick buttons and hat directions (at most two).
+    pub triggers: Vec<Vec<Trigger>>,
     map: HashMap<KeyCode, usize>,
     /// The snap view commands' keys, apart: they share keys with the pan views.
     snap: HashMap<KeyCode, usize>,
+    /// The same for the triggers.
+    trig: HashMap<Trigger, usize>,
+    trig_named: HashMap<Trigger, usize>,
 }
 
 impl Default for Bindings {
@@ -584,9 +723,20 @@ impl Default for Bindings {
         let mut b = Bindings {
             keys: CMDS.iter().map(|c| c.defaults.to_vec()).collect(),
             axes: crate::joystick::default_axes(),
+            triggers: vec![Vec::new(); CMDS.len()],
             map: HashMap::new(),
             snap: HashMap::new(),
+            trig: HashMap::new(),
+            trig_named: HashMap::new(),
         };
+        for (env, t, name) in DEFAULT_TRIGGERS {
+            if let (Some(i), Some(t)) = (
+                CMDS.iter().position(|c| c.env == *env && c.name == *name),
+                Trigger::parse(t),
+            ) {
+                b.triggers[i].push(t);
+            }
+        }
         b.rebuild();
         b
     }
@@ -596,6 +746,8 @@ impl Bindings {
     fn rebuild(&mut self) {
         self.map.clear();
         self.snap.clear();
+        self.trig.clear();
+        self.trig_named.clear();
         for (i, ks) in self.keys.iter().enumerate() {
             let m = if named(&CMDS[i]) {
                 &mut self.snap
@@ -606,6 +758,53 @@ impl Bindings {
                 m.insert(*k, i);
             }
         }
+        for (i, ts) in self.triggers.iter().enumerate() {
+            let m = if named(&CMDS[i]) {
+                &mut self.trig_named
+            } else {
+                &mut self.trig
+            };
+            for t in ts {
+                m.insert(*t, i);
+            }
+        }
+    }
+
+    /// The command a combination, button or hat direction is bound to: in snap mode the
+    /// commands sent by name first (as `named_of` and `command_of` for keys).
+    pub fn trigger_command(&self, t: Trigger, snap_first: bool) -> Option<usize> {
+        let named = self.trig_named.get(&t).copied();
+        let canon = self.trig.get(&t).copied();
+        if snap_first {
+            named.or(canon)
+        } else {
+            canon.or(named)
+        }
+    }
+
+    /// The commands sent by name a trigger has, and the others (both may be bound).
+    pub fn trigger_commands(&self, t: Trigger) -> (Option<usize>, Option<usize>) {
+        (self.trig_named.get(&t).copied(), self.trig.get(&t).copied())
+    }
+
+    /// Binds a trigger to command `i`, as `bind` does keys.
+    pub fn bind_trigger(&mut self, i: usize, t: Trigger) {
+        if self.triggers[i].contains(&t) {
+            self.triggers[i] = vec![t];
+        } else {
+            let other = if named(&CMDS[i]) {
+                self.trig_named.get(&t).copied()
+            } else {
+                self.trig.get(&t).copied()
+            };
+            if let Some(j) = other {
+                self.triggers[j].retain(|&x| x != t);
+            }
+            let ts = &mut self.triggers[i];
+            ts.insert(0, t);
+            ts.truncate(2);
+        }
+        self.rebuild();
     }
 
     /// The command sent by name that `k` is bound to (snap views, head moves): its group and
@@ -656,15 +855,24 @@ impl Bindings {
         self.rebuild();
     }
 
-    /// Reads `[HotKey env]` sections (`Key=Command`); combinations with modifiers and joystick
-    /// buttons are skipped. Commands that appear get only the keys given; the rest keep their
-    /// defaults, except in OpenIL2's own file (marked `[OpenIL2 controls]`), which lists all
-    /// keys: there a command it doesn't name has none.
+    /// Reads `[HotKey env]` sections (`Key=Command`, `Shift Key=…`, `Joystick0
+    /// JoystickDevice0=…`, `Pov0 JoystickPov0=…`). Commands that appear get only the keys given;
+    /// the rest keep their defaults, except in OpenIL2's own file (marked `[OpenIL2 controls]`),
+    /// which lists all keys: there a command it doesn't name has none.
     pub fn parse(text: &str) -> Self {
         let mut b = Bindings::default();
-        if text.lines().any(|l| l.trim() == "[OpenIL2 controls]") {
+        let own = text.lines().any(|l| l.trim() == "[OpenIL2 controls]");
+        if own {
             for ks in &mut b.keys {
                 ks.clear();
+            }
+        }
+        // OpenIL2's own files list their triggers since they're marked `[OpenIL2 triggers]`;
+        // older ones keep the defaults.
+        let listed = text.lines().any(|l| l.trim() == "[OpenIL2 triggers]");
+        if (own && listed) || (!own && trigger_lines(text)) {
+            for ts in &mut b.triggers {
+                ts.clear();
             }
         }
         let mut env: Option<String> = None;
@@ -705,13 +913,20 @@ impl Bindings {
             let Some(i) = CMDS.iter().position(|cm| cm.env == e && cm.name == c) else {
                 continue;
             };
-            let Some(key) = key_from_name(k) else {
-                continue;
-            };
             if !seen[i] {
                 seen[i] = true;
                 b.keys[i].clear();
+                b.triggers[i].clear();
             }
+            if let Some(t) = Trigger::parse(k) {
+                if !b.triggers[i].contains(&t) && b.triggers[i].len() < 2 {
+                    b.triggers[i].push(t);
+                }
+                continue;
+            }
+            let Some(key) = key_from_name(k) else {
+                continue;
+            };
             if !b.keys[i].contains(&key) && b.keys[i].len() < 2 {
                 b.keys[i].push(key);
             }
@@ -727,6 +942,24 @@ impl Bindings {
             for (j, ks) in b.keys.iter_mut().enumerate() {
                 if j != i && !seen[j] {
                     ks.retain(|&x| x != k);
+                }
+            }
+        }
+        let given: Vec<(usize, Trigger)> = seen
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| **s)
+            .flat_map(|(i, _)| {
+                b.triggers[i]
+                    .iter()
+                    .map(move |&t| (i, t))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        for (i, t) in given {
+            for (j, ts) in b.triggers.iter_mut().enumerate() {
+                if j != i && !seen[j] && named(&CMDS[j]) == named(&CMDS[i]) {
+                    ts.retain(|&x| x != t);
                 }
             }
         }
@@ -746,12 +979,17 @@ impl Bindings {
     }
 
     pub fn to_ini(&self) -> String {
-        let mut out = String::from("[OpenIL2 controls]\n");
+        let mut out = String::from("[OpenIL2 controls]\n[OpenIL2 triggers]\n");
         for (env, _) in ENVS {
             out.push_str(&format!("[HotKey {env}]\n"));
             for (i, c) in CMDS.iter().enumerate().filter(|(_, c)| c.env == env) {
                 for k in &self.keys[i] {
                     if let Some(n) = key_name(*k) {
+                        out.push_str(&format!("{n}={}\n", c.name));
+                    }
+                }
+                for t in &self.triggers[i] {
+                    if let Some(n) = t.name() {
                         out.push_str(&format!("{n}={}\n", c.name));
                     }
                 }
@@ -763,6 +1001,16 @@ impl Bindings {
             out.push('\n');
         }
         out
+    }
+
+    /// The keys, combinations, buttons and hat directions of command `i`, by the original's
+    /// names.
+    pub fn names_of(&self, i: usize) -> Vec<String> {
+        self.keys[i]
+            .iter()
+            .filter_map(|k| key_name(*k))
+            .chain(self.triggers[i].iter().filter_map(|t| t.name()))
+            .collect()
     }
 
     pub fn load(dir: &Path) -> Self {
@@ -777,9 +1025,71 @@ impl Bindings {
     }
 }
 
+/// The original's file binds combinations, buttons or hat directions somewhere (it has none
+/// only if they were all cleared, and then its commands keep none).
+fn trigger_lines(text: &str) -> bool {
+    text.lines()
+        .filter_map(|l| l.split_once('=').map(|(k, _)| k))
+        .any(|k| Trigger::parse(k).is_some())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn triggers_parse_and_round_trip() {
+        assert_eq!(
+            Trigger::parse("Shift 4"),
+            Some(Trigger::Combo(1, KeyCode::Digit4))
+        );
+        assert_eq!(
+            Trigger::parse("Ctrl Up"),
+            Some(Trigger::Combo(2, KeyCode::ArrowUp))
+        );
+        assert_eq!(
+            Trigger::parse("Joystick3 JoystickDevice0"),
+            Some(Trigger::Button(3))
+        );
+        assert_eq!(
+            Trigger::parse("Pov135 JoystickPov0"),
+            Some(Trigger::Pov(135))
+        );
+        assert_eq!(Trigger::parse("Joystick3 JoystickDevice1"), None);
+        for n in [
+            "Shift 4",
+            "Alt Space",
+            "Joystick3 JoystickDevice0",
+            "Pov135 JoystickPov0",
+        ] {
+            assert_eq!(Trigger::parse(n).unwrap().name().unwrap(), n);
+        }
+        assert_eq!(Trigger::pov_of(1.0, -1.0), Some(Trigger::Pov(45)));
+        assert_eq!(Trigger::pov_of(0.0, 0.0), None);
+        let d = Bindings::default();
+        let w0 = CMDS.iter().position(|c| c.name == "Weapon0").unwrap();
+        assert_eq!(d.trigger_command(Trigger::Button(0), false), Some(w0));
+        // The hat drives both the snap views and the pan views.
+        let (n, c) = d.trigger_commands(Trigger::Pov(0));
+        assert_eq!(CMDS[n.unwrap()].name, "Snap_0_2");
+        assert_eq!(CMDS[c.unwrap()].name, "PanUp");
+        assert_eq!(Bindings::parse(&d.to_ini()), d);
+        // The original's file: its combinations replace the defaults.
+        let o = Bindings::parse("[HotKey pilot]\nCtrl G=Gear\nJoystick7 JoystickDevice0=Weapon0\n");
+        let gear = CMDS.iter().position(|c| c.name == "Gear").unwrap();
+        assert_eq!(
+            o.trigger_command(Trigger::Combo(2, KeyCode::KeyG), false),
+            Some(gear)
+        );
+        assert!(o.keys[gear].is_empty());
+        assert_eq!(o.trigger_command(Trigger::Button(0), false), None);
+        assert_eq!(o.trigger_command(Trigger::Button(7), false), Some(w0));
+        let mut r = d.clone();
+        r.bind_trigger(gear, Trigger::Button(0));
+        assert_eq!(r.trigger_command(Trigger::Button(0), false), Some(gear));
+        assert!(r.triggers[w0].is_empty());
+        assert_eq!(Bindings::parse(&r.to_ini()), r);
+    }
 
     #[test]
     fn defaults_rebinding_and_round_trip() {

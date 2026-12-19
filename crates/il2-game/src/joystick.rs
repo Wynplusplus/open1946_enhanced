@@ -527,10 +527,21 @@ impl Joystick {
         self.axis(Some((n, false)))
     }
 
-    /// Every axis that has reported, by name, and its position.
+    /// The first hat's two axes (`ABS_HAT0X`, `ABS_HAT0Y`), or zero.
+    pub fn hat(&self) -> (f64, f64) {
+        let get = |code| {
+            self.info
+                .axis_of(code)
+                .and_then(|n| self.axis(Some((n, false))))
+                .unwrap_or(0.0)
+        };
+        (get(ABS_HAT0X), get(ABS_HAT0Y))
+    }
+
+    /// Every axis that has reported, by name, and its position; the hats are buttons.
     pub fn named_axes(&self) -> Vec<(String, f64)> {
         (0..self.info.axes.len().min(16))
-            .filter(|&i| self.seen[i])
+            .filter(|&i| self.seen[i] && !(ABS_HAT0X..=0x17).contains(&self.info.axes[i]))
             .map(|i| (axis_name(self.info.axes[i]), self.axes[i]))
             .collect()
     }

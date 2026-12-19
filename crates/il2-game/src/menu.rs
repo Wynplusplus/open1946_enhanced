@@ -1021,6 +1021,10 @@ pub struct Menu {
     /// axes stood when the row was chosen.
     ctrl_axis: Option<(usize, Vec<(String, f64)>)>,
     ctrl_joy: Option<crate::joystick::Joystick>,
+    /// The stick's buttons and hat as the chosen row found them.
+    ctrl_joy_start: Option<([bool; 32], Option<crate::bindings::Trigger>)>,
+    /// The modifier held: 1 Shift, 2 Ctrl, 3 Alt.
+    mods: u8,
     controls_labels: HashMap<String, String>,
     /// The Setup screens' settings (`setup.ini`), and Video Modes' until applied.
     setup: crate::setup::Setup,
@@ -1159,6 +1163,8 @@ impl Menu {
             ctrl_sel: None,
             ctrl_axis: None,
             ctrl_joy: None,
+            ctrl_joy_start: None,
+            mods: 0,
             controls_labels: HashMap::new(),
             setup: crate::setup::Setup::load(&data_dir()),
             setup_edit: crate::setup::Setup::default(),
@@ -5992,6 +5998,18 @@ impl ApplicationHandler for Menu {
                     MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
                 };
                 self.request();
+            }
+            WindowEvent::ModifiersChanged(m) => {
+                let st = m.state();
+                self.mods = if st.control_key() {
+                    2
+                } else if st.alt_key() {
+                    3
+                } else if st.shift_key() {
+                    1
+                } else {
+                    0
+                };
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state == ElementState::Pressed

@@ -91,7 +91,8 @@ target/release/openil2 --devicelink 10000          # or [DeviceLink] port=10000 
 
 # Joystick or gamepad (Linux /dev/input/js*): picked up automatically, a gamepad or stick before other
 # devices (gaming mice also register as joysticks and are skipped).
-# Flight stick: axes X/Y = stick, 2 = throttle, 3 = twist rudder, button 2 = wheel brakes.
+# Flight stick: X/Y stick, twist rudder, slider throttle; buttons 1-4 fire weapons 1-4, button 5
+#   brakes, the hat snaps the view (as the original; all rebindable on the Controls screen).
 #   A stick's axes are set on the Controls screen (or the original's [HotKey move] lines in
 #   controls.ini); --joy-map aileron=0,elevator=1,rudder=5,throttle=-2 overrides them for one
 #   flight (and turns the gamepad scheme off).

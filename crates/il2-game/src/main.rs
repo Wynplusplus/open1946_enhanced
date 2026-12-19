@@ -1955,6 +1955,13 @@ struct Game {
     right_down: bool,
     /// Keys the gamepad's buttons hold down.
     pad_held: Vec<KeyCode>,
+    /// The modifier held (1 Shift, 2 Ctrl, 3 Alt) and the keys pressed as combinations.
+    mods: u8,
+    combo_held: HashMap<KeyCode, usize>,
+    /// The stick's buttons and hat direction as last seen, and the commands they hold.
+    joy_buttons: [bool; 32],
+    joy_pov: Option<bindings::Trigger>,
+    trig_held: HashMap<bindings::Trigger, usize>,
     /// The gamepad's fire button (R) is held: fires `weapon`.
     pad_fire: bool,
     /// The weapon the selector has chosen (Tab, gamepad L).
@@ -4583,6 +4590,7 @@ impl Game {
         let mut pad_keys: Option<Vec<KeyCode>> = None;
         let mut pad_look: Option<PadLook> = None;
         let mut axis_vals: Vec<(&'static str, f64)> = Vec::new();
+        let mut trig_edges: Vec<(bindings::Trigger, bool)> = Vec::new();
         if let Some((j, _)) = self.joystick.as_mut().filter(|_| self.pad_mode) {
             j.poll();
             let (keys, look) = gamepad_input(
@@ -4606,7 +4614,25 @@ impl Game {
                     Some((b.cmd, if b.invert { -v } else { v }))
                 })
                 .collect();
-            i.brakes = i.brakes.max(if j.buttons[1] { 1.0 } else { 0.0 });
+            // The buttons and the hat as bound (`Joystick0 JoystickDevice0`, `Pov0
+            // JoystickPov0`): pressed and released on their edges.
+            for (n, &b) in j.buttons.iter().enumerate() {
+                if b != self.joy_buttons[n] {
+                    self.joy_buttons[n] = b;
+                    trig_edges.push((bindings::Trigger::Button(n as u8), b));
+                }
+            }
+            let (hx, hy) = j.hat();
+            let pov = bindings::Trigger::pov_of(hx, hy);
+            if pov != self.joy_pov {
+                if let Some(old) = self.joy_pov {
+                    trig_edges.push((old, false));
+                }
+                if let Some(new) = pov {
+                    trig_edges.push((new, true));
+                }
+                self.joy_pov = pov;
+            }
         }
         // Tests: `IL2_AXES="U=-0.5,X=0.2"` holds axes of a stick that isn't there.
         if let Ok(t) = std::env::var("IL2_AXES") {
@@ -4646,6 +4672,18 @@ impl Game {
             }
         }
         self.apply_axes(&axis_vals, aim);
+        if !self.paused {
+            for (t, down) in trig_edges {
+                if down {
+                    if let Some(i) = self.bind.trigger_command(t, !self.pan_view) {
+                        self.trig_held.insert(t, i);
+                        self.command_event(i, true);
+                    }
+                } else if let Some(i) = self.trig_held.remove(&t) {
+                    self.command_event(i, false);
+                }
+            }
+        }
         self.pad_fire = pad_look.as_ref().is_some_and(|l| l.fire);
         if let Some(look) = pad_look {
             self.pad_look(look, dt);
@@ -4670,6 +4708,40 @@ impl Game {
             }
             self.pad_held = now;
         }
+    }
+
+    /// A bound command pressed or released by a combination, a stick button or the hat, as its
+    /// key would be (the keyboard handler's order). True to quit.
+    fn command_event(&mut self, i: usize, down: bool) -> bool {
+        let c = &bindings::CMDS[i];
+        if bindings::named(c) {
+            match c.env {
+                "pilot" => self.pilot_command(c.name, down),
+                "misc" => {
+                    if self.net.is_some() {
+                        self.net_stat_key(c.name, down);
+                    }
+                }
+                "HeadMove" => self.head_move_key(c.name, down),
+                _ => {
+                    if !self.pan_view || c.name == "SnapPanSwitch" {
+                        self.snap_key(c.name, down);
+                    }
+                }
+            }
+            return false;
+        }
+        let code = c.canon;
+        if !down {
+            self.release_key(code);
+            return false;
+        }
+        if code == KeyCode::Backquote && self.net.is_some() {
+            self.hud.prompt = Some(String::new());
+            return false;
+        }
+        self.keys.insert(code);
+        self.press_key(code)
     }
 
     /// The stick's axes on their move commands (`doCmdPilotMove`, docs/behavior/controls.md
@@ -6826,6 +6898,25 @@ impl Game {
                     }
                     continue;
                 }
+                // Combinations, stick buttons and hat directions by the original's names:
+                // `trig:Ctrl G`, `trig:Joystick0 JoystickDevice0`.
+                if let Some(n) = name.trim().strip_prefix("trig:") {
+                    let Some(tr) = bindings::Trigger::parse(n) else {
+                        continue;
+                    };
+                    if self.clock >= t && self.clock - dt < t {
+                        if let Some(i) = self.bind.trigger_command(tr, !self.pan_view) {
+                            self.trig_held.insert(tr, i);
+                            self.command_event(i, true);
+                        }
+                    }
+                    if self.clock >= t + 0.5 && self.clock - dt < t + 0.5 {
+                        if let Some(i) = self.trig_held.remove(&tr) {
+                            self.command_event(i, false);
+                        }
+                    }
+                    continue;
+                }
                 let code = bindings::key_from_debug(name.trim());
                 if self.clock >= t && self.clock - dt < t {
                     if let Some(code) = code {
@@ -8336,6 +8427,19 @@ impl ApplicationHandler for Game {
                     }
                 }
             }
+            WindowEvent::ModifiersChanged(m) => {
+                let st = m.state();
+                // One modifier counts (`HotKeyEnv`): Ctrl, then Alt, then Shift.
+                self.mods = if st.control_key() {
+                    2
+                } else if st.alt_key() {
+                    3
+                } else if st.shift_key() {
+                    1
+                } else {
+                    0
+                };
+            }
             WindowEvent::KeyboardInput { event, .. } if self.settings_open => {
                 if event.state == ElementState::Pressed {
                     if let PhysicalKey::Code(c) = event.physical_key {
@@ -8355,6 +8459,30 @@ impl ApplicationHandler for Game {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                // A key with a modifier held runs its combination's command if it has one
+                // (released with the key, whatever the modifier does meanwhile).
+                if let PhysicalKey::Code(c) = event.physical_key {
+                    let down = event.state == ElementState::Pressed;
+                    if !down {
+                        if let Some(i) = self.combo_held.remove(&c) {
+                            if self.command_event(i, false) {
+                                el.exit();
+                            }
+                            return;
+                        }
+                    } else if self.combo_held.contains_key(&c) {
+                        return;
+                    } else if self.mods != 0 {
+                        let t = bindings::Trigger::Combo(self.mods, c);
+                        if let Some(i) = self.bind.trigger_command(t, !self.pan_view) {
+                            self.combo_held.insert(c, i);
+                            if self.command_event(i, true) {
+                                el.exit();
+                            }
+                            return;
+                        }
+                    }
+                }
                 // Snap mode: the snap views' keys first (`HookKeys`).
                 if let PhysicalKey::Code(c) = event.physical_key {
                     let down = event.state == ElementState::Pressed;
@@ -10736,6 +10864,11 @@ fn main() {
         map_pad: pad::Pad::new((1.0, 1.0), (0, 0), Vec::new()),
         right_down: false,
         pad_held: Vec::new(),
+        mods: 0,
+        combo_held: HashMap::new(),
+        joy_buttons: [false; 32],
+        joy_pov: None,
+        trig_held: HashMap::new(),
         pad_fire: false,
         weapon: WeaponGroup::AllGuns,
         last: Instant::now(),
