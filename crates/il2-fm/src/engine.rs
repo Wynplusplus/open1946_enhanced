@@ -110,6 +110,8 @@ pub struct EngineParams {
     /// The pilot picks the supercharger stage (`cCompressor 1`), under complex engine
     /// management.
     pub compressor_control: bool,
+    /// The propeller can be feathered (`cFeather 1`).
+    pub feather_control: bool,
     pub stage_pressure: Vec<f64>,
     pub stage_mult: Vec<f64>,
     pub stage_base: Vec<f64>,
@@ -332,6 +334,7 @@ impl EngineParams {
             compressor: num("CompressorType", 0.0) as i32,
             extinguishers: num("Extinguishers", 0.0).max(0.0) as i32,
             compressor_control: num("cCompressor", 0.0) == 1.0,
+            feather_control: num("cFeather", 0.0) == 1.0,
             stage_pressure,
             stage_mult,
             stage_base,
@@ -494,6 +497,8 @@ pub struct EngineState {
     /// (`compressorStepFound`): with the pilot in charge it then stays where the pilot puts it.
     pub compressor_step: usize,
     pub compressor_found: bool,
+    /// The feathering switch (`controlFeather`): the blades turn edge-on (1.55 rad).
+    pub feathered: bool,
     pub pitch_frozen: bool,
     pub pitch_slow: bool,
     pub throttle_stuck: Option<f64>,
@@ -568,6 +573,7 @@ impl EngineState {
             extinguishers: p.extinguishers,
             compressor_step: 0,
             compressor_found: false,
+            feathered: false,
             pitch_frozen: false,
             pitch_slow: false,
             throttle_stuck: None,
@@ -1227,10 +1233,19 @@ impl EngineState {
         if self.pitch_frozen {
             self.phi_target = self.phi;
         }
+        // Feathered: the blades go edge-on, past the pitch range.
+        let feathered = self.feathered && p.feather_control;
+        if feathered && !self.pitch_frozen {
+            self.phi_target = 1.55;
+        }
         let diff = self.phi - self.phi_target;
         self.phi -= diff.signum() * (157.3 * diff.abs()).min(1.0) * step;
         self.phi_target = self.phi_target.clamp(p.phi_min, p.phi_max);
-        self.phi = self.phi.clamp(p.phi_min, p.phi_max);
+        self.phi = if feathered {
+            self.phi.max(p.phi_min)
+        } else {
+            self.phi.clamp(p.phi_min, p.phi_max)
+        };
 
         // 4. Supercharger.
         let rpm_factor = p.p_at0 + (1.0 - p.p_at0) * self.w / p.w_max;

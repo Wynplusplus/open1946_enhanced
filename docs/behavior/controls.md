@@ -213,6 +213,13 @@ All are unbound by default, as in the original.
     - With the pilot in charge, after that first search only the pilot's stage is used, so the
       stage stays where the pilot puts it as the aircraft climbs or descends.
     - Otherwise every stage is tried each step (the original every 128 ticks).
+- **`EngineFeather`:** feathers the selected engines' propellers, or unfeathers them
+  (`EnginesInterface.setFeather`), and logs `EngineFeather1` / `EngineFeather0`.
+  - The first selected engine's switch decides which way. Only engines with `cFeather 1`
+    (the Bf 110, Ju 88, He 111, B-25, P-38 and Mosquito, for example), and only under complex
+    engine management.
+  - Feathered, the blade angle runs to 1.55 rad, past the normal pitch range, at the
+    pitch-change speed, unless the pitch gear is broken.
 - **External tanks (`FuelTank`, `Mass.requestFuel`):**
   - A loadout's `FuelTankGun` tanks are carried on their own trigger (9), and the bomb
     triggers never release them.

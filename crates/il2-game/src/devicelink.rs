@@ -487,7 +487,6 @@ mod tests {
         );
         // Every one names a command OpenIL2 has.
         let lacking = [
-            "EngineFeather",
             "AIRCRAFT_GEAR_UP_MANUAL",
             "AIRCRAFT_GEAR_DOWN_MANUAL",
             "AIRCRAFT_DOCK_UNDOCK",

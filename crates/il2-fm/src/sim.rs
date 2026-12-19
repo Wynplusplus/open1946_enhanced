@@ -309,6 +309,37 @@ impl Sim {
         }
     }
 
+    /// Feathers the selected engines' propellers, or unfeathers them (`EnginesInterface.setFeather`,
+    /// by the first selected engine's switch), under complex engine management. The switch
+    /// set, if any.
+    pub fn toggle_feather(&mut self) -> Option<bool> {
+        if !self.complex_engine {
+            return None;
+        }
+        let first = self
+            .engines
+            .iter()
+            .zip(&self.selected)
+            .position(|(_, &s)| s)?;
+        if !self.ac.engines[first].feather_control {
+            return None;
+        }
+        let to = !self.engines[first].feathered;
+        for ((p, st), _) in self
+            .ac
+            .engines
+            .iter()
+            .zip(&mut self.engines)
+            .zip(&self.selected)
+            .filter(|(_, &s)| s)
+        {
+            if p.feather_control {
+                st.feathered = to;
+            }
+        }
+        Some(to)
+    }
+
     /// Moves the selected engines' supercharger stage by `d` (`CompressorPlus` / `Minus`),
     /// within the first engine's stages, for engines whose pilot picks it under complex engine
     /// management. The stage set, if any.

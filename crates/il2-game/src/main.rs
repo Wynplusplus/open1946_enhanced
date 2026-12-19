@@ -5504,6 +5504,11 @@ impl Game {
             }
             (_, false) => {}
             ("AIRCRAFT_RUDDER_CENTRE", _) => self.inputs.rudder = 0.0,
+            ("EngineFeather", _) => {
+                if let Some(on) = self.sim.toggle_feather() {
+                    self.log(&format!("EngineFeather{}", on as u8));
+                }
+            }
             ("CompressorPlus" | "CompressorMinus", _) => {
                 let d = if name == "CompressorPlus" { 1 } else { -1 };
                 if let Some(n) = self.sim.step_compressor(d) {
