@@ -296,6 +296,16 @@ mouse turns the head (azimuth ±145°, tangage −60…90°). Its trigger group 
   places it 15 m behind along the path and 3 m up, at least 1.5 m above the ground. When that
   bomb or rocket is gone the view returns to the aircraft. Refused under `NoOutsideViews` or
   with nothing in flight.
+- **`StationaryCameraView` (unbound):** the mission's static cameras.
+  - Source: `[StaticCamera]` lines give x y, height above the ground (default 100, 2…10000)
+    and army (`Mission.loadViewPoint`), named `StaticCamera_<n>`.
+  - Which: a camera of army 0 always; one of the player's side unless No Friendly Views; any
+    other unless No Enemy Views.
+  - Order: each press goes to the next camera by name (sorted as text), from the first. With
+    only one camera, a second press does nothing.
+  - View: the outside hook around the point at 10 m and 10° (`setViewFlow10`), turned with
+    the mouse as the outside view is.
+  - Refused under No Outside Views.
 - **`ViewEnemyAir`, `ViewFriendAir`, `ViewEnemyDirectAir`, `ViewEnemyGround`, `ViewFriendGround`,
   `ViewEnemyDirectGround`:** these need outside views, own-aircraft views and the padlock to be
   allowed.

@@ -159,6 +159,9 @@ pub struct Mission {
     pub wings: Vec<Wing>,
     pub chiefs: Vec<Chief>,
     pub objectives: Vec<Objective>,
+    /// `[StaticCamera]` view points (`loadViewPoint`): x, y, height above the ground (100 by
+    /// default, 2…10000) and army (0…16).
+    pub static_cameras: Vec<(f64, f64, f64, u8)>,
 }
 
 impl Mission {
@@ -231,6 +234,28 @@ impl Mission {
             })
             .collect();
         Mission {
+            static_cameras: f
+                .section_ci("StaticCamera")
+                .map(|s| {
+                    s.entries
+                        .iter()
+                        .map(|(k, v)| {
+                            let line = format!("{k} {v}");
+                            let n: Vec<f64> = line
+                                .split_whitespace()
+                                .map(|t| atof(t).map_or(0.0, f64::from))
+                                .collect();
+                            let at = |i: usize, d: f64| n.get(i).copied().unwrap_or(d);
+                            (
+                                at(0, 0.0),
+                                at(1, 0.0),
+                                at(2, 100.0).clamp(2.0, 10_000.0),
+                                at(3, 0.0).clamp(0.0, 16.0) as u8,
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             stationary: placed(&f, "NStationary"),
             buildings: placed(&f, "Buildings"),
             map: get("MAP").unwrap_or_default().to_owned(),

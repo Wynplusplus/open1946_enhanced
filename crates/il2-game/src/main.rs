@@ -1763,6 +1763,10 @@ struct Game {
     g_blink: (u32, f64),
     /// `OrdinanceView`: the camera follows the player's latest bomb or rocket.
     ord_view: bool,
+    /// The mission's static cameras (`[StaticCamera]`: place, army) and the one viewed from
+    /// (`StationaryCameraView`).
+    static_cams: Vec<(DVec3, u8)>,
+    static_view: Option<usize>,
     /// `OutsideViewFly`: on (`Some`), with the fly-by camera's place once chosen.
     fly_cam: Option<Option<(DVec3, f64)>>,
     /// `ViewEnemyAir` and the like: (ground, enemy, directed, the target) the outside camera
@@ -3781,6 +3785,7 @@ impl Game {
             self.look = None;
             self.fly_cam = None;
             self.ord_view = false;
+            self.static_view = None;
         }
         match code {
             KeyCode::Again | KeyCode::Copy | KeyCode::Cut => {
@@ -3875,6 +3880,45 @@ impl Game {
                 let mut st = setup::Setup::load(&dir);
                 st.icon_types = self.setup_icon_types;
                 st.save(&dir);
+                return false;
+            }
+            KeyCode::Meta => {
+                // `StationaryCameraView`: the next static camera the side may use, by name
+                // (`StaticCamera_<n>` sorted as text), from the first.
+                if self.difficulty.has(difficulty::Flag::NoOutsideViews) {
+                    return false;
+                }
+                let mine = self.traffic.as_ref().map_or(1, |t| t.player_army);
+                let d = self.difficulty;
+                let mut ok: Vec<usize> = (0..self.static_cams.len())
+                    .filter(|&i| {
+                        let a = self.static_cams[i].1;
+                        a == 0
+                            || (a == mine && !d.has(difficulty::Flag::NoFriendlyViews))
+                            || (a != mine && !d.has(difficulty::Flag::NoEnemyViews))
+                    })
+                    .collect();
+                ok.sort_by_key(|i| format!("StaticCamera_{i}"));
+                let next = match self
+                    .static_view
+                    .and_then(|c| ok.iter().position(|&i| i == c))
+                {
+                    Some(p) if ok.len() == 1 => {
+                        let _ = p;
+                        None
+                    }
+                    Some(p) => Some(ok[(p + 1) % ok.len()]),
+                    None => ok.first().copied(),
+                };
+                if let Some(n) = next {
+                    self.static_view = Some(n);
+                    self.ord_view = false;
+                    self.look = None;
+                    self.fly_cam = None;
+                    self.in_cockpit = false;
+                    // `setViewFlow10`: the outside hook at 10 m, 10° down.
+                    self.orbit = Some((0.0, 10f64.to_radians(), 10.0));
+                }
                 return false;
             }
             KeyCode::Suspend => {
@@ -6402,6 +6446,18 @@ impl Game {
                 let (frame, fov) = station_view(info, cp, self.station_aim[n]);
                 let (vp, near, eye) = station_camera(s, frame, r.aspect(), fov);
                 (vp, eye, Some(near))
+            }
+            (Some(o), _) if self.static_view.is_some() => {
+                let p = self.static_cams[self.static_view.unwrap()].0;
+                let (yaw, pitch, dist) = o;
+                let eye = p + DVec3::new(
+                    yaw.cos() * pitch.cos(),
+                    yaw.sin() * pitch.cos(),
+                    pitch.sin(),
+                ) * dist;
+                let view = DMat4::look_at_rh(DVec3::ZERO, p - eye, DVec3::Z);
+                let proj = Mat4::perspective_rh(55f32.to_radians(), r.aspect(), 0.3, 150_000.0);
+                (proj * view.as_mat4(), eye, None)
             }
             (None, None) if ordnance.is_some() => {
                 let (at, v) = ordnance.unwrap();
@@ -9393,6 +9449,8 @@ fn main() {
         fov: 90.0,
         fly_cam: None,
         ord_view: false,
+        static_cams: Vec::new(),
+        static_view: None,
         setup_icon_types: setup::Setup::load(&menu::data_dir()).icon_types,
         draw_speed: 1,
         view_mirror: 2,
@@ -9520,6 +9578,13 @@ fn main() {
         game.combat.stores.iter().map(|s| s.count).collect(),
     );
     game.airframe.invulnerable = !diff.has(difficulty::Flag::Vulnerability);
+    if let Some(m) = mission.as_ref() {
+        game.static_cams = m
+            .static_cameras
+            .iter()
+            .map(|&(x, y, z, a)| (DVec3::new(x, y, z + game.field.height_at(x, y)), a))
+            .collect();
+    }
     game.hud.add_images(&gui::dialog_art(&game.vfs));
     // The far icons' pointer (`gui/game/hud/pointer.mat`): its grey levels are the alpha.
     if let Some(mut img) = game
