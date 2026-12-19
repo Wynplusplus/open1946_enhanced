@@ -748,6 +748,7 @@ pub fn system_event(
         Event::Message(m) => af.messages.push((*m).to_owned()),
         Event::CrewDead(0) => af.messages.push("PilotKilled".to_owned()),
         Event::CrewBails(i) => af.bailed.push(*i),
+        Event::CanopyOff => af.blow_off(sim, "Blister1_D0"),
         _ => {}
     }
 }

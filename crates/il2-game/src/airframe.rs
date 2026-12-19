@@ -335,6 +335,42 @@ impl Airframe {
         }
     }
 
+    /// Throws chunk `chunk` and what hangs on it off as wreckage, without structural damage
+    /// (a canopy jettisoned for a bail-out, `doRemoveBlister1`: `hideSubTrees` and a
+    /// `Wreckage` with the aircraft's velocity).
+    pub fn blow_off(&mut self, sim: &Sim, chunk: &str) {
+        let Some(root) = self.find(chunk) else {
+            return;
+        };
+        if !self.visible[root] || self.wreck_of[root].is_some() {
+            return;
+        }
+        let mut nodes = Vec::new();
+        for i in 0..self.names.len() {
+            let mut p = Some(i);
+            while let Some(k) = p {
+                if k == root {
+                    nodes.push(i);
+                    break;
+                }
+                p = self.parents[k];
+            }
+        }
+        let id = self.wrecks.len();
+        let spin = DVec3::new(self.uniform() - 0.5, self.uniform() - 0.5, 0.0) * 4.0;
+        self.wrecks.push(Wreck {
+            nodes: nodes.clone(),
+            pos: sim.pos,
+            vel: sim.vel + sim.ori * DVec3::new(0.0, 0.0, 4.0),
+            ori: sim.ori,
+            w: spin,
+            life: 0.0,
+        });
+        for &i in &nodes {
+            self.wreck_of[i] = Some(id);
+        }
+    }
+
     /// Tears a part off (the runtime's `nextCUTLevel`, `cut`): its `_D` chunks and all their
     /// children leave as wreckage, the `_CAP` chunk covers the break.
     fn cut(&mut self, sim: &mut Sim, chunk: &str) {
