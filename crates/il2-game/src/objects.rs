@@ -827,6 +827,56 @@ impl MapObjects {
         self.bridges.get(i).map(|b| b.damaged)
     }
 
+    /// The down halves of every bridge with a part down: index and two bits per segment, the
+    /// begin half first (`LongBridge.GetStateOfSegments`).
+    pub fn bridge_states(&self) -> Vec<(usize, Vec<bool>)> {
+        self.bridges
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.damaged)
+            .map(|(i, b)| (i, b.life.iter().flat_map(|l| l.map(|h| h <= 0.0)).collect()))
+            .collect()
+    }
+
+    /// Puts bridge `i` in a saved state without effects or kills (`SetStateOfSegments`): halves
+    /// down in `bits` (two per segment), or-ed with its present state when `add`. A half down
+    /// brings down the half joined to it.
+    pub fn set_bridge_state(&mut self, i: usize, bits: &[bool], add: bool) {
+        let Some(br) = self.bridges.get(i) else {
+            return;
+        };
+        let n = br.life.len();
+        let mut down: Vec<bool> = (0..2 * n)
+            .map(|k| bits.get(k).copied().unwrap_or(false) || (add && br.life[k / 2][k % 2] <= 0.0))
+            .collect();
+        for s in 0..n {
+            if down[2 * s] && s > 0 {
+                down[2 * (s - 1) + 1] = true;
+            }
+            if down[2 * s + 1] && s + 1 < n {
+                down[2 * (s + 1)] = true;
+            }
+        }
+        let br = &mut self.bridges[i];
+        let full = br.max_life;
+        br.damaged = false;
+        for s in 0..n {
+            for h in 0..2 {
+                br.life[s][h] = if down[2 * s + h] { 0.0 } else { full };
+            }
+        }
+        for s in 0..n {
+            self.bridge_mesh(i, s);
+        }
+    }
+
+    /// Bridge `i` whole again (`LongBridge.BeLive`).
+    pub fn revive_bridge(&mut self, i: usize) {
+        if self.bridges.get(i).is_some_and(|b| b.damaged) {
+            self.set_bridge_state(i, &[], false);
+        }
+    }
+
     /// A ship of radius `r` at `p` against the bridges (`BridgeSegment.msgCollision`): the
     /// first segment still standing whose deck, seen from above and widened by `r`, holds `p`
     /// takes TNT of its full life + 1 from the ship's side. True when one was hit (the ship
@@ -1225,6 +1275,56 @@ mod tests {
         // A rifle round does nothing.
         let far = objects.bridges[bi].objects[0];
         assert!(!objects.shot(far, at, 3500.0, 0, 800.0, &mut rng));
+    }
+
+    /// A saved state puts a bridge's halves down (with the halves joined to them) without
+    /// collapse effects; it reads back the same, and the bridge can be made whole again.
+    #[test]
+    #[ignore]
+    fn bridge_saved_state() {
+        let vfs = il2_vfs::Vfs::open_install(std::env::var("IL2_ROOT").unwrap()).unwrap();
+        let ini = "maps/Smolensk/load.ini";
+        let field = crate::world::load_heights(&vfs, ini).unwrap();
+        let mut objects = super::MapObjects::load(&vfs, ini, &field).unwrap();
+        let (bi, b) = objects
+            .bridges
+            .iter()
+            .enumerate()
+            .find(|(_, b)| b.pos.len() >= 5 && b.meshes[1][0] != u32::MAX)
+            .expect("a bridge");
+        let n = b.pos.len();
+        let class0 = objects.objects[b.objects[2]].class;
+        assert!(objects.bridge_states().is_empty());
+        // Segment 2's begin half: segment 1's end half goes with it.
+        let mut bits = vec![false; 2 * n];
+        bits[4] = true;
+        objects.set_bridge_state(bi, &bits, false);
+        let name = format!("Bridge{bi}");
+        assert_eq!(objects.bridge_damaged(&name), Some(true));
+        assert!(objects.collapses.is_empty() && objects.killed.is_empty());
+        assert_ne!(
+            objects.objects[objects.bridges[bi].objects[2]].class,
+            class0
+        );
+        let states = objects.bridge_states();
+        assert_eq!(states.len(), 1);
+        let (i, got) = &states[0];
+        assert_eq!(*i, bi);
+        let mut want = bits.clone();
+        want[3] = true;
+        assert_eq!(got, &want);
+        // Added state keeps what is down.
+        let mut more = vec![false; 2 * n];
+        more[2 * n - 1] = true;
+        objects.set_bridge_state(bi, &more, true);
+        let got = &objects.bridge_states()[0].1;
+        assert!(got[3] && got[4] && got[2 * n - 1]);
+        objects.revive_bridge(bi);
+        assert_eq!(objects.bridge_damaged(&name), Some(false));
+        assert_eq!(
+            objects.objects[objects.bridges[bi].objects[2]].class,
+            class0
+        );
     }
 
     /// A ship under a standing segment rams it: the half facing it takes at least

@@ -512,6 +512,24 @@ fn save_roster(dir: &Path, pilots: &[crate::roster::Pilot], gone: &[crate::roste
     }
 }
 
+/// The damage a campaign's sorties left (`docs/behavior/campaign.md`, "Saved damage").
+fn damage_path(key: &str) -> PathBuf {
+    crate::pilots::pilot_dir().join(format!("damage_{key}.ini"))
+}
+
+/// Keeps the bridges the report lists as down for the campaign's next sortie on the same map
+/// (`Campaign.saveStatics`).
+fn save_damage(key: &str, map: &str, report: &str) {
+    let mut s = format!("[MAIN]\n  MAP {map}\n[AddBridge]\n");
+    for l in report.lines() {
+        if let Some(b) = l.strip_prefix("bridge ") {
+            s += &format!("  {b}\n");
+        }
+    }
+    let _ = std::fs::create_dir_all(crate::pilots::pilot_dir());
+    let _ = std::fs::write(damage_path(key), s);
+}
+
 fn dgen_path() -> PathBuf {
     crate::pilots::pilot_dir().join("dynamic.ini")
 }
@@ -2268,6 +2286,7 @@ impl Menu {
             .map(|c| c.stages.clone())
             .unwrap_or_default();
         let Some(alts) = stages.get(self.career.stage) else {
+            let _ = std::fs::remove_file(damage_path(&career_key(&dir)));
             self.status = "Campaign complete".into();
             return;
         };
@@ -3056,8 +3075,45 @@ impl Menu {
             self.open_difficulty(Screen::Briefing);
         }
         if fly {
-            self.launch_with(&["--mission".into(), mission], career);
+            let mut args = vec!["--mission".into(), mission.clone()];
+            if let Some(key) = self.damage_key(dgen, career) {
+                let saved = damage_path(&key);
+                let map = |text: &str| {
+                    text.lines()
+                        .skip_while(|l| !l.trim().eq_ignore_ascii_case("[MAIN]"))
+                        .find_map(|l| l.trim().strip_prefix("MAP "))
+                        .map(|m| m.trim().to_owned())
+                };
+                let saved_map = std::fs::read_to_string(&saved).ok().and_then(|t| map(&t));
+                if saved_map.is_some() && saved_map == Some(self.mission_map(&mission)) {
+                    args.push("--statics".into());
+                    args.push(saved.to_string_lossy().into_owned());
+                }
+            }
+            self.launch_with(&args, career);
         }
+    }
+
+    /// The key a campaign's saved damage is kept under: `dgen` for the dynamic campaign, the
+    /// career's for a campaign; `None` for single missions.
+    fn damage_key(&self, dgen: bool, career: bool) -> Option<String> {
+        if dgen {
+            Some("dgen".into())
+        } else if career && !self.career.campaign.is_empty() {
+            Some(career_key(&self.career.campaign))
+        } else {
+            None
+        }
+    }
+
+    /// The map of `mission` (as `--mission` takes it).
+    fn mission_map(&self, mission: &str) -> String {
+        let file = if Path::new(mission).is_absolute() {
+            PathBuf::from(mission)
+        } else {
+            self.root.join(mission)
+        };
+        il2_formats::mission::Mission::parse(&std::fs::read(file).unwrap_or_default()).map
     }
 
     fn sep1024(&mut self, px: f32, py: f32, w: f32, h: f32, r: [f32; 4]) {
@@ -3589,6 +3645,7 @@ impl Menu {
         }
         self.confirm = None;
         self.status.clear();
+        let _ = std::fs::remove_file(damage_path(&key));
         self.career = Career {
             campaign: path,
             rank: self.cnew[1] as i32,
@@ -4171,6 +4228,10 @@ impl Menu {
 
     /// Generates the next sortie of the chosen operation for `class` and opens its briefing.
     fn dgen_generate(&mut self, class: &str) {
+        // A new campaign starts with no damage (`GUIDGenNew`: `clearSavedStatics`).
+        if self.dynamic.sorties == 0 {
+            let _ = std::fs::remove_file(damage_path("dgen"));
+        }
         if self.dynamic.loaded.is_none() {
             let Some(name) = self.dynamic.theaters.get(self.dynamic.sel).cloned() else {
                 return;
@@ -5967,6 +6028,13 @@ impl Menu {
         } else {
             self.s("single.Failed", "Mission Failed")
         };
+        // A completed sortie keeps its damage for the next one (`GUIDGenDeBriefing.saveCampaign`).
+        if success {
+            if let Some(key) = self.damage_key(dgen, career) {
+                let map = self.mission_map(&self.flown.clone());
+                save_damage(&key, &map, &text);
+            }
+        }
         if dgen {
             self.update_roster(&text);
             self.dynamic.sorties += 1;

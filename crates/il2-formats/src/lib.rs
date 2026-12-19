@@ -1,5 +1,6 @@
 //! Parsers for IL-2 1946 asset formats. Specifications live in `docs/formats/`.
 
+pub mod ascii_bits;
 pub mod binsect;
 pub mod finger;
 pub mod him;

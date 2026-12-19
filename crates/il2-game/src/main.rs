@@ -152,6 +152,10 @@ struct Args {
     /// host's callsign) and its player limit, 2–32 (the hosting pilot counts).
     #[arg(long)]
     server_name: Option<String>,
+    /// Damage an earlier sortie of the campaign left (`docs/formats/mission.md`, "Saved damage"):
+    /// a section file whose `[AddBridge]` adds to the mission's own.
+    #[arg(long)]
+    statics: Option<PathBuf>,
     #[arg(long, default_value_t = 32)]
     max_players: usize,
     /// Side in a multiplayer dogfight: 1 red, 2 blue (picks the born place).
@@ -6903,7 +6907,23 @@ fn main() {
         if let Some(m) = &mission {
             mission_objects::add_mission(&mut b, &vfs, &fms, m, &statics_ini, units_in_ground);
         }
-        b.finish()
+        let mut o = b.finish();
+        if let Some(path) = &args.mission {
+            let data = if std::path::Path::new(path).is_absolute() {
+                std::fs::read(path).ok()
+            } else {
+                vfs.read(path).ok()
+            };
+            let saved = args.statics.as_ref().and_then(|p| std::fs::read(p).ok());
+            if let Some(data) = data {
+                load_saved_damage(
+                    &mut o,
+                    &il2_formats::SectFile::parse(&data),
+                    saved.map(|d| il2_formats::SectFile::parse(&d)).as_ref(),
+                );
+            }
+        }
+        o
     };
     if std::env::var_os("IL2_TRACE").is_some() {
         eprintln!("skipped classes: {:?}", map_objects.skipped);
@@ -7346,7 +7366,8 @@ fn main() {
                         &combat.tally,
                         &sim,
                         args.mission.as_deref(),
-                    ),
+                    )
+                    + &bridges_report(&view.objects),
             );
         }
         if let (Some(t), true) = (traffic.as_ref(), std::env::var_os("IL2_TRACE").is_some()) {
@@ -7889,11 +7910,91 @@ fn main() {
                     &game.combat.tally,
                     &game.sim,
                     args.mission.as_deref(),
-                );
+                )
+                + &bridges_report(&game.view.objects);
         if let Err(e) = std::fs::write(path, report) {
             eprintln!("result {}: {e}", path.display());
         }
     }
+}
+
+/// Puts the bridges in the state the mission's `[Bridge]` and `[AddBridge]` sections, and the
+/// `[AddBridge]` of `saved`, give (`Statics.loadStateBridges`), then makes whole again the bridges
+/// the mission is about: ground attack targets, bridges on columns' roads and bridge objectives
+/// (`Mission.checkBridgesAndHouses`).
+fn load_saved_damage(
+    o: &mut objects::MapObjects,
+    mis: &il2_formats::SectFile,
+    saved: Option<&il2_formats::SectFile>,
+) {
+    use il2_formats::ascii_bits;
+    let mut apply = |f: &il2_formats::SectFile, name: &str, add: bool| {
+        if let Some(s) = f.section(name) {
+            for (k, v) in &s.entries {
+                let i = ascii_bits::decode_int(k) as usize;
+                o.set_bridge_state(i, &ascii_bits::decode(v, 6 * v.len()), add);
+            }
+        }
+    };
+    apply(mis, "Bridge", false);
+    apply(mis, "AddBridge", true);
+    if let Some(s) = saved {
+        apply(s, "AddBridge", true);
+    }
+    let named = |n: &str| {
+        n.strip_prefix("Bridge")
+            .and_then(|i| i.parse::<usize>().ok())
+    };
+    let mut whole = Vec::new();
+    for s in &mis.sections {
+        if s.name.ends_with("_Way") {
+            for (k, v) in &s.entries {
+                if k == "GATTACK" {
+                    whole.extend(v.split_whitespace().nth(4).and_then(named));
+                }
+            }
+        } else if s.name.ends_with("_Road") {
+            // `x y width`: a negative width is `-(index + 1)` of the bridge the road crosses.
+            for (_, v) in &s.entries {
+                let w = v
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|w| w.parse::<f64>().ok());
+                if let Some(w) = w.filter(|&w| w <= -1.0) {
+                    whole.push((-w) as usize - 1);
+                }
+            }
+        }
+    }
+    if let Some(t) = mis.section("Target") {
+        for (k, v) in &t.entries {
+            let line: Vec<&str> = std::iter::once(k.as_str())
+                .chain(v.split_whitespace())
+                .collect();
+            if matches!(line.first(), Some(&"2" | &"7")) {
+                whole.extend(line.get(9).copied().and_then(named));
+            }
+        }
+    }
+    for i in whole {
+        o.revive_bridge(i);
+    }
+}
+
+/// The bridges with a part down, for the result: `bridge <index> <segments>` in the original's
+/// saved form (`Statics.saveStateBridges`).
+fn bridges_report(o: &objects::MapObjects) -> String {
+    use il2_formats::ascii_bits;
+    o.bridge_states()
+        .into_iter()
+        .map(|(i, bits)| {
+            format!(
+                "bridge {} {}\n",
+                ascii_bits::encode_int(i as u32),
+                ascii_bits::encode(&bits)
+            )
+        })
+        .collect()
 }
 
 /// The player's shooting and fate for the Quick Mission Builder's statistics:

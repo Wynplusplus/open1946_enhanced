@@ -109,3 +109,23 @@ the same after OpenIL2 writes it back (`il2_formats::mission_doc`, test
   `[BornPlace<n>]` lists the aircraft (`air.ini` keys) allowed at line `n`'s base.
 - The briefing is the mission's `.properties` file: `Name`, `Short`, `Description`, with
   `.properties` escapes (`\n`, `\uXXXX`).
+
+
+## Saved damage (`[Bridge]`, `[AddBridge]`, `[House]`, `[AddHouse]`)
+**Verified** from the runtime (`Statics.loadStateBridges`, `saveStateBridges`, `AsciiBitSet`).
+Damage an earlier flight left, applied after the map's objects are placed (single, co-op and
+dogfight missions alike).
+- Each line is `<index> <state>`: the map's bridge index (`formats/static.md`, "Bridges") and its
+  down halves, two bits per segment from the bridge's start, the begin half first.
+- Both are bit strings of six bits per character, the lowest bit first, with the alphabet
+  `0`–`9`, `a`–`z`, `A`–`Z`, `-`, `+` for 0–63. The index is a 32-bit number written so, its
+  trailing `0` characters dropped; characters past the end of a state read as 0.
+- `[Bridge]` sets the bridge to that state. `[AddBridge]`, read after it, adds its halves to
+  what is already down. A half down brings down the half joined to it in the next or previous
+  segment; there is no collapse to watch and no kill.
+- Then the bridges the mission is about are made whole again: those a flight's `GATTACK`
+  waypoint names, those a column's road crosses (`_Road` points with a negative width), and those
+  of destroy- and defend-bridge objectives. Destroy- and defend-ground objectives make the houses
+  in their area whole.
+- `[House]`/`[AddHouse]` do the same for map houses, keyed by the runtime's house block; OpenIL2
+  does not read them.

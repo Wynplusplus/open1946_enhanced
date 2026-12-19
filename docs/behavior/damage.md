@@ -88,7 +88,8 @@ threshold of 100 kg TNT on highway and railway bridges, 120 and 10 kg on country
   with its meshes; OpenIL2 takes a ship of a moving column whose footprint circle (half its hull's
   diagonal from above) reaches the segment's deck rectangle (its span along the bridge by the
   bridge's width) seen from above.
-- Not yet in OpenIL2: damaged bridges in DGen's saved state.
+- A campaign keeps the bridges down after a completed sortie for its next one on the same map
+  (`campaign.md`, "Saved damage"; `formats/mission.md`).
 
 ## Aircraft
 
