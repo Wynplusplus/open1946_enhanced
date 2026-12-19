@@ -162,3 +162,36 @@ seconds), `startingspeed` (added along the nose on release), and `dropSpeed` (km
 
   As above, each tick moves the torpedo along its velocity turned by the gyro angle.
 - Not modelled: the `FragileTorps` difficulty checks on entry speed and angle.
+
+## Bomb sights (`TypeBomber`, `Scheme…Bomber…`)
+Level bombers carry a sight (`TypeBomber`); each family (`Scheme2BomberLotfe7C` for the
+Lotfe 7C, `Scheme2BomberOPB1` for the OPB-1, `SchemeBomberNorden`, the Type 90…) has its own
+steps and limits, and some aircraft their own sight on top (the He 111 H-2's BZG 2). OpenIL2
+models one sight after the Lotfe 7C and OPB-1 pattern for every aircraft with a bombardier
+station. Its state, read by the bombardier cockpits: forward angle (`fSightCurForwardAngle`,
+degrees from straight down), the angle the bombs need (`fSightSetForwardAngle`), side slip
+(`fSightCurSideslip`), altitude (`fSightCurAltitude`, m), speed (`fSightCurSpeed`, km/h true),
+distance (`fSightCurDistance`, m ahead along the ground) and automation (`bSightAutomation`).
+
+- **Bomb throw**: the drop distance for altitude h and speed v is the aircraft's ballistic
+  table where it has one (`getBombDist`), else v·√(2h/g) (`v·√(0.2038736·h)`); the angle the
+  bombs need is atan(distance / h).
+- **Simple sights** (Realistic Bombsights off): every tick the altitude is the aircraft's height
+  above the ground where the needed angle's line meets it, the speed the aircraft's, so the
+  needed angle is always right. Toggling automation or resetting the distance moves the sight
+  to it.
+- **Realistic sights**: altitude (Increase/Decrease Sight Altitude, 10 m steps, 100…10000 m;
+  reset 850 m) and speed (2 km/h steps, 100…700 km/h; reset 150 km/h) are set by hand and the
+  needed angle follows them, so the bombs fall where the settings, not the aircraft, say.
+- **Distance** (Increase/Decrease Sight Distance): the forward angle in 0.5° steps, −20…80°;
+  the distance follows (altitude · tan angle). Changing it switches automation off. The log
+  shows `BombsightElevation`.
+- **Side slip** (Sight Right/Left): 1° steps within ±45° (the OPB-1's); the log shows
+  `BombsightSlip`.
+- **Automation** (Bombsight Automation On/Off): with it on the sight tracks the target set
+  under the reticle: the distance shrinks with the speed each tick and the forward angle
+  follows; once the distance falls below the drop distance the sight releases the bombs once
+  (`bombsightAutoPickle`: bomb trigger held, log `BombsightBombdrop`), and at distance 0
+  automation switches off. The log shows `BombsightAutomationON`/`OFF`. The original's
+  Lotfe needs 850 m of altitude for automation; OpenIL2 has no such floor.
+- The sight's keys work from the bombardier's station and from the pilot's seat.

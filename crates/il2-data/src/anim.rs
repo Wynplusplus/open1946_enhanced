@@ -1412,6 +1412,24 @@ impl<'a> Machine<'a> {
             }
         }
         match recv {
+            // The view the cockpit asks of the pilot's head (`HookPilot.setInstantOrient`): a
+            // bomb sight's line, kept for the camera (`Instruments::view_orient`).
+            V::Sym(p)
+                if self.world.is_some()
+                    && p.starts_with("HookPilot.")
+                    && name == "setInstantOrient"
+                    && args.len() == 3 =>
+            {
+                for (k, a) in ["a", "t", "k"].iter().zip(&args) {
+                    let x = match a {
+                        V::F(x) => *x,
+                        V::I(i) => *i as f32,
+                        _ => 0.0,
+                    };
+                    self.statics.insert(format!("#view.{k}"), V::F(x));
+                }
+                Ok(None)
+            }
             V::Sym(p) => {
                 let strs: Vec<String> = args
                     .iter()
@@ -2370,6 +2388,43 @@ impl Instruments {
         let out = (f("Yaw"), -f("Pitch"));
         m.objects.truncate(o);
         out
+    }
+
+    /// Sets a field of the cockpit object (`bEntered`, `aAim`…), as its own code would.
+    pub fn set_field(&mut self, name: &str, value: f32, boolean: bool) {
+        let v = if boolean {
+            V::I(value as i32)
+        } else {
+            V::F(value)
+        };
+        self.m.fields.insert(name.to_owned(), v);
+    }
+
+    /// A number field of the cockpit object (`saveBSFov`…), if it has been set.
+    pub fn field(&self, name: &str) -> Option<f32> {
+        match self.m.fields.get(name)? {
+            V::F(x) => Some(*x),
+            V::I(i) => Some(*i as f32),
+            V::D(x) => Some(*x as f32),
+            _ => None,
+        }
+    }
+
+    /// The head orientation the cockpit's code last asked for with
+    /// `HookPilot.setInstantOrient(azimuth, tangage, roll)`, in degrees; `None` before any.
+    pub fn view_orient(&self) -> Option<[f32; 3]> {
+        let g = |k: &str| match self.m.statics.get(&format!("#view.{k}")) {
+            Some(V::F(x)) => Some(*x),
+            _ => None,
+        };
+        Some([g("a")?, g("t")?, g("k")?])
+    }
+
+    /// Forgets the requested head orientation (leaving the sight).
+    pub fn clear_view_orient(&mut self) {
+        for k in ["a", "t", "k"] {
+            self.m.statics.remove(&format!("#view.{k}"));
+        }
     }
 
     /// The first failure inside a helper call that was skipped.

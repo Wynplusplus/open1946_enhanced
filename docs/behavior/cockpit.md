@@ -150,8 +150,8 @@ class whose superclasses say what it is: `CockpitPilot` (with `CockpitCopilot` b
 - **Switching** (`AircraftHotKeys.switchToCockpit`): "Pilot or Gunner Position"
   (`changeCockpit`) takes the next station, after the last the pilot's again; "Jump to Cockpit
   #n" (`cockpitView0`…`9`) takes station n (#1 the pilot's). Switching also returns to the
-  cockpit view. OpenIL2 offers the pilot's and the gunners' stations; bombardier and copilot
-  stations are not ported yet.
+  cockpit view. OpenIL2 offers the pilot's, the gunners' and the bombardiers' stations;
+  copilot stations are not ported yet.
 - **The gun** (`HookGunner.mouseMove`): the mouse turns it: the gun's `Orient` takes the
   movement (yaw to the right, tangage up), is wrapped (`Orient.wrap`: pitch within ±90°, yaw and
   roll within ±180°), then the station's own code clips it (`clipAnglesGun`: each cockpit class
@@ -211,3 +211,25 @@ padlocks have no default key (the original's are Shift F4/F5). Out of sight coun
 target (a ground unit is looked at 3 m above its base), or clouds letting less than 0.05 of the view
 through (docs/behavior/ai.md "Clouds"). The original's easing of the head, and its tests against
 the cockpit frame, the own aircraft and other objects, are not ported.
+
+## Bombardier stations (`CockpitBombardier`, `CockpitAuxiliary`)
+A bombardier station is a `CockpitAuxiliary`: its view sits at the mesh's `CAMERA` hook and the
+mouse turns the head (azimuth ±145°, tangage −60…90°). Its trigger group (`weaponControlNum`,
+3 for bombardiers) is the bombs: the fire keys and the left button drop them.
+
+- **Looking through the sight** (`cockpitAim`, "Toggle Gunsight", default Shift F1; OpenIL2
+  binds F9 as it does not bind combinations): the station's `doToggleAim` moves the head to the
+  `CAMERAAIM` hook (the sight's eyepiece), sets the cockpit's `bEntered` and narrows the view to
+  the sight's field (`saveBSFov`, 23.913° across unless the cockpit keeps another). The
+  constructor takes the eyepiece's direction as `aAim` (azimuth), `tAim` (tangage), `kAim`.
+  While `bEntered` is set the cockpit's own code shows the reticle parts (`BlackBox`,
+  `zReticle`, `zAngleMark…`, per cockpit) and steers the view each tick with
+  `HookPilot.setInstantOrient(azimuth, tangage, roll)`, typically `aAim` less the sight's side
+  slip and `tAim` plus its forward angle: the line of sight tilts forward with the sight.
+  OpenIL2 runs that code from the install and takes the requested orientation for the camera
+  (`Orient.set`: azimuth to the right, tangage up); the cockpit reads the aircraft's sight
+  state as `fm.actor.fSightCurForwardAngle`, `fSightSetForwardAngle`, `fSightCurSideslip`,
+  `fSightCurAltitude`, `fSightCurSpeed`, `bSightAutomation`. The original first swings the
+  head down (`setSimpleAimOrient(0, −90, 0)`) and enters when it gets there; OpenIL2 enters at
+  once. Leaving the sight or the station restores the head and field of view.
+- The sight itself is the aircraft's: see `weapons.md`, "Bomb sights".

@@ -94,6 +94,9 @@ pub struct AircraftAssets {
     pub cockpit: Option<crate::cockpit::Cockpit>,
     /// The other crew stations the player may take: gunners (`Classes::cockpits`), in order.
     pub stations: Vec<(il2_data::CockpitInfo, crate::cockpit::Cockpit)>,
+    /// The bomb sight's side slip step and limit, degrees, by sight family (docs/behavior/
+    /// weapons.md, "Bomb sights").
+    pub sight_slip: (f64, f64),
     pub mesh: MeshData,
     pub rig: il2_render::scene::Rig,
     pub tracks: Vec<il2_data::anim::Track>,
@@ -394,6 +397,7 @@ pub fn load_aircraft_look(
         hook_frames: Vec::new(),
         cockpit: None,
         stations: Vec::new(),
+        sight_slip: (1.0, 45.0),
         mesh: MeshData::default(),
         rig: rig.clone(),
         tracks: tracks.clone(),
@@ -486,6 +490,18 @@ pub fn load_aircraft_look(
     let short = class.rsplit('.').next().unwrap_or(class);
     let lineage = classes.lineage(class);
     let is = |names: &[&str]| lineage.iter().any(|c| names.contains(&c.as_str()));
+    let family = |part: &str| lineage.iter().any(|c| c.contains(part));
+    let sight_slip = if family("Lotfe") {
+        (0.05, 2.0)
+    } else if family("Norden") {
+        (0.05, 3.0)
+    } else if family("OPB2") {
+        (0.5, 30.0)
+    } else if family("Type90") {
+        (0.5, 15.0)
+    } else {
+        (1.0, 45.0)
+    };
     let radiator = if is(&[
         "GLADIATOR",
         "DXXI_DK",
@@ -533,7 +549,12 @@ pub fn load_aircraft_look(
         classes
             .cockpits(class)
             .into_iter()
-            .filter(|c| c.kind == il2_data::CockpitKind::Gunner)
+            .filter(|c| {
+                matches!(
+                    c.kind,
+                    il2_data::CockpitKind::Gunner | il2_data::CockpitKind::Bombardier
+                )
+            })
             .filter_map(|c| {
                 let cp = crate::cockpit::Cockpit::load_class(
                     vfs, &classes, &c.class, &c.him, &him, paint, skin,
@@ -606,6 +627,7 @@ pub fn load_aircraft_look(
         hook_frames,
         cockpit,
         stations,
+        sight_slip,
         mesh,
         rig,
         tracks,

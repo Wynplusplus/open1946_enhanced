@@ -7,6 +7,7 @@ mod audio;
 mod beacons;
 mod bindings;
 mod blast;
+mod bombsight;
 mod briefing;
 mod clouds;
 mod cockpit;
@@ -309,6 +310,12 @@ struct Args {
     /// Screenshot at a gunner station: the gun's "yaw,tangage" in degrees.
     #[arg(long, value_delimiter = ',', allow_hyphen_values = true)]
     gun_aim: Option<Vec<f32>>,
+    /// Screenshot at a bombardier station: look through the bomb sight.
+    #[arg(long)]
+    bomb_sight: bool,
+    /// Screenshot at the bomb sight: its forward angle in degrees (default the needed one).
+    #[arg(long, allow_hyphen_values = true)]
+    sight_angle: Option<f32>,
     /// Screenshot: strike these chunks at the start (e.g. `WingLOut_D0,StabL_D0`).
     #[arg(long, value_delimiter = ',')]
     damage: Option<Vec<String>>,
@@ -476,16 +483,41 @@ fn cockpit_camera(
 
 /// A gunner station's view: from the cockpit's `CAMERA` hook (body coordinates, posed with
 /// the turret), looking along its x axis (`HookGunner`).
-fn station_camera(s: &Sim, frame: Mat4, aspect: f32) -> (Mat4, Mat4, DVec3) {
+fn station_camera(s: &Sim, frame: Mat4, aspect: f32, fov_x: f32) -> (Mat4, Mat4, DVec3) {
     let frame = frame.as_dmat4();
     let eye = s.pos + s.ori * frame.w_axis.truncate();
     let fwd = s.ori * frame.x_axis.truncate().normalize();
     let up = s.ori * frame.z_axis.truncate().normalize();
     let view = DMat4::look_at_rh(DVec3::ZERO, fwd, up).as_mat4();
-    let fovy = 2.0 * (1.0f32 / aspect).atan();
+    let fovy = 2.0 * ((fov_x.to_radians() / 2.0).tan() / aspect).atan();
     let world = Mat4::perspective_rh(fovy, aspect, 0.5, 150_000.0) * view;
     let near = Mat4::perspective_rh(fovy, aspect, 0.02, 20.0) * view;
     (world, near, eye)
+}
+
+/// A station's view frame (body coordinates, looking along x) and horizontal field of view: a
+/// gunner's along the gun, a bombardier's head turned by `aim` (azimuth, tangage) or, at the
+/// sight, the sight's line (docs/behavior/cockpit.md, "Bombardier stations").
+fn station_view(
+    info: &il2_data::CockpitInfo,
+    cp: &cockpit::Cockpit,
+    aim: (f32, f32),
+) -> (Mat4, f32) {
+    if info.kind != il2_data::CockpitKind::Bombardier {
+        return (cp.camera_frame(), 90.0);
+    }
+    if cp.sighting {
+        return (cp.sight_frame(), cp.sight_fov());
+    }
+    let at = cp.camera_frame().w_axis.truncate();
+    (
+        Mat4::from_translation(at) * cockpit::orient_matrix(aim.0, aim.1, 0.0),
+        90.0,
+    )
+}
+
+fn is_bombardier(info: &il2_data::CockpitInfo) -> bool {
+    info.kind == il2_data::CockpitKind::Bombardier
 }
 
 /// Hides the crew figures (nodes `Pilot…`, `Head…`) of an aircraft seen from its cockpit.
@@ -1585,6 +1617,10 @@ struct Game {
     station_gpu: Vec<Option<GpuMesh>>,
     /// While the player mans a gun: the direction the aircraft holds (the pilot's seat empty).
     station_course: Option<DVec3>,
+    /// The aircraft's bomb sight (docs/behavior/weapons.md, "Bomb sights").
+    sight: bombsight::BombSight,
+    /// The sight has released the bombs: the bomb trigger stays held.
+    sight_release: bool,
     /// Hours since midnight.
     time_of_day: f64,
     /// In the cockpit (F1), head turned by (yaw, pitch).
@@ -1815,6 +1851,20 @@ impl Game {
             .get(key)
             .cloned()
             .unwrap_or_else(|| key.to_owned());
+        self.hud.log(0, text);
+    }
+
+    /// A control log message with its `{0}` filled in.
+    fn log_with(&mut self, key: &str, arg: &str) {
+        if self.playback.is_some() || !self.hud_log_on {
+            return;
+        }
+        let text = self
+            .hud_log
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| format!("{key} {{0}}"))
+            .replace("{0}", arg);
         self.hud.log(0, text);
     }
 
@@ -3379,6 +3429,9 @@ impl Game {
                 return false;
             }
         }
+        if self.sight_key(code) {
+            return false;
+        }
         if let Some(n) = bindings::station_key(code) {
             match n {
                 None => {
@@ -4432,6 +4485,85 @@ impl Game {
     /// Takes crew station `n` (`AircraftHotKeys.switchToCockpit`): 0 the pilot's seat, n the
     /// n-th gunner's. Leaving the pilot's seat hands the aircraft to the autopilot
     /// (Auto Autopilot), which holds the heading and height it had; coming back takes it over.
+    /// Whether the aircraft has a bombardier's station, and so a bomb sight.
+    fn has_bomb_sight(&self) -> bool {
+        self.assets.stations.iter().any(|(i, _)| is_bombardier(i))
+    }
+
+    /// Toggle Gunsight at a bombardier's station and the bomb sight's commands (canonical
+    /// keys, `bindings.rs`). True when `code` was one of them.
+    fn sight_key(&mut self, code: KeyCode) -> bool {
+        if code == KeyCode::F9 {
+            if self.station > 0 && self.in_cockpit && self.orbit.is_none() {
+                let (info, cp) = &mut self.assets.stations[self.station - 1];
+                if is_bombardier(info) && cp.has_sight() {
+                    let on = !cp.sighting;
+                    cp.set_sighting(on);
+                }
+            }
+            return true;
+        }
+        let realistic = self.difficulty.has(difficulty::Flag::RealisticBombsights);
+        let slip = self.assets.sight_slip;
+        let sight = &mut self.sight;
+        let msg = match code {
+            KeyCode::Lang1 => {
+                if !realistic && !sight.automation {
+                    sight.to_needed();
+                }
+                let on = sight.toggle_automation();
+                Some((
+                    if on {
+                        "BombsightAutomationON"
+                    } else {
+                        "BombsightAutomationOFF"
+                    },
+                    None,
+                ))
+            }
+            KeyCode::Lang2 | KeyCode::Lang3 => {
+                sight.adjust_distance(code == KeyCode::Lang2);
+                Some(("BombsightElevation", Some(format!("{:.1}", sight.forward))))
+            }
+            KeyCode::Lang4 | KeyCode::Lang5 => {
+                sight.adjust_slip(code == KeyCode::Lang4, slip);
+                // The log shows the Lotfe's and Norden's fine steps tenfold, as the original.
+                let shown = if slip.0 < 0.1 {
+                    sight.slip * 10.0
+                } else {
+                    sight.slip
+                };
+                Some(("BombsightSlip", Some(format!("{shown:.1}"))))
+            }
+            KeyCode::Convert | KeyCode::NonConvert if realistic => {
+                sight.adjust_altitude(code == KeyCode::Convert);
+                Some((
+                    "BombsightAltitude",
+                    Some(format!("{}", sight.altitude as i32)),
+                ))
+            }
+            KeyCode::KanaMode | KeyCode::IntlRo if realistic => {
+                sight.adjust_speed(code == KeyCode::KanaMode);
+                Some(("BombsightSpeed", Some(format!("{}", sight.speed as i32))))
+            }
+            KeyCode::Convert | KeyCode::NonConvert | KeyCode::KanaMode | KeyCode::IntlRo => None,
+            _ => return false,
+        };
+        if std::env::var_os("IL2_TRACE").is_some() {
+            eprintln!("bomb sight after {code:?}: {:?}", self.sight);
+        }
+        if !self.has_bomb_sight() {
+            return true;
+        }
+        if let Some((key, arg)) = msg {
+            match arg {
+                None => self.log(key),
+                Some(a) => self.log_with(key, &a),
+            }
+        }
+        true
+    }
+
     fn switch_station(&mut self, n: usize) {
         if n > self.assets.stations.len()
             || self.sim.structure.destroyed
@@ -4447,6 +4579,9 @@ impl Game {
             return;
         }
         let was = self.station;
+        if was > 0 {
+            self.assets.stations[was - 1].1.set_sighting(false);
+        }
         self.station = n;
         if n == 0 {
             self.station_course = None;
@@ -4458,9 +4593,13 @@ impl Game {
                 self.station_course = Some(DVec3::new(f.x, f.y, 0.0).normalize_or(DVec3::X));
             }
             let (y, t) = self.station_aim[n - 1];
-            self.station_aim[n - 1] = self.assets.stations[n - 1].1.aim(y, t);
+            if is_bombardier(&self.assets.stations[n - 1].0) {
+                self.hud.message("Bombardier");
+            } else {
+                self.station_aim[n - 1] = self.assets.stations[n - 1].1.aim(y, t);
+                self.hud.message(&format!("Gunner {n}"));
+            }
             self.grab_cursor(true);
-            self.hud.message(&format!("Gunner {n}"));
         }
     }
 
@@ -4564,6 +4703,11 @@ impl Game {
         self.sim = r.0.clone();
         self.station = 0;
         self.station_course = None;
+        for (_, cp) in &mut self.assets.stations {
+            cp.set_sighting(false);
+        }
+        self.sight = bombsight::BombSight::default();
+        self.sight_release = false;
         let tally = std::mem::take(&mut self.combat.tally);
         let arcade = self.combat.arcade;
         self.combat = Combat::new(r.1.clone(), r.2.clone());
@@ -4792,7 +4936,21 @@ impl Game {
             k(KeyCode::KeyK) || dlf[3] || sel[3],
         ];
         // At a gun: the fire keys and the left button fire it, not the pilot's weapons.
-        let manned = (self.station > 0).then(|| {
+        let bomb_aimer =
+            self.station > 0 && is_bombardier(&self.assets.stations[self.station - 1].0);
+        if bomb_aimer {
+            // At the bombardier's station the fire keys and the left button drop the bombs.
+            let drop = triggers[0] || triggers[1] || triggers[3] || self.dragging || test_fire;
+            triggers = [false, false, false, drop];
+        }
+        if self.sight_release {
+            if k(KeyCode::KeyK) || WeaponGroup::Bombs.ammo(&self.combat) == 0 {
+                self.sight_release = false;
+            } else {
+                triggers[3] = true;
+            }
+        }
+        let manned = (self.station > 0 && !bomb_aimer).then(|| {
             let n = self.station - 1;
             let frame = self.assets.stations[n].1.camera_frame().as_dmat4();
             (
@@ -4813,7 +4971,47 @@ impl Game {
             self.aim.relax(dt, 1.5, settled);
         }
         let aim_flies = self.mouse_aim && self.playback.is_none() && !self.sim.structure.destroyed;
+        let has_sight = self.assets.stations.iter().any(|(i, _)| is_bombardier(i));
+        let realistic_sight = self.difficulty.has(difficulty::Flag::RealisticBombsights);
         while self.acc >= TICK {
+            if has_sight && !self.sim.structure.destroyed {
+                // The bomb sight: simple sights measure height above the aimed-at ground and
+                // speed; automation tracks and releases.
+                if !realistic_sight {
+                    let fwd = self.sim.ori * DVec3::X;
+                    let flat = DVec3::new(fwd.x, fwd.y, 0.0).normalize_or(DVec3::X);
+                    let d = self.sight.distance.max(0.0).min(20_000.0);
+                    let at = self.sim.pos + flat * d;
+                    let h = self.sim.pos.z - field.height_at(at.x, at.y);
+                    self.sight.measure(h, self.sim.vel.length() * 3.6);
+                }
+                let st = self.sight.step(TICK);
+                if st.release && std::env::var_os("IL2_TRACE").is_some() {
+                    eprintln!(
+                        "bomb sight release: {} stores aboard",
+                        WeaponGroup::Bombs.ammo(&self.combat)
+                    );
+                }
+                if st.release && WeaponGroup::Bombs.ammo(&self.combat) > 0 {
+                    self.sight_release = true;
+                    self.hud.log(
+                        0,
+                        self.hud_log
+                            .get("BombsightBombdrop")
+                            .cloned()
+                            .unwrap_or_else(|| "Bombs away".into()),
+                    );
+                }
+                if st.automation_off {
+                    self.hud.log(
+                        0,
+                        self.hud_log
+                            .get("BombsightAutomationOFF")
+                            .cloned()
+                            .unwrap_or_else(|| "Bombsight: Automation OFF".into()),
+                    );
+                }
+            }
             if let (Some(course), true) = (self.station_course, self.station > 0) {
                 // The autopilot holds the course while the player mans a gun.
                 let (a, e, r) = self.aim_pilot.update(&self.sim, course, TICK);
@@ -5190,13 +5388,16 @@ impl Game {
         let station = (self.station > 0 && cam.is_some()).then(|| self.station - 1);
         let station_nodes = station.map(|n| {
             let cp = &mut self.assets.stations[n].1;
+            cp.extra = self.sight.table();
             cp.reflect_airframe(self.airframe.chunk_states());
             cp.pose(s, &gun_readings(&self.combat.guns), self.time_of_day, dt)
         });
         let (vp, eye, fg_vp) = match (self.orbit, cam) {
             (None, Some(_)) if station.is_some() => {
-                let frame = self.assets.stations[station.unwrap()].1.camera_frame();
-                let (vp, near, eye) = station_camera(s, frame, r.aspect());
+                let n = station.unwrap();
+                let (info, cp) = &self.assets.stations[n];
+                let (frame, fov) = station_view(info, cp, self.station_aim[n]);
+                let (vp, near, eye) = station_camera(s, frame, r.aspect(), fov);
                 (vp, eye, Some(near))
             }
             (Some(o), _) => {
@@ -5654,9 +5855,18 @@ impl ApplicationHandler for Game {
                 let k = 0.1;
                 let n = self.station - 1;
                 let (y, t) = self.station_aim[n];
-                self.station_aim[n] = self.assets.stations[n]
-                    .1
-                    .aim(y - (dx * k) as f32, t - (dy * k) as f32);
+                let (info, cp) = &mut self.assets.stations[n];
+                self.station_aim[n] = if !is_bombardier(info) {
+                    cp.aim(y - (dx * k) as f32, t - (dy * k) as f32)
+                } else if cp.sighting {
+                    (y, t)
+                } else {
+                    // A bombardier's head (`CockpitAuxiliary`): azimuth ±145°, tangage −60…90°.
+                    (
+                        (y + (dx * k) as f32).clamp(-145.0, 145.0),
+                        (t - (dy * k) as f32).clamp(-60.0, 90.0),
+                    )
+                };
                 return;
             }
             if self.mouse_aim && self.focused && self.orbit.is_none() {
@@ -7633,6 +7843,7 @@ fn main() {
         }
         let mut fg_vp = None;
         let station = args.station.filter(|&n| n > 0);
+        let station_info = station.and_then(|n| assets.stations.get(n - 1).map(|s| s.0.clone()));
         let chosen = match station {
             Some(n) => assets.stations.get_mut(n - 1).map(|s| &mut s.1),
             None => assets.cockpit.as_mut(),
@@ -7640,19 +7851,46 @@ fn main() {
         let cockpit_gpu = match (&args.cockpit, chosen) {
             (Some(head), Some(cp)) => {
                 let g = |i: usize| head.get(i).copied().unwrap_or(0.0).to_radians();
-                if station.is_some() {
+                if let Some(info) = station_info {
                     let a = args.gun_aim.clone().unwrap_or_default();
-                    let kept = cp.aim(
+                    let a = (
                         a.first().copied().unwrap_or(0.0),
                         a.get(1).copied().unwrap_or(0.0),
                     );
+                    let mut sight = bombsight::BombSight::default();
+                    let ground = field.height_at(sim.pos.x, sim.pos.y);
+                    sight.measure(sim.pos.z - ground, sim.vel.length() * 3.6);
+                    sight.forward = args.sight_angle.map_or(sight.needed, f64::from);
+                    cp.extra = sight.table();
+                    let kept = if is_bombardier(&info) {
+                        a
+                    } else {
+                        cp.aim(a.0, a.1)
+                    };
                     eprintln!("gun aim kept: {kept:?}");
                     for _ in 0..3 {
                         cp.pose(&sim, &gun_readings(&combat.guns), time_of_day, TICK);
                     }
+                    if args.bomb_sight {
+                        cp.set_sighting(true);
+                        eprintln!(
+                            "bomb sight: needed {:.1}° at {:.0} m, {:.0} km/h",
+                            sight.needed, sight.altitude, sight.speed
+                        );
+                    }
                     cp.pose(&sim, &gun_readings(&combat.guns), time_of_day, TICK);
-                    let (world, near, e) =
-                        station_camera(&sim, cp.camera_frame(), w as f32 / h as f32);
+                    cp.pose(&sim, &gun_readings(&combat.guns), time_of_day, TICK);
+                    let (frame, fov) = station_view(&info, cp, kept);
+                    if std::env::var_os("IL2_TRACE").is_some() {
+                        eprintln!(
+                            "station {:?}: sight hook {}, sighting {}, fov {fov}, view {:?}",
+                            info.kind,
+                            cp.has_sight(),
+                            cp.sighting,
+                            frame.x_axis.truncate()
+                        );
+                    }
+                    let (world, near, e) = station_camera(&sim, frame, w as f32 / h as f32, fov);
                     (vp, eye, fg_vp) = (world, e, Some(near));
                 } else {
                     let (world, near, e) =
@@ -7872,6 +8110,8 @@ fn main() {
         station_aim: vec![(0.0, 0.0); station_count],
         station_gpu: Vec::new(),
         station_course: None,
+        sight: bombsight::BombSight::default(),
+        sight_release: false,
         in_cockpit: args.view_plane == 0,
         view_target: args.view_plane,
         exit_at_end: args.exit_at_end,

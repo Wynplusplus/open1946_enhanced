@@ -263,10 +263,12 @@ impl<'a> Classes<'a> {
                     .map(|c| c.this_class.rsplit('/').next().unwrap_or("").to_owned())
                     .collect();
                 let has = |n: &str| supers.iter().any(|s| s == n);
-                let kind = if has("CockpitGunner") {
-                    CockpitKind::Gunner
-                } else if has("CockpitBombardier") {
+                // Bombardiers first: `CockpitBombardier` derives from `CockpitGunner` (through
+                // `CockpitAuxiliary`).
+                let kind = if has("CockpitBombardier") {
                     CockpitKind::Bombardier
+                } else if has("CockpitGunner") {
+                    CockpitKind::Gunner
                 } else if has("CockpitCopilot") {
                     CockpitKind::Copilot
                 } else if has("CockpitPilot") {

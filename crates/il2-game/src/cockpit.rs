@@ -36,6 +36,13 @@ pub struct Cockpit {
     pub chunks: Vec<(String, bool)>,
     /// The `CAMERA` hook: its node and its frame in that node.
     camera: Option<(usize, Mat4)>,
+    /// The `CAMERAAIM` hook (a bomb sight's eyepiece) in body coordinates, the cockpit at
+    /// rest (the original takes it in the constructor, before anything moves).
+    sight: Option<Mat4>,
+    /// Looking through the sight (`bEntered`).
+    pub sighting: bool,
+    /// More values for the cockpit's code (`fm.actor.fSightCurForwardAngle`…).
+    pub extra: Vec<(&'static str, f64)>,
     /// The last pose before hidden nodes were dropped.
     posed: Vec<Mat4>,
 }
@@ -213,20 +220,20 @@ impl Cockpit {
             .find(|(n, _)| n.eq_ignore_ascii_case("CAMERA"))
             .map(|(_, p)| p)?;
         let rig = loader.hier_rig(&path).ok()?;
-        // The `CAMERA` hook's node and frame in it: a gunner's view turns with the turret.
-        let camera = loader.hier_hook_owners(&path).ok().and_then(|owners| {
-            let (_, node) = owners
-                .into_iter()
-                .find(|(n, _)| n.eq_ignore_ascii_case("CAMERA"))?;
-            let i = rig.find(&node)?;
-            let frames = loader
-                .hier_hook_frames(&path, &vec![Mat4::IDENTITY; rig.names.len()])
-                .ok()?;
-            let (_, local) = frames
-                .into_iter()
-                .find(|(n, _)| n.eq_ignore_ascii_case("CAMERA"))?;
-            Some((i, local))
-        });
+        // A hook's node and frame in it: a gunner's view turns with the turret.
+        let owners = loader.hier_hook_owners(&path).unwrap_or_default();
+        let frames = loader
+            .hier_hook_frames(&path, &vec![Mat4::IDENTITY; rig.names.len()])
+            .unwrap_or_default();
+        let hook = |name: &str| {
+            let (_, node) = owners.iter().find(|(n, _)| n.eq_ignore_ascii_case(name))?;
+            let i = rig.find(node)?;
+            let (_, local) = frames.iter().find(|(n, _)| n.eq_ignore_ascii_case(name))?;
+            Some((i, *local))
+        };
+        let camera = hook("CAMERA");
+        let rest = rig.pose(&vec![None; rig.names.len()]);
+        let sight = hook("CAMERAAIM").map(|(i, local)| rest[i] * local);
         let hier = il2_formats::him::Hier::parse(&vfs.read(&path).ok()?).ok()?;
         let visible = hier.nodes.iter().map(|n| !n.hidden).collect();
         let instruments = Instruments::new(classes.cockpit_pool(&cockpit_class));
@@ -246,8 +253,66 @@ impl Cockpit {
             prev_vel: None,
             accel: DVec3::ZERO,
             camera,
+            sight,
+            sighting: false,
+            extra: Vec::new(),
             posed: Vec::new(),
         })
+    }
+
+    /// Whether the station has a bomb sight's eyepiece (`CAMERAAIM`).
+    pub fn has_sight(&self) -> bool {
+        self.sight.is_some()
+    }
+
+    /// Looks through the bomb sight or leaves it (`doToggleAim`): the cockpit's code shows
+    /// the sight's reticle and asks for the view while its `bEntered` is set, starting from the
+    /// eyepiece's direction (`aAim`, `tAim`, `kAim`).
+    pub fn set_sighting(&mut self, on: bool) {
+        if self.sight.is_none() {
+            return;
+        }
+        self.sighting = on;
+        let rest = self.sight_rest();
+        if let Some(ins) = self.instruments.as_mut() {
+            ins.set_field("bEntered", on as u8 as f32, true);
+            if on {
+                let d = rest.x_axis.truncate().normalize();
+                let az = (-(d.y.atan2(d.x)).to_degrees()).rem_euclid(360.0);
+                let t = d.z.clamp(-1.0, 1.0).asin().to_degrees();
+                ins.set_field("aAim", az, false);
+                ins.set_field("tAim", t, false);
+                ins.set_field("kAim", 0.0, false);
+            } else {
+                ins.clear_view_orient();
+            }
+        }
+    }
+
+    /// The eyepiece's frame.
+    fn sight_rest(&self) -> Mat4 {
+        self.sight.unwrap_or_else(|| self.camera_frame())
+    }
+
+    /// The view through the sight in body coordinates (x along the line of sight, z up): at
+    /// the eyepiece, turned as the cockpit's code asks (`HookPilot.setInstantOrient`).
+    pub fn sight_frame(&self) -> Mat4 {
+        let rest = self.sight_rest();
+        let Some([a, t, k]) = self.instruments.as_ref().and_then(|i| i.view_orient()) else {
+            return rest;
+        };
+        let rot = orient_matrix(a, t, k);
+        Mat4::from_translation(rest.w_axis.truncate()) * rot
+    }
+
+    /// The sight's field of view, horizontal degrees (`saveBSFov`, 23.913° unless the cockpit
+    /// keeps another).
+    pub fn sight_fov(&self) -> f32 {
+        self.instruments
+            .as_ref()
+            .and_then(|i| i.field("saveBSFov"))
+            .filter(|f| (5.0..=90.0).contains(f))
+            .unwrap_or(23.913)
     }
 
     /// A gunner station's turret: the gun direction (`Orient` yaw and tangage, degrees) as
@@ -304,6 +369,9 @@ impl Cockpit {
             for t in 0..8 {
                 table.insert(format!("fm.turret[{t}].bIsOperable"), 1.0);
                 table.insert(format!("fm.turret[{t}].bIsAIControlled"), 0.0);
+            }
+            for (k, v) in &self.extra {
+                table.insert((*k).to_owned(), *v);
             }
             for (name, on) in &self.chunks {
                 table.insert(
@@ -517,6 +585,14 @@ fn world_table(
 /// The difficulty's Realistic Navigation Instruments, set when the flight starts.
 pub static REALISTIC_NAV: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// A head orientation as the original's `Orient.set(azimuth, tangage, roll)` (degrees:
+/// azimuth to the right, tangage up) in body coordinates: x along the view, z up.
+pub fn orient_matrix(azimuth: f32, tangage: f32, roll: f32) -> Mat4 {
+    Mat4::from_rotation_z((-azimuth).to_radians())
+        * Mat4::from_rotation_y((-tangage).to_radians())
+        * Mat4::from_rotation_x(roll.to_radians())
+}
+
 #[cfg(test)]
 mod mirror_tests {
     use super::*;
@@ -575,5 +651,21 @@ mod mirror_tests {
         assert!(mirror()
             .view_proj(Mat4::IDENTITY, &[Mat4::ZERO], 10_000.0)
             .is_none());
+    }
+}
+
+#[cfg(test)]
+mod orient_tests {
+    use super::orient_matrix;
+    use glam::Vec3;
+
+    /// Tangage −90° looks straight down; azimuth 90° looks to the right (−y).
+    #[test]
+    fn head_orientations() {
+        let fwd = |a, t| orient_matrix(a, t, 0.0).x_axis.truncate();
+        assert!(fwd(0.0, -90.0).distance(Vec3::new(0.0, 0.0, -1.0)) < 1e-5);
+        assert!(fwd(90.0, 0.0).distance(Vec3::new(0.0, -1.0, 0.0)) < 1e-5);
+        let up = orient_matrix(0.0, -60.0, 0.0).z_axis.truncate();
+        assert!(up.x > 0.8, "looking down, up leans forward: {up}");
     }
 }

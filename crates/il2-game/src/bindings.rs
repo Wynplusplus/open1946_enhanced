@@ -133,12 +133,25 @@ pub const CMDS: &[Cmd] = &[
     cmd!("pilot", "AIRCRAFT_CARRIERHOOK", KeyY),
     cmd!("pilot", "COCKPITDOOR", KeyP),
     cmd!("pilot", "AUX_E", KeyD),
+    // Bomb sight (`5advanced`): unbound in the original's defaults; OpenIL2 binds the
+    // automation and the distance to keys it leaves free.
+    cmd!("pilot", "SIGHT_AUTO_ONOFF", Lang1, [Insert]),
+    cmd!("pilot", "SIGHT_DIST_PLUS", Lang2, [Home]),
+    cmd!("pilot", "SIGHT_DIST_MINUS", Lang3, [End]),
+    cmd!("pilot", "SIGHT_SIDE_RIGHT", Lang4, []),
+    cmd!("pilot", "SIGHT_SIDE_LEFT", Lang5, []),
+    cmd!("pilot", "SIGHT_ALT_PLUS", Convert, []),
+    cmd!("pilot", "SIGHT_ALT_MINUS", NonConvert, []),
+    cmd!("pilot", "SIGHT_SPD_PLUS", KanaMode, []),
+    cmd!("pilot", "SIGHT_SPD_MINUS", IntlRo, []),
     cmd!("aircraftView", "CockpitView", F1),
     cmd!("aircraftView", "OutsideView", F2),
     cmd!("aircraftView", "OutsideViewFollow", F3),
     cmd!("aircraftView", "NextView", F8),
     // Crew stations: the original's C runs OpenIL2's free look, so S by default.
     cmd!("aircraftView", "changeCockpit", LaunchApp2, [KeyS]),
+    // Toggle Gunsight: the original's Shift F1; OpenIL2 binds no combinations, so F9.
+    cmd!("aircraftView", "cockpitAim", F9),
     cmd!("aircraftView", "cockpitView0", BrowserBack, []),
     cmd!("aircraftView", "cockpitView1", BrowserFavorites, []),
     cmd!("aircraftView", "cockpitView2", BrowserForward, []),
