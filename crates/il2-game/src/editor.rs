@@ -34,6 +34,8 @@ pub(super) enum Sel {
     Born(usize),
     /// A front marker (`[FrontMarker]` line).
     Front(usize),
+    /// A static camera (`[StaticCamera]` line).
+    Camera(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -179,6 +181,8 @@ pub(super) struct Editor {
     adding: bool,
     /// Bases tab: clicks place front markers rather than born places.
     adding_front: bool,
+    /// Placing static cameras (Bases tab).
+    adding_cam: bool,
     dragging: Option<Sel>,
     panning: bool,
     focus: Option<Field>,
@@ -296,6 +300,7 @@ impl Editor {
             sel: Sel::None,
             adding: false,
             adding_front: false,
+            adding_cam: false,
             dragging: None,
             panning: false,
             focus: None,
@@ -359,6 +364,15 @@ impl Editor {
     /// Tests: the last flight's second waypoint selected.
     pub(super) fn shot_select_waypoint(&mut self) {
         self.start = false;
+        // Or the first static camera, with `IL2_SHOT_CAMERA`.
+        if std::env::var("IL2_SHOT_CAMERA").is_ok() {
+            if let Some(&(x, y, _, _)) = self.cameras().first() {
+                self.tab = Tab::Bases;
+                self.sel = Sel::Camera(0);
+                self.view = (x, y, 20_000.0);
+                return;
+            }
+        }
         self.tab = Tab::Air;
         if let Some(i) = self.doc.wings.len().checked_sub(1) {
             self.sel = Sel::Wing(
@@ -436,6 +450,53 @@ impl Editor {
                 .iter()
                 .enumerate()
                 .map(|(i, (x, y, a))| (format!("FrontMarker{i}"), format!("{x:.2} {y:.2} {a}")))
+                .collect();
+        }
+        self.dirty = true;
+    }
+
+    /// The static cameras: position, height over the ground and side (`[StaticCamera]`:
+    /// `x y height army`, height 100 when left out, kept within 2–10000; army 0 for everyone;
+    /// `Mission.loadViewPoint`).
+    fn cameras(&self) -> Vec<(f64, f64, f64, u8)> {
+        self.doc
+            .section("StaticCamera")
+            .map(|s| {
+                s.entries
+                    .iter()
+                    .filter_map(|(k, v)| {
+                        let n: Vec<f64> = std::iter::once(k.as_str())
+                            .chain(v.split_whitespace())
+                            .filter_map(|t| t.parse().ok())
+                            .collect();
+                        (n.len() >= 2).then(|| {
+                            (
+                                n[0],
+                                n[1],
+                                n.get(2).copied().unwrap_or(100.0).clamp(2.0, 10_000.0),
+                                n.get(3).copied().unwrap_or(0.0).clamp(0.0, 2.0) as u8,
+                            )
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Writes the static cameras, whole metres as the shipped missions have them.
+    fn set_cameras(&mut self, c: &[(f64, f64, f64, u8)]) {
+        if c.is_empty() {
+            self.doc.remove_section("StaticCamera");
+        } else {
+            let s = self.doc.section_mut("StaticCamera");
+            s.entries = c
+                .iter()
+                .map(|(x, y, h, a)| {
+                    (
+                        format!("{}", x.round() as i64),
+                        format!("{} {} {a}", y.round() as i64, h.round() as i64),
+                    )
+                })
                 .collect();
         }
         self.dirty = true;
@@ -928,6 +989,7 @@ impl Menu {
                 Tab::Ground => "click: add a road point   Esc: done".to_owned(),
                 Tab::Objects => "click: place the object   Esc: done".to_owned(),
                 Tab::Targets => "click: place the objective (on a flight or column for those about one)   Esc: done".to_owned(),
+                Tab::Bases if e.adding_cam => "click: place a static camera   Esc: done".to_owned(),
                 Tab::Bases if e.adding_front => {
                     "click: place a front marker   Esc: done".to_owned()
                 }
@@ -1066,6 +1128,7 @@ impl Menu {
                         | Sel::Target(_)
                         | Sel::Born(_)
                         | Sel::Front(_)
+                        | Sel::Camera(_)
                 )
                 .then_some(h);
                 e.tab = match h {
@@ -1073,7 +1136,7 @@ impl Menu {
                     Sel::Chief(..) => Tab::Ground,
                     Sel::Static(_) => Tab::Objects,
                     Sel::Target(_) => Tab::Targets,
-                    Sel::Born(_) | Sel::Front(_) => Tab::Bases,
+                    Sel::Born(_) | Sel::Front(_) | Sel::Camera(_) => Tab::Bases,
                     Sel::None => e.tab,
                 };
             } else {
@@ -1127,6 +1190,13 @@ impl Menu {
                         }
                         e.set_fronts(&f);
                     }
+                    Sel::Camera(i) => {
+                        let mut c = e.cameras();
+                        if let Some(m) = c.get_mut(i) {
+                            (m.0, m.1) = (x, y);
+                        }
+                        e.set_cameras(&c);
+                    }
                     _ => {}
                 }
                 e.dirty = true;
@@ -1154,6 +1224,25 @@ impl Menu {
                     .rect(q[0] - 4.0, q[1] - 4.0, q[0] + 4.0, q[1] + 4.0, c);
                 self.map_label(q[0] + 7.0, q[1] - lh / 2.0, &format!("Base {}", i + 1), c);
             }
+        }
+        // Static cameras: a small square with a lens, in the side's colour (grey for everyone).
+        for (i, (x, y, _, army)) in e.cameras().into_iter().enumerate() {
+            let q = v.to_screen(x, y);
+            if !in_box(q) {
+                continue;
+            }
+            let c = if e.sel == Sel::Camera(i) {
+                YELLOW
+            } else if army == 0 {
+                [0.3, 0.3, 0.3, 1.0]
+            } else {
+                army_color(army)
+            };
+            self.hud
+                .rect(q[0] - 6.0, q[1] - 4.0, q[0] + 3.0, q[1] + 4.0, c);
+            self.hud
+                .rect(q[0] + 3.0, q[1] - 2.0, q[0] + 7.0, q[1] + 2.0, c);
+            self.map_label(q[0] + 9.0, q[1] - lh / 2.0, &format!("Camera {}", i + 1), c);
         }
         // Front markers: a diamond in the side's colour.
         for (i, (x, y, army)) in e.fronts().into_iter().enumerate() {
@@ -1416,6 +1505,11 @@ impl Menu {
                 return Some(Sel::Front(i));
             }
         }
+        for (i, c) in e.cameras().iter().enumerate().rev() {
+            if near(v.to_screen(c.0, c.1), 8.0) {
+                return Some(Sel::Camera(i));
+            }
+        }
         None
     }
 
@@ -1552,6 +1646,12 @@ impl Menu {
                 all.push(t);
                 e.set_targets(&all);
                 e.sel = Sel::Target(all.len() - 1);
+            }
+            Tab::Bases if e.adding_cam => {
+                let mut c = e.cameras();
+                c.push((x, y, 100.0, 0));
+                e.set_cameras(&c);
+                e.sel = Sel::Camera(c.len() - 1);
             }
             Tab::Bases if e.adding_front => {
                 let mut f = e.fronts();
@@ -1712,6 +1812,14 @@ impl Menu {
                 if i < f.len() {
                     f.remove(i);
                     e.set_fronts(&f);
+                }
+                e.sel = Sel::None;
+            }
+            Sel::Camera(i) => {
+                let mut c = e.cameras();
+                if i < c.len() {
+                    c.remove(i);
+                    e.set_cameras(&c);
                 }
                 e.sel = Sel::None;
             }
@@ -2349,14 +2457,15 @@ impl Menu {
         let lh = self.elh() + 14.0;
         self.army_toggle(e, x, cy, w);
         let half = (w - 6.0) / 2.0;
-        let base_label = if e.adding && !e.adding_front {
+        let base_label = if e.adding && !e.adding_front && !e.adding_cam {
             "Placing base"
         } else {
             "Place base"
         };
         if self.eb(x, *cy, half, base_label) {
-            e.adding = !(e.adding && !e.adding_front);
+            e.adding = !(e.adding && !e.adding_front && !e.adding_cam);
             e.adding_front = false;
+            e.adding_cam = false;
         }
         let front_label = if e.adding && e.adding_front {
             "Placing front"
@@ -2366,8 +2475,52 @@ impl Menu {
         if self.eb(x + half + 6.0, *cy, half, front_label) {
             e.adding = !(e.adding && e.adding_front);
             e.adding_front = true;
+            e.adding_cam = false;
         }
         *cy += lh;
+        let cam_label = if e.adding && e.adding_cam {
+            "Placing camera"
+        } else {
+            "Static camera"
+        };
+        if self.eb(x, *cy, half, cam_label) {
+            e.adding = !(e.adding && e.adding_cam);
+            e.adding_cam = true;
+            e.adding_front = false;
+        }
+        *cy += lh;
+        if let Sel::Camera(i) = e.sel {
+            let mut c = e.cameras();
+            if let Some(&(cx, cy_, h, army)) = c.get(i) {
+                self.et(x, *cy + 5.0, &format!("Static camera {}", i + 1), BLACK);
+                if self.eb(x + half + 6.0, *cy, half, "Delete") {
+                    self.builder_delete(e, false);
+                    return;
+                }
+                *cy += lh;
+                // Who may use it: everyone, red or blue.
+                let side = ["Everyone", "Red", "Blue"][army.min(2) as usize];
+                let s = self.stepper(x, *cy, w, "Side", side);
+                if s != 0 {
+                    c[i].3 = (army as i32 + s).rem_euclid(3) as u8;
+                    e.set_cameras(&c);
+                }
+                *cy += lh;
+                let s = self.stepper(x, *cy, w, "Height", &format!("{h:.0} m"));
+                if s != 0 {
+                    let step = if h + s as f64 * 1.0 < 20.0 || (h < 20.0 && s > 0) {
+                        1.0
+                    } else if h < 200.0 || (h == 200.0 && s < 0) {
+                        10.0
+                    } else {
+                        100.0
+                    };
+                    c[i] = (cx, cy_, (h + s as f64 * step).clamp(2.0, 10_000.0), army);
+                    e.set_cameras(&c);
+                }
+                *cy += lh;
+            }
+        }
         if let Sel::Front(i) = e.sel {
             let mut f = e.fronts();
             if let Some(&(fx, fy, army)) = f.get(i) {

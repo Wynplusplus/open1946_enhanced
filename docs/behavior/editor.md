@@ -124,3 +124,17 @@ OpenIL2's):
   left (`_103`), Straight in (`_104`); landings have no numbers.
 - Changing the waypoint's kind drops its subtype and numbers; moving between subtypes of the
   same kind keeps the numbers.
+
+## Static cameras
+The original builder's `PlMisStaticCamera` places the fixed cameras the static-camera view
+cycles through (`cockpit.md`). They are on the Bases tab:
+- **Static camera** places one per click, height 100 m and for everyone; clicking it selects
+  it, dragging moves it, Delete or Del removes it.
+- **Side:** Everyone (army 0), Red or Blue: who may look through it.
+- **Height** over the ground: 2–10000 m, in steps of 1 m below 20 m, 10 m below 200 m, 100 m
+  above.
+- **Written** as `[StaticCamera]` lines `x y height army` in whole metres, as the shipped
+  missions have them; a missing height reads as 100 m and a missing army as 0
+  (`Mission.loadViewPoint`).
+- The map shows each as a small camera in the side's colour (grey for everyone) with its
+  number.
