@@ -162,6 +162,7 @@ pub const CMDS: &[Cmd] = &[
     cmd!("aircraftView", "NextViewEnemyFollow", Cut, []),
     cmd!("aircraftView", "OutsideViewFly", Paste, []),
     cmd!("aircraftView", "OrdinanceView", Suspend, []),
+    cmd!("misc", "iconTypes", Power, []),
     cmd!("aircraftView", "ViewEnemyAir", Find, []),
     cmd!("aircraftView", "ViewFriendAir", Open, []),
     cmd!("aircraftView", "ViewEnemyDirectAir", Props, []),

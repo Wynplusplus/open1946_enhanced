@@ -21,6 +21,7 @@ mod dgen;
 mod difficulty;
 mod effects;
 mod faces;
+mod far_icons;
 mod flak;
 mod forest;
 mod ground;
@@ -1743,6 +1744,8 @@ struct Game {
     muted: bool,
     /// The cockpit view's horizontal field of view, degrees (`Main3D.FOVX`).
     fov: f32,
+    /// What the aircraft icons show (`iconTypes`, 0–3).
+    setup_icon_types: u8,
     /// `OrdinanceView`: the camera follows the player's latest bomb or rocket.
     ord_view: bool,
     /// `OutsideViewFly`: on (`Some`), with the fly-by camera's place once chosen.
@@ -3796,6 +3799,16 @@ impl Game {
                     _ => (f.clamp(35.0, 90.0) - 5.0).max(30.0),
                 };
                 self.hud.message(format!("FOV {:.0}°", self.fov));
+                return false;
+            }
+            KeyCode::Power => {
+                // `iconTypes`: none → range → + number → + type (`changeIconTypes`), kept in
+                // the setup.
+                self.setup_icon_types = (self.setup_icon_types + 1) % 4;
+                let dir = menu::data_dir();
+                let mut st = setup::Setup::load(&dir);
+                st.icon_types = self.setup_icon_types;
+                st.save(&dir);
                 return false;
             }
             KeyCode::Suspend => {
@@ -6498,6 +6511,147 @@ impl Game {
             let marks = enemy_marks(self.traffic.as_ref(), vp, eye, s.pos, w, h);
             self.hud.enemy_markers(w, h, &marks);
         }
+        // The far aircraft's dots, icons and pointers (`drawFarActors`).
+        if let Some(t) = self.traffic.as_ref() {
+            use far_icons::*;
+            let cockpit_shown = fg_vp.is_some() && !self.cockpit_hidden;
+            let icons_on = !self.difficulty.has(difficulty::Flag::NoIcons);
+            let fov_x = if fg_vp.is_some() {
+                self.fov as f64
+            } else {
+                90.0
+            };
+            // `iconFarColor`: grey by the light, half as bright for the lower dot.
+            let grey = 0.5 * r.env.light.clamp(0.0, 1.0);
+            let fog_rgb = r.env.horizon;
+            let dens = (il2_render::render::FOG_DENSITY * r.fog_scale) as f64;
+            let padlocked = match self.padlock {
+                Some((Padlocked::Air(i), _)) => Some(i),
+                _ => None,
+            };
+            let px = (h / 768.0).max(1.0);
+            let font = (12.0 * h / 768.0) / self.hud.line_height().max(1.0);
+            let line = self.hud.line_height() * font;
+            let (fr, foe) = (DotRange::friendly(), DotRange::foe());
+            let army_rgb = |a: u8| {
+                if a == 1 {
+                    [0.75, 0.0, 0.0]
+                } else {
+                    [0.0, 0.0, 0.75]
+                }
+            };
+            let mut items: Vec<Item> = Vec::new();
+            for (i, p) in t.planes.iter().enumerate() {
+                if p.removed || p.human.is_some() && p.army == 0 || i + 1 == self.view_target {
+                    continue;
+                }
+                let d = (p.sim.pos - eye).length();
+                if d <= 5.0 || d >= 25_000.0 {
+                    continue;
+                }
+                let rng = if p.army == t.player_army { &fr } else { &foe };
+                let (vis_r, short) = t.icon_info(i);
+                let k = size_factor(vis_r, fov_x);
+                let max = rng.dot * k;
+                if d > max {
+                    continue;
+                }
+                let c = vp * (p.sim.pos - eye).as_vec3().extend(1.0);
+                let ndc = if c.w.abs() > 1e-6 {
+                    [c.x / c.w, c.y / c.w]
+                } else {
+                    [0.0, 0.0]
+                };
+                let (sx, sy) = ((ndc[0] * 0.5 + 0.5) * w, (0.5 - ndc[1] * 0.5) * h);
+                let on = c.w > 1e-3
+                    && c.z <= c.w
+                    && sx >= -2.0
+                    && sx <= w + 2.0
+                    && sy >= -1.0
+                    && sy <= h + 1.0;
+                if on {
+                    // The original tests the depth: the land in between hides them.
+                    if !flak::clear_line(field, eye, p.sim.pos) {
+                        continue;
+                    }
+                    let fog = (1.0 - (-dens * d).exp()) as f32;
+                    let tint = |v: f32, f: f32| v * (1.0 - fog) + f * fog;
+                    if d > 1000.0 {
+                        let a_top = rng.alpha_dot(d * 2.2, k) as f32;
+                        let a_low = rng.alpha_dot(d, k) as f32;
+                        let top = [
+                            tint(grey, fog_rgb[0]),
+                            tint(grey, fog_rgb[1]),
+                            tint(grey, fog_rgb[2]),
+                            a_top,
+                        ];
+                        let low = [
+                            tint(grey * 0.5, fog_rgb[0]),
+                            tint(grey * 0.5, fog_rgb[1]),
+                            tint(grey * 0.5, fog_rgb[2]),
+                            a_low,
+                        ];
+                        let (x0, y0) = (sx - px, sy - 0.5 * px);
+                        self.hud.rect(x0, y0 - px, x0 + 2.0 * px, y0, top);
+                        self.hud.rect(x0, y0, x0 + 2.0 * px, y0 + px, low);
+                    }
+                    let a_icon = rng.alpha_icon(d) as f32 * (1.0 - fog);
+                    let rgb = if d < rng.color {
+                        army_rgb(p.army)
+                    } else {
+                        [0.0; 3]
+                    };
+                    if padlocked == Some(i) && self.setup_icon_types != 0 {
+                        // The padlocked aircraft's triangle, green with No Icons.
+                        let col = if icons_on {
+                            [rgb[0], rgb[1], rgb[2], a_icon]
+                        } else {
+                            [0.0, 1.0, 0.0, a_icon]
+                        };
+                        let r16 = 16.0 * px;
+                        let (cx, cy) = (sx + px, sy);
+                        let pts = [
+                            [cx - r16 * 0.866, cy + r16 * 0.5],
+                            [cx + r16 * 0.866, cy + r16 * 0.5],
+                            [cx, cy - r16],
+                        ];
+                        for j in 0..3 {
+                            self.hud.line(pts[j], pts[(j + 1) % 3], px, col);
+                        }
+                    }
+                    if icons_on {
+                        if let Some(text) = label(self.setup_icon_types, rng, d, short, &p.typed) {
+                            let tw = self.hud.text_width(&text) * font;
+                            items.push(Item {
+                                x: sx - px,
+                                y: sy - 8.0 * px - line,
+                                w: tw,
+                                depth: d as f32,
+                                text,
+                                color: [rgb[0], rgb[1], rgb[2], a_icon],
+                            });
+                        }
+                    }
+                } else if !cockpit_shown && icons_on {
+                    // Off screen: a pointer on the edge, toward it (`drawPointer`).
+                    let (hw, hh) = (w as f64 * 0.5, h as f64 * 0.5);
+                    let (at, a) =
+                        pointer(hw, hh, ndc[0] as f64 * hw, ndc[1] as f64 * hh, c.w <= 1e-3);
+                    let alpha = ((1.0 - d / max) * 0.8 + 0.2) as f32;
+                    let rgb = army_rgb(p.army);
+                    self.hud.rotated_image(
+                        "pointer",
+                        [(hw + at[0]) as f32, (hh - at[1]) as f32],
+                        h / 12.0 * alpha,
+                        90.0 - a.to_degrees(),
+                        [rgb[0], rgb[1], rgb[2], alpha],
+                    );
+                }
+            }
+            for it in declutter(items, line) {
+                self.hud.text_sized(it.x, it.y, &it.text, font, it.color);
+            }
+        }
         // Training: the instructor's line (`HUD.renderTraining`): red, from 30 % across and
         // 5 % down, wrapped at half the width, at most 45 % of the height.
         while self
@@ -9103,6 +9257,7 @@ fn main() {
         fov: 90.0,
         fly_cam: None,
         ord_view: false,
+        setup_icon_types: setup::Setup::load(&menu::data_dir()).icon_types,
         look: None,
         cockpit_dim: false,
         cockpit_light: false,
@@ -9193,7 +9348,7 @@ fn main() {
         aim: mouse_aim::Aim::new(DQuat::IDENTITY),
         assist: assist::Assist::new(!args.no_assist),
         // Icons over aircraft unless the difficulty forbids them; the dogfight always marks.
-        mark_enemies: args.mark_enemies || !diff.has(difficulty::Flag::NoIcons),
+        mark_enemies: args.mark_enemies,
         aim_pilot: mouse_aim::AimPilot::new(
             mouse_aim::Params::default()
                 .with_overrides(&std::env::var("IL2_AIM").unwrap_or_default()),
@@ -9224,6 +9379,19 @@ fn main() {
     );
     game.airframe.invulnerable = !diff.has(difficulty::Flag::Vulnerability);
     game.hud.add_images(&gui::dialog_art(&game.vfs));
+    // The far icons' pointer (`gui/game/hud/pointer.mat`): its grey levels are the alpha.
+    if let Some(mut img) = game
+        .vfs
+        .read("gui/game/hud/pointer.tga")
+        .ok()
+        .and_then(|d| il2_render::scene::decode_image(&d, "pointer.tga").ok())
+    {
+        for px in img.rgba.chunks_mut(4) {
+            let l = px[0].max(px[1]).max(px[2]);
+            px.copy_from_slice(&[255, 255, 255, l.min(px[3])]);
+        }
+        game.hud.add_images(&[("pointer".to_owned(), img)]);
+    }
     // The map pad: the map's picture, the route's icons and the aircraft icon.
     {
         let rel = args

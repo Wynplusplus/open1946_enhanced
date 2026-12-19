@@ -15,6 +15,10 @@ use std::collections::HashMap;
 
 struct ClassAssets {
     assets: AircraftAssets,
+    /// Its visibility sphere (`hier.him` `VisibilitySphere`) and short name
+    /// (`iconFar_shortClassName`), for the far icons.
+    vis_r: f64,
+    short: String,
     mesh: Option<MeshData>,
     gpu: Option<GpuMesh>,
     /// Its score entry (`ScoreRegister`).
@@ -42,6 +46,8 @@ pub enum RadioOrder {
 
 pub struct AiPlane {
     pub name: String,
+    /// Its number as painted (`typedName`).
+    pub typed: String,
     /// The class chain (formation shapes and spacing) and the current formation and spacing.
     lineage: Vec<String>,
     formation: (u8, f64),
@@ -131,6 +137,14 @@ pub struct AiPlane {
     ground_unit: Option<usize>,
     /// Smoke and fire of its damaged systems.
     trails: crate::smoke::Trails,
+}
+
+impl Traffic {
+    /// Plane `i`'s visibility sphere and short class name (the far icons).
+    pub fn icon_info(&self, i: usize) -> (f64, &str) {
+        let c = &self.classes[self.planes[i].class];
+        (c.vis_r, &c.short)
+    }
 }
 
 /// Damage owners from `REMOTE` on are co-op client pilots (`REMOTE` + their pilot number).
@@ -423,7 +437,23 @@ impl Traffic {
                 ) {
                     Ok(mut assets) => {
                         let mesh = std::mem::take(&mut assets.mesh);
+                        let vis_r = vfs
+                            .read(&assets.him)
+                            .ok()
+                            .and_then(|d| il2_formats::him::Hier::parse(&d).ok())
+                            .and_then(|h| h.visibility_radius)
+                            .map_or(8.0, f64::from);
+                        let full = format!("com.maddox.il2.objects.{}", wing.class);
+                        let short = match classes_db
+                            .class_properties(&full)
+                            .get("iconFar_shortClassName")
+                        {
+                            Some(il2_data::anim::Value::Str(s)) => s.clone(),
+                            _ => wing.class.rsplit('.').next().unwrap_or("").to_owned(),
+                        };
                         t.classes.push(ClassAssets {
+                            vis_r,
+                            short,
                             assets,
                             mesh: Some(mesh),
                             gpu: None,
@@ -505,7 +535,22 @@ impl Traffic {
                     vfs,
                     &wing.name[..wing.name.len().saturating_sub(2)],
                 );
+                // The number its paint scheme gives it (`typedName`), for the far icons.
+                let digits: Vec<i32> = wing
+                    .name
+                    .chars()
+                    .rev()
+                    .take(2)
+                    .filter_map(|c| c.to_digit(10).map(|d| d as i32))
+                    .collect();
+                let typed = match (&reg, &digits[..]) {
+                    (Some(r), &[flight, squadron]) => classes_db
+                        .typed_name(&wing.class, r, squadron, flight, i as i32)
+                        .unwrap_or_default(),
+                    _ => String::new(),
+                };
                 t.planes.push(AiPlane {
+                    typed,
                     name: format!("{}{}", wing.name, i),
                     army: wing_army(&armies, &wing.name),
                     branch: reg.as_ref().map(|r| r.branch.clone()).unwrap_or_default(),
@@ -651,6 +696,8 @@ impl Traffic {
         Some(Traffic {
             obs: HashMap::new(),
             classes: vec![ClassAssets {
+                vis_r: 8.0,
+                short: String::new(),
                 assets,
                 mesh: Some(mesh),
                 gpu: None,
@@ -701,6 +748,7 @@ impl Traffic {
             airfields: Vec::new(),
             planes: vec![AiPlane {
                 name: "target".into(),
+                typed: String::new(),
                 army: 1,
                 branch: String::new(),
                 country: String::new(),

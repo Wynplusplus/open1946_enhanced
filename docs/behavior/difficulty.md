@@ -69,8 +69,8 @@ What the runtime does with each flag, and what OpenIL2 does so far:
   the other side, resp. of the own side (and over aircraft already gone). Remote players are
   not filtered yet; No Sea Unit Views has nothing to act on, as OpenIL2 has no ship views.
 - No Speed Bar: the speed bar text is not drawn. Done.
-- No Icons off: aircraft get icons. OpenIL2 marks the enemy aircraft (the dogfight's markers),
-  always with `--mark-enemies`. Done.
+- No Icons off: aircraft get icons and off-screen pointers (docs/behavior/cockpit.md, "Aircraft
+  dots and icons"). `--mark-enemies` adds OpenIL2's own enemy markers. Done.
 - The flight model's flags: see "Flight model flags".
 - Separate Engine Start: the engine key (`AIRCRAFT_TOGGLE_ENGINE`) does nothing when several
   engines are selected and the first of them is stopped: each engine is started on its own

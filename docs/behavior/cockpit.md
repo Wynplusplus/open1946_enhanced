@@ -285,3 +285,51 @@ The original's direct `fov30`…`fov90` keys and its default bindings aren't car
 - **`soundMuteKey`:** toggles all sound off and on (`AudioDevice.toggleMute`). `radioMuteKey` is
   the original's voice-chat push-to-talk; OpenIL2 has no voice chat, so it isn't carried over.
 - None of these has a default key (the original's are combinations).
+
+## Aircraft dots and icons (`Main3D.drawFarActors`, `FarActorFilter`, `DotRange`)
+Every frame the original goes through the actors within 25 km of the camera. OpenIL2 does this
+for the AI aircraft (the original also gives ground units, ships, bombs and rockets dots).
+- **Who is skipped:** the aircraft being viewed, anything within 5 m, and actors of army 0.
+- **Ranges (`DotRange`, single missions):** for friends, dots to 14 km and the icon parts
+  (colour, type, name, number, range) to 6 km. Foes are the same, except that net names show only
+  from 5 m. The icon range is the farthest part.
+- **Size factor:**
+  - The actor's visibility sphere (`hier.him` `[_ROOT_] VisibilitySphere`) times
+    `0.078 + 1.2/FOVX`, with the horizontal field of view in degrees. Below 24° the multiplier is
+    0.16.
+  - For aircraft the factor is held within 0.65…2.2.
+  - Nothing beyond the dot range times this factor is drawn.
+  - OpenIL2 uses the cockpit's field of view inside, and 90° outside.
+- **On screen** (projected within the view, 2 px slack):
+  - **Dots:** beyond 1000 m, two 2×1 px tiles (`icons/faractor.mat`), one above the other.
+    - Colour: grey at 127 × the light (`iconFarColor`), mixed with the fog colour by the fog at
+      that point. The lower tile is half as bright.
+    - Opacity: `1 − d/(dot·k)` for the lower tile, and the same at 2.2 × the distance for the
+      upper one.
+    - OpenIL2 scales the pixels by screen height/768.
+  - **Padlock triangle:** the padlocked aircraft gets a triangle with 16 px sides around it.
+    It shows only when the icon type isn't 0, and it is green under No Icons.
+  - **Label:** without No Icons and with an icon type other than 0, within the icon range. It
+    is built from:
+    - the range (`lenToString`: kilometres with two decimals cut, no leading zero, ".85",
+      "2.34");
+    - then a space and the type (`iconFar_shortClassName`, else the class's short name), with
+      icon type 3, within the type range;
+    - then ":" and the number (`typedName`, from the paint scheme), with icon types 2 and 3,
+      within the id range.
+
+    Colour: the side's colour (red, blue) within the colour range, else black. Opacity: full
+    to half the icon range, then fading to nothing, times what the fog leaves. Font:
+    `arialSmallZ`, drawn 8 px above the aircraft, from its x. Labels are sorted nearest first,
+    and a label overlapping a nearer one is dropped (`clipFarActorItems`).
+  - **Depth:** the original tests depth, so land and the cockpit hide dots and labels.
+    OpenIL2 hides them behind land (sampled every 25 m) but not behind the cockpit frame.
+- **Off screen:** an aircraft within its dot range gets a pointer (`gui/game/hud/pointer.mat`).
+  - When: unless the cockpit is shown (`isViewInsideShow`), and not under No Icons.
+  - Place: on the screen's edge where the line from the centre toward the aircraft leaves the
+    screen. For a point behind the camera, that direction is turned round.
+  - Look: in the side's colour. Opacity and size factor `a = (1 − d/max)·0.8 + 0.2`; side
+    `64·(width/1024)·(1.333/aspect)·a` px, which is height/12·a. It is turned to point outward.
+- **`iconTypes` (unbound):** cycles 3 (range, type, number) → 0 (no labels) → 1 (range) →
+  2 (range and number). It is kept as `[game] iconTypes` (default 3); OpenIL2 keeps it in
+  `setup.ini`.

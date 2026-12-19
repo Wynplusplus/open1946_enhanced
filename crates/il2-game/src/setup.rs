@@ -22,6 +22,8 @@ pub struct Setup {
     /// Network (`GUISetupNet`): the connection's speed in bytes per second, and skin download.
     pub net_speed: u32,
     pub net_skins: bool,
+    /// What the aircraft icons show, 0–3 (`[game] iconTypes`, the `iconTypes` key).
+    pub icon_types: u8,
 }
 
 /// The connection speeds offered (`speed`), and their names (`setupNet.*`).
@@ -82,6 +84,7 @@ impl Default for Setup {
             misc: MISC.map(|m| m.2),
             net_speed: 25000,
             net_skins: true,
+            icon_types: 3,
         }
     }
 }
@@ -119,6 +122,7 @@ impl Setup {
                 "common" => s.common = (v < 5).then_some(v as u8),
                 "net_speed" => s.net_speed = v.clamp(900, 200_000),
                 "net_skins" => s.net_skins = v != 0,
+                "iconTypes" => s.icon_types = v.min(3) as u8,
                 _ if MISC.iter().any(|m| m.1 == k) => {
                     let i = MISC.iter().position(|m| m.1 == k).unwrap_or(0);
                     s.misc[i] = v != 0;
@@ -154,8 +158,8 @@ impl Setup {
                     .map(|(i, v)| format!("video{i} {v}\n"))
                     .collect::<String>()
                     + &format!(
-                        "[net]\nnet_speed {}\nnet_skins {}\n",
-                        self.net_speed, self.net_skins as u8
+                        "[net]\nnet_speed {}\nnet_skins {}\n[game]\niconTypes {}\n",
+                        self.net_speed, self.net_skins as u8, self.icon_types
                     )
                     + "[misc]\n"
                     + &MISC
@@ -218,6 +222,7 @@ mod tests {
             misc: [true, false, true, false, true, true, false, true],
             net_speed: 3000,
             net_skins: false,
+            icon_types: 1,
         };
         s.save(&dir);
         assert_eq!(Setup::load(&dir), s);

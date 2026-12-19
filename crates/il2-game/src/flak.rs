@@ -372,7 +372,7 @@ pub fn step(
 }
 
 /// Whether the terrain leaves the line from `a` to `b` open (sampled every 25 m, 2 m margin).
-fn clear_line(field: &HeightField, a: DVec3, b: DVec3) -> bool {
+pub(crate) fn clear_line(field: &HeightField, a: DVec3, b: DVec3) -> bool {
     let n = ((b - a).length() / 25.0).ceil().max(1.0) as usize;
     (1..n).all(|i| {
         let p = a.lerp(b, i as f64 / n as f64);
