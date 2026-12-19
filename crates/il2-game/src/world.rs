@@ -90,6 +90,9 @@ pub struct AircraftAssets {
     pub him: String,
     /// Hook frames in body coordinates (rest pose): gun muzzles, wheel and airframe points, …
     pub hook_frames: Vec<(String, glam::Mat4)>,
+    /// Each hook's chunk (the player's aircraft only): wing and fuselage bombs for the
+    /// release modes.
+    pub hook_chunks: Vec<(String, String)>,
     /// The pilot's cockpit, in body coordinates.
     pub cockpit: Option<crate::cockpit::Cockpit>,
     /// The other crew stations the player may take: gunners (`Classes::cockpits`), in order.
@@ -395,6 +398,7 @@ pub fn load_aircraft_look(
         class: class.to_owned(),
         him: him.clone(),
         hook_frames: Vec::new(),
+        hook_chunks: Vec::new(),
         cockpit: None,
         stations: Vec::new(),
         sight_slip: (1.0, 45.0),
@@ -542,6 +546,11 @@ pub fn load_aircraft_look(
     }
     .unwrap_or((num("H", 2.0), num("Pitch", 10.0)));
     let hook_frames = loader.hier_hook_frames(&him, &rest).unwrap_or_default();
+    let hook_chunks = if with_cockpit {
+        loader.hier_hook_chunks(&him).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let cockpit = with_cockpit
         .then(|| crate::cockpit::Cockpit::load(vfs, &classes, class, &him, paint, skin))
         .flatten();
@@ -627,6 +636,7 @@ pub fn load_aircraft_look(
         class: class.to_owned(),
         him,
         hook_frames,
+        hook_chunks,
         cockpit,
         stations,
         sight_slip,

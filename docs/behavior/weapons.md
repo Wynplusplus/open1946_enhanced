@@ -60,7 +60,53 @@ gunnery"; without it there is neither drag nor gravity). A round lives `timeLife
   - `radius` (bombs default `7.07·√massa`, rockets 0);
   - rockets also `force` (N, default 500), `timeFire` (4 s), `massaEnd` (2.52 kg), `timeLife` (45 s),
     `maxDeltaAngle`.
-- **Release.** One round per press per slot, at most every `1/shotFreq` s.
+- **Release.** A slot lets go of a round at most every `1/shotFreq` s. The AI's slots release
+  while their trigger is held. The player's bombs (trigger 3) and rockets (trigger 2) go by the
+  release modes below.
+- **Release modes (the player's; `Controls`):**
+  - **Racks in order.** The racks of a trigger are taken in the loadout's slot order. A rack
+    hangs on a wing when its hook's chunk name starts with `wing`, on the fuselage when it
+    starts with `cf`.
+  - **A pass** (`weaponReleaseCycle`): from a starting rack, every rack or every second rack,
+    asks for a round from the first one with a round left that the mode doesn't skip, and stops
+    there. A cassette rack (`cassette` set) doesn't stop the pass, which goes on to the next.
+    A bomb-bay rack (`_BombSpawn…`) also takes a round from the next rack if that rack's hook
+    ends in `a`.
+  - **Bomb modes** (`BOMB_RELEASE_MODE` cycles them):
+    - 0 salvo: every rack empties.
+    - 1 single, wings first: one pass over all racks. While both wing and fuselage bombs are
+      left, fuselage racks are skipped.
+    - 2 single, fuselage first: the same, skipping wing racks while both are left.
+    - 3 pairs, wings first, and 4 pairs, fuselage first: one pass over the even racks and one
+      over the odd ones, with the same skipping. Whether wing and fuselage bombs are left is
+      decided once, before both passes.
+    - 5 train: one pass every train delay until the train's amount has dropped or nothing is
+      left.
+  - **Cycling the bomb mode:** skips mode 2 and mode 4 unless both wing and fuselage bombs are
+    left. Skips the train without an intervalometer. Does nothing while a train is dropping or
+    with fewer than two bombs. Logs `BombReleaseSalvo`, `BombReleaseSingle` (`…WF`/`…FF` with
+    both kinds left), `BombReleasePairs` (`…WF`/`…FF`) or `BombReleaseTrain`.
+  - **Intervalometer:** only a bomber (`TypeBomber`) has one, and only with Limited Ammo on.
+  - **Train settings:**
+    - `BOMB_RELEASE_TRAIN_AMOUNT` adds a bomb to the train, wrapping to 1 past the bombs left,
+      and logs `BombReleaseTrainAmount` (`…All` when the train takes all of them).
+    - `BOMB_RELEASE_TRAIN_DELAY` steps through 50, 100, 200, 300 … 1000 ms and logs
+      `BombReleaseTrainDelay`.
+    - Both switch to the train first (logging `BombReleaseTrain`), and need an intervalometer.
+  - **Rocket modes** (`ROCKET_RELEASE_MODE` cycles them, with two rockets or more):
+    - 0 salvo: a pass over the even and one over the odd rails every 0.1 s, each emptying the
+      rail it stops at, until nothing is left.
+    - 1 single: one pass over all rails.
+    - 2 pairs: one pass over the even rails and one over the odd ones.
+    - Logs `RocketReleaseSalvo`, `RocketReleaseSingle` or `RocketReleasePairs`.
+  - **A press acts once.** Holding the trigger does nothing more. The bomb sight's automatic
+    release holds the bomb trigger, which acts every step.
+  - **Defaults** (`setRocketModeDefaults`, `setBombModeDefaults`):
+    - Rockets: pairs, or single with four-rocket racks (`RocketGunX4…`).
+    - Bombs: pairs. Single with guided bombs or flares. The train with an intervalometer.
+    - The train shares the bombs between the route's bombing waypoints (at least one bomb),
+      200 ms apart.
+  - **OpenIL2 difference:** the salvo's queued rounds leave each rack at its own `shotFreq`.
 - **Bombs.**
   - Start with the aircraft's velocity and its axis plus `U(±0.04)` per component, with mass
     `massa·U(1, 1.06)`.

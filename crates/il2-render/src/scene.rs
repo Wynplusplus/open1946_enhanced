@@ -670,6 +670,25 @@ impl<'a> Loader<'a> {
         Ok(out)
     }
 
+    /// Each hook of a hierarchical mesh with the name of the chunk (node) carrying it.
+    pub fn hier_hook_chunks(&self, him_path: &str) -> Result<Vec<(String, String)>, String> {
+        let data = self.vfs.read(him_path).map_err(|e| e.to_string())?;
+        let hier = Hier::parse(&data).map_err(|e| e.to_string())?;
+        let dir = dir_of(him_path).to_owned();
+        let mut out = Vec::new();
+        for n in &hier.nodes {
+            let Some(mesh) = &n.mesh else { continue };
+            let Ok(d) = self.vfs.read(&format!("{dir}{mesh}.msh")) else {
+                continue;
+            };
+            let Ok(m) = Mesh::parse(&d) else { continue };
+            for h in &m.hooks {
+                out.push((h.name.clone(), n.name.clone()));
+            }
+        }
+        Ok(out)
+    }
+
     /// The node tree of a hierarchical mesh.
     pub fn hier_rig(&self, him_path: &str) -> Result<Rig, String> {
         let data = self.vfs.read(him_path).map_err(|e| e.to_string())?;

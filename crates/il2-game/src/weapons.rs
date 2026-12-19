@@ -735,6 +735,9 @@ pub fn fuze_types(fuzes: &[Arc<FuzeSpec>], date: u32) -> Vec<i32> {
 #[derive(Clone, Debug)]
 pub struct OrdnanceSpec {
     pub name: String,
+    /// The rack holds a cassette (`cassette`): a release takes one round from it and goes on to
+    /// the next rack, where a plain rack stops the search.
+    pub cassette: bool,
     /// Seconds after release before the fuze is armed (Bomb Fuzes), for bombs without a fuze
     /// list of their own.
     pub arm_time: f64,
@@ -829,6 +832,330 @@ pub struct Store {
     /// 2 short delay, 3 long delay; `Fuze_EL_AZ.selectedFuzeMode`).
     pub fuze: Option<Arc<FuzeSpec>>,
     pub el_mode: u8,
+    /// The hook it hangs on, and where that is: on a wing, on the fuselage, or elsewhere.
+    pub hook: String,
+    pub place: Place,
+    /// Released by the player's release modes (`ReleaseModes`) instead of while the trigger is
+    /// held, and the rounds those have asked for.
+    pub(crate) moded: bool,
+    pub(crate) pending: i32,
+}
+
+/// Where a rack hangs (`Controls.isWingBomb` / `isFuselageBomb`): its hook's chunk name starts
+/// with `wing` or `cf`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Place {
+    Wing,
+    Fuselage,
+    #[default]
+    Other,
+}
+
+impl Place {
+    pub fn of_chunk(chunk: &str) -> Place {
+        let c = chunk.to_ascii_lowercase();
+        if c.starts_with("wing") {
+            Place::Wing
+        } else if c.starts_with("cf") {
+            Place::Fuselage
+        } else {
+            Place::Other
+        }
+    }
+}
+
+/// Bomb train delays, milliseconds (`Controls.bombTrainDelays`).
+pub const TRAIN_DELAYS: [u32; 11] = [50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000];
+
+/// The player's bomb and rocket release modes (`Controls.bombReleaseMode`,
+/// `rocketReleaseMode`, the intervalometer's train), `docs/behavior/weapons.md`.
+#[derive(Clone, Debug)]
+pub struct ReleaseModes {
+    /// 0 salvo, 1 single (wings first), 2 single (fuselage first), 3 pairs (wings first),
+    /// 4 pairs (fuselage first), 5 train.
+    pub bomb: u8,
+    /// 0 salvo, 1 single, 2 pairs.
+    pub rocket: u8,
+    pub train_amount: i32,
+    pub train_delay: usize,
+    /// The defaults have been set (`setBombModeDefaults`, on the first step).
+    pub ready: bool,
+    held: [bool; 4],
+    /// Bombs dropped in the train under way, and the time since the last.
+    train_released: i32,
+    train_since: f64,
+    train_on: bool,
+    /// A rocket salvo under way, and the time since its last ripple.
+    salvo_on: bool,
+    salvo_since: f64,
+}
+
+impl Default for ReleaseModes {
+    fn default() -> Self {
+        ReleaseModes {
+            bomb: 3,
+            rocket: 2,
+            train_amount: 1,
+            train_delay: 0,
+            ready: false,
+            held: [false; 4],
+            train_released: 0,
+            train_since: 0.0,
+            train_on: false,
+            salvo_on: false,
+            salvo_since: 0.0,
+        }
+    }
+}
+
+/// The rounds left on the moded racks of a trigger, not yet asked for.
+fn rounds(stores: &[Store], trigger: i32) -> i32 {
+    stores
+        .iter()
+        .filter(|s| s.moded && s.trigger == trigger)
+        .map(|s| s.count - s.pending)
+        .sum()
+}
+
+impl ReleaseModes {
+    /// The bomb train is dropping (`isTrainStillDropping`).
+    pub fn train_dropping(&self) -> bool {
+        self.bomb == 5 && self.train_on && self.train_released > 0
+    }
+
+    /// `setRocketModeDefaults` / `setBombModeDefaults`: single for four-rocket racks, guided
+    /// bombs and flares; the train for a bomber with an intervalometer; the train shares the
+    /// bombs between the route's bombing waypoints, 200 ms apart.
+    pub fn set_defaults(&mut self, stores: &mut [Store], intervalometer: bool, bomb_points: usize) {
+        self.ready = true;
+        for s in stores.iter_mut() {
+            s.moded = (s.trigger == 2 || s.trigger == 3) && !s.spec.name.contains("FuelTank");
+        }
+        let live = |t: i32| {
+            stores
+                .iter()
+                .filter(move |s| s.moded && s.trigger == t && s.count > 0)
+        };
+        if live(2).any(|s| s.spec.name.starts_with("RocketGunX4")) {
+            self.rocket = 1;
+        }
+        if live(3).any(|s| s.spec.guided || s.spec.name.starts_with("FlareBombGun")) {
+            self.bomb = 1;
+            return;
+        }
+        if intervalometer {
+            self.bomb = 5;
+        }
+        self.train_amount = (rounds(stores, 3) / bomb_points.max(1) as i32).max(1);
+        self.train_delay = TRAIN_DELAYS.iter().position(|&d| d >= 200).unwrap_or(0);
+    }
+
+    /// Wing and fuselage racks with bombs left.
+    fn places(stores: &[Store]) -> (bool, bool) {
+        let live = |p| {
+            stores
+                .iter()
+                .any(|s| s.moded && s.trigger == 3 && s.count > s.pending && s.place == p)
+        };
+        (live(Place::Wing), live(Place::Fuselage))
+    }
+
+    /// The next bomb release mode (`toggleBombReleaseMode`); the control log key, or none when
+    /// it can't change (a train dropping, fewer than two bombs).
+    pub fn toggle_bomb(&mut self, stores: &[Store], intervalometer: bool) -> Option<&'static str> {
+        if self.train_dropping() || rounds(stores, 3) <= 1 {
+            return None;
+        }
+        let (wing, fus) = Self::places(stores);
+        let mut m = self.bomb + 1;
+        if (m == 2 || m == 4) && wing != fus {
+            m += 1;
+        }
+        if m > 5 || m == 5 && !intervalometer {
+            m = 0;
+        }
+        if m == 5 {
+            self.train_on = false;
+            self.train_released = 0;
+        }
+        self.bomb = m;
+        let both = wing && fus;
+        Some(match (m, both) {
+            (0, _) => "BombReleaseSalvo",
+            (1, true) => "BombReleaseSingleWF",
+            (2, true) => "BombReleaseSingleFF",
+            (1 | 2, false) => "BombReleaseSingle",
+            (3, true) => "BombReleasePairsWF",
+            (4, true) => "BombReleasePairsFF",
+            (3 | 4, false) => "BombReleasePairs",
+            _ => "BombReleaseTrain",
+        })
+    }
+
+    /// The next rocket release mode (`toggleRocketReleaseMode`); none with fewer than two
+    /// rockets.
+    pub fn toggle_rocket(&mut self, stores: &[Store]) -> Option<&'static str> {
+        if rounds(stores, 2) <= 1 {
+            return None;
+        }
+        self.rocket = (self.rocket + 1) % 3;
+        self.salvo_on = false;
+        Some(match self.rocket {
+            0 => "RocketReleaseSalvo",
+            1 => "RocketReleaseSingle",
+            _ => "RocketReleasePairs",
+        })
+    }
+
+    /// More bombs in the train (`toggleBombTrainAmount`): switches to the train, wraps to one
+    /// past the bombs left. The amount, whether that is all of them, and whether the mode
+    /// switched to the train.
+    pub fn toggle_train_amount(&mut self, stores: &[Store]) -> Option<(i32, bool, bool)> {
+        let n = rounds(stores, 3);
+        if self.train_dropping() || n <= 1 {
+            return None;
+        }
+        let switched = std::mem::replace(&mut self.bomb, 5) != 5;
+        self.train_amount += 1;
+        if self.train_amount > n {
+            self.train_amount = 1;
+        }
+        Some((self.train_amount, self.train_amount == n, switched))
+    }
+
+    /// The next train delay (`toggleBombTrainDelay`), milliseconds, and whether the mode
+    /// switched to the train.
+    pub fn toggle_train_delay(&mut self, stores: &[Store]) -> Option<(u32, bool)> {
+        if self.train_dropping() || rounds(stores, 3) <= 1 {
+            return None;
+        }
+        let switched = std::mem::replace(&mut self.bomb, 5) != 5;
+        self.train_delay = (self.train_delay + 1) % TRAIN_DELAYS.len();
+        Some((TRAIN_DELAYS[self.train_delay], switched))
+    }
+
+    /// One pass over a trigger's racks (`weaponReleaseCycle`): from rack `start`, every
+    /// `step`th, asks for a round (salvo: all of them) from the first with any left that the
+    /// mode doesn't skip; plain racks end the pass, cassettes go on. The rounds asked for.
+    /// `places` is wing and fuselage bombs left, taken once before the press's passes.
+    fn cycle(
+        stores: &mut [Store],
+        trigger: i32,
+        mode: u8,
+        start: usize,
+        step: usize,
+        (wing, fus): (bool, bool),
+    ) -> i32 {
+        let idx: Vec<usize> = (0..stores.len())
+            .filter(|&i| stores[i].moded && stores[i].trigger == trigger)
+            .collect();
+        let bombs = trigger == 3;
+        let mut asked = 0;
+        let mut k = start;
+        while k < idx.len() {
+            let i = idx[k];
+            let s = &stores[i];
+            let left = s.count - s.pending;
+            let skip = bombs
+                && mode != 0
+                && mode != 5
+                && (fus && (mode == 2 || mode == 4) && s.place == Place::Wing
+                    || wing && (mode == 1 || mode == 3) && s.place == Place::Fuselage);
+            if left > 0 && !skip {
+                let s = &mut stores[i];
+                if mode == 0 {
+                    s.pending += left;
+                    asked += left;
+                } else {
+                    s.pending += 1;
+                    asked += 1;
+                    // A bay rack's partner on the next hook (`…a`) lets go with it.
+                    if bombs && s.hook.to_ascii_lowercase().starts_with("_bombspawn") {
+                        if let Some(&j) = idx.get(k + 1) {
+                            let p = &mut stores[j];
+                            if p.hook.ends_with('a') && p.count > p.pending {
+                                p.pending += 1;
+                                asked += 1;
+                            }
+                        }
+                    }
+                }
+                let plain = !stores[i].spec.cassette;
+                if plain && (!bombs || mode != 0) {
+                    return asked;
+                }
+            }
+            k += step;
+        }
+        asked
+    }
+
+    /// Turns the player's trigger presses into rounds asked of the racks (`doBombRelease`,
+    /// `doRocketRelease`). A press acts once; `sight` is the bomb sight holding the bomb
+    /// trigger, which acts every step as the original's does.
+    pub fn update(&mut self, stores: &mut [Store], triggers: &[bool; 4], sight: bool, dt: f64) {
+        let pressed = |t: usize, held: &[bool; 4]| triggers[t] && (!held[t] || t == 3 && sight);
+        let (bomb_press, rocket_press) = (pressed(3, &self.held), pressed(2, &self.held));
+        self.held = *triggers;
+        self.train_since += dt;
+        self.salvo_since += dt;
+        // Bombs.
+        if self.bomb == 5 {
+            if bomb_press && !self.train_on {
+                self.train_on = true;
+                self.train_released = 0;
+            }
+            if self.train_on
+                && (self.train_released == 0
+                    || self.train_since * 1000.0 >= f64::from(TRAIN_DELAYS[self.train_delay]))
+            {
+                let n = Self::cycle(stores, 3, 5, 0, 1, (false, false));
+                if n > 0 {
+                    self.train_released += n;
+                    self.train_since = 0.0;
+                }
+                if n == 0 || self.train_released >= self.train_amount {
+                    self.train_on = false;
+                    self.train_released = 0;
+                }
+            }
+        } else if bomb_press {
+            let places = Self::places(stores);
+            match self.bomb {
+                3 | 4 => {
+                    Self::cycle(stores, 3, self.bomb, 0, 2, places);
+                    Self::cycle(stores, 3, self.bomb, 1, 2, places);
+                }
+                m => {
+                    Self::cycle(stores, 3, m, 0, 1, places);
+                }
+            }
+        }
+        // Rockets.
+        if rocket_press && self.rocket == 0 {
+            self.salvo_on = true;
+            self.salvo_since = f64::MAX;
+        }
+        if self.salvo_on {
+            if self.salvo_since >= 0.1 {
+                self.salvo_since = 0.0;
+                let none = (false, false);
+                let n =
+                    Self::cycle(stores, 2, 0, 0, 2, none) + Self::cycle(stores, 2, 0, 1, 2, none);
+                if n == 0 {
+                    self.salvo_on = false;
+                }
+            }
+        } else if rocket_press {
+            let none = (false, false);
+            if self.rocket == 1 {
+                Self::cycle(stores, 2, 1, 0, 1, none);
+            } else {
+                Self::cycle(stores, 2, 2, 0, 2, none);
+                Self::cycle(stores, 2, 2, 1, 2, none);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -983,6 +1310,7 @@ pub fn ordnance(classes: &il2_data::Classes, gun: &str) -> Option<OrdnanceSpec> 
         guided,
         fritz,
         name: gun.to_owned(),
+        cassette: num(&gp, "cassette", 0.0) != 0.0,
         rocket,
         mesh: match p.get("mesh") {
             Some(Value::Str(m)) => Some(m.clone()),
@@ -1048,6 +1376,10 @@ pub fn mount_stores(
             // `selectFuzeAutomatically` with the default type.
             fuze: select_fuze(&spec.fuzes, 0, 0.0, 0).map(|f| f.0),
             el_mode: 1,
+            hook,
+            place: Place::Other,
+            moded: false,
+            pending: 0,
             spec,
         });
     }
@@ -1071,12 +1403,19 @@ pub fn release(
     let mut from_bay = false;
     for s in stores.iter_mut() {
         s.next = (s.next - dt).max(0.0);
-        let pressed = triggers.get(s.trigger as usize).copied().unwrap_or(false);
+        let pressed = if s.moded {
+            s.pending > 0
+        } else {
+            triggers.get(s.trigger as usize).copied().unwrap_or(false)
+        };
         if !pressed || s.count <= 0 || s.next > 0.0 {
             continue;
         }
         from_bay |= s.in_bay;
         s.count -= 1;
+        if s.moded {
+            s.pending -= 1;
+        }
         s.next = s.spec.shot_step;
         let sp = &s.spec;
         let life = s
@@ -1872,5 +2211,170 @@ mod fuze_tests {
         let mut m = 1;
         assert!(!g.armed(&mut m, 0.5, 0.0, &mut rng));
         assert!(g.armed(&mut m, 1.0, 0.0, &mut rng));
+    }
+}
+
+#[cfg(test)]
+mod release_mode_tests {
+    use super::*;
+
+    fn rack(hook: &str, place: Place, trigger: i32, count: i32) -> Store {
+        let spec = Arc::new(OrdnanceSpec {
+            name: if trigger == 2 {
+                "RocketGunTest"
+            } else {
+                "BombGunTest"
+            }
+            .into(),
+            cassette: false,
+            arm_time: 0.0,
+            fuzes: Vec::new(),
+            rocket: trigger == 2,
+            mesh: None,
+            mass: 50.0,
+            mass_end: 50.0,
+            kalibr: 0.2,
+            power: 25.0,
+            power_type: 0,
+            radius: 50.0,
+            force: 0.0,
+            time_fire: 0.0,
+            time_life: 120.0,
+            shot_step: 0.01,
+            torpedo: None,
+            guided: false,
+            fritz: false,
+        });
+        Store {
+            spec,
+            frame: Mat4::IDENTITY,
+            trigger,
+            count,
+            next: 0.0,
+            in_bay: hook.starts_with("_BombSpawn"),
+            life: None,
+            delay: 0.0,
+            fuze: None,
+            el_mode: 1,
+            hook: hook.into(),
+            place,
+            moded: false,
+            pending: 0,
+        }
+    }
+
+    /// Four wing bombs and one under the fuselage, as a Ju 87's 1 × 250 + 4 × 50.
+    fn stuka() -> Vec<Store> {
+        let mut v: Vec<Store> = (1..=4)
+            .map(|i| rack(&format!("_ExternalBomb0{i}"), Place::Wing, 3, 1))
+            .collect();
+        v.push(rack("_ExternalBomb05", Place::Fuselage, 3, 1));
+        v
+    }
+
+    fn press(m: &mut ReleaseModes, s: &mut [Store], t: usize) -> Vec<i32> {
+        let mut tr = [false; 4];
+        tr[t] = true;
+        m.update(s, &tr, false, 0.03);
+        let out = s.iter().map(|s| s.pending).collect();
+        for st in s.iter_mut() {
+            st.count -= st.pending;
+            st.pending = 0;
+        }
+        m.update(s, &[false; 4], false, 0.03);
+        out
+    }
+
+    #[test]
+    fn pairs_and_singles_pick_wings_or_fuselage_first() {
+        let mut s = stuka();
+        let mut m = ReleaseModes::default();
+        m.set_defaults(&mut s, false, 0);
+        assert_eq!(m.bomb, 3);
+        assert_eq!(press(&mut m, &mut s, 3), [1, 1, 0, 0, 0]);
+        assert_eq!(press(&mut m, &mut s, 3), [0, 0, 1, 1, 0]);
+        assert_eq!(press(&mut m, &mut s, 3), [0, 0, 0, 0, 1]);
+
+        // Fuselage first: the 250 alone (the wing racks wait while it hangs there).
+        let mut s = stuka();
+        let mut m = ReleaseModes::default();
+        m.set_defaults(&mut s, false, 0);
+        assert_eq!(m.toggle_bomb(&s, false), Some("BombReleasePairsFF"));
+        assert_eq!(press(&mut m, &mut s, 3), [0, 0, 0, 0, 1]);
+        assert_eq!(press(&mut m, &mut s, 3), [1, 1, 0, 0, 0]);
+
+        // Then salvo (no intervalometer: the train is skipped), single wings first.
+        assert_eq!(m.toggle_bomb(&s, false), Some("BombReleaseSalvo"));
+        assert_eq!(m.toggle_bomb(&s, false), Some("BombReleaseSingle"));
+        assert_eq!(press(&mut m, &mut s, 3), [0, 0, 1, 0, 0]);
+        // Holding the trigger releases nothing more.
+        let held = [false, false, false, true];
+        m.update(&mut s, &held, false, 0.03);
+        m.update(&mut s, &held, false, 0.03);
+        assert_eq!(s[3].pending, 1);
+    }
+
+    #[test]
+    fn salvo_drops_everything_at_once() {
+        let mut s = stuka();
+        let mut m = ReleaseModes::default();
+        m.set_defaults(&mut s, false, 0);
+        m.bomb = 0;
+        assert_eq!(press(&mut m, &mut s, 3), [1, 1, 1, 1, 1]);
+    }
+
+    #[test]
+    fn the_train_drops_its_amount_at_its_delay() {
+        let mut s: Vec<Store> = (1..=4)
+            .map(|i| rack(&format!("_BombSpawn0{i}"), Place::Fuselage, 3, 3))
+            .collect();
+        let mut m = ReleaseModes::default();
+        // A bomber with an intervalometer, two bombing waypoints: trains of 6, 200 ms apart.
+        m.set_defaults(&mut s, true, 2);
+        assert_eq!((m.bomb, m.train_amount), (5, 6));
+        assert_eq!(TRAIN_DELAYS[m.train_delay], 200);
+        let mut tr = [false, false, false, true];
+        let mut asked = Vec::new();
+        for step in 0..200 {
+            m.update(&mut s, &tr, false, 0.01);
+            tr[3] = false;
+            let n: i32 = s.iter().map(|s| s.pending).sum();
+            if n > 0 {
+                asked.push(step);
+            }
+            for st in &mut s {
+                st.count -= st.pending;
+                st.pending = 0;
+            }
+        }
+        assert_eq!(asked.len(), 6);
+        assert!(asked.windows(2).all(|w| (19..=21).contains(&(w[1] - w[0]))));
+        assert_eq!(s.iter().map(|s| s.count).sum::<i32>(), 6);
+        // Amount wraps past the bombs left.
+        assert_eq!(m.toggle_train_amount(&s), Some((1, false, false)));
+    }
+
+    #[test]
+    fn rocket_pairs_and_salvo() {
+        let mut s: Vec<Store> = (1..=6)
+            .map(|i| rack(&format!("_ExternalRock0{i}"), Place::Wing, 2, 1))
+            .collect();
+        let mut m = ReleaseModes::default();
+        m.set_defaults(&mut s, false, 0);
+        assert_eq!(press(&mut m, &mut s, 2), [1, 1, 0, 0, 0, 0]);
+        assert_eq!(m.toggle_rocket(&s), Some("RocketReleaseSalvo"));
+        // A salvo ripples a pair every 0.1 s until the rails are empty.
+        let mut tr = [false, false, true, false];
+        let mut fired = 0;
+        for _ in 0..30 {
+            m.update(&mut s, &tr, false, 0.03);
+            tr[2] = false;
+            for st in &mut s {
+                fired += st.pending;
+                st.count -= st.pending;
+                st.pending = 0;
+            }
+        }
+        assert_eq!(fired, 4);
     }
 }

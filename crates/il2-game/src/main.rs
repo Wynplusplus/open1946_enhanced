@@ -1481,6 +1481,8 @@ struct Combat {
     /// The player's shooting (`ScoreCounter`): rounds fired, rounds that struck something other
     /// than the ground, of those aircraft; bombs released and struck; rockets fired and struck.
     shots: [u32; 7],
+    /// The player's bomb and rocket release modes.
+    modes: weapons::ReleaseModes,
 }
 
 impl Combat {
@@ -1521,6 +1523,7 @@ impl Combat {
             boom_log: Vec::new(),
             tally: score::Tally::default(),
             shots: [0; 7],
+            modes: weapons::ReleaseModes::default(),
         }
     }
 
@@ -2088,6 +2091,12 @@ impl Game {
             .cloned()
             .unwrap_or_else(|| key.to_owned());
         self.hud.log(0, text);
+    }
+
+    /// The aircraft has an intervalometer for bomb trains (`Aircraft.hasIntervalometer`): a
+    /// bomber, with Limited Ammo on.
+    fn intervalometer(&self) -> bool {
+        self.assets.bomber && self.difficulty.has(difficulty::Flag::LimitedAmmo)
     }
 
     /// A control log message with its `{0}` filled in.
@@ -4910,6 +4919,9 @@ impl Game {
                 id as usize,
                 &mut self.combat.bullets,
             );
+            if id == 0 {
+                self.combat.modes.update(stores, &triggers, false, dt);
+            }
             let _ = weapons::release(
                 stores,
                 &triggers,
@@ -5513,6 +5525,46 @@ impl Game {
             }
             (_, false) => {}
             ("AIRCRAFT_RUDDER_CENTRE", _) => self.inputs.rudder = 0.0,
+            ("BOMB_RELEASE_MODE", _) => {
+                let iv = self.intervalometer();
+                let c = &mut self.combat;
+                if let Some(key) = c.modes.toggle_bomb(&c.stores, iv) {
+                    self.log(key);
+                }
+            }
+            ("ROCKET_RELEASE_MODE", _) => {
+                let c = &mut self.combat;
+                if let Some(key) = c.modes.toggle_rocket(&c.stores) {
+                    self.log(key);
+                }
+            }
+            ("BOMB_RELEASE_TRAIN_AMOUNT", _) => {
+                if self.intervalometer() {
+                    let c = &mut self.combat;
+                    if let Some((n, all, switched)) = c.modes.toggle_train_amount(&c.stores) {
+                        if switched {
+                            self.log("BombReleaseTrain");
+                        }
+                        let key = if all {
+                            "BombReleaseTrainAmountAll"
+                        } else {
+                            "BombReleaseTrainAmount"
+                        };
+                        self.log_with(key, &n.to_string());
+                    }
+                }
+            }
+            ("BOMB_RELEASE_TRAIN_DELAY", _) => {
+                if self.intervalometer() {
+                    let c = &mut self.combat;
+                    if let Some((ms, switched)) = c.modes.toggle_train_delay(&c.stores) {
+                        if switched {
+                            self.log("BombReleaseTrain");
+                        }
+                        self.log_with("BombReleaseTrainDelay", &ms.to_string());
+                    }
+                }
+            }
             ("AIRCRAFT_GEAR_UP_MANUAL" | "AIRCRAFT_GEAR_DOWN_MANUAL", _) => {
                 // The hand crank: 2 % a press, without hydraulics, in the air.
                 let s = &self.sim;
@@ -6666,6 +6718,21 @@ impl Game {
                 self.ground.as_ref(),
                 self.net.as_ref(),
             );
+            if !self.combat.modes.ready {
+                let bomb_points = self
+                    .map_pad
+                    .route()
+                    .0
+                    .iter()
+                    .filter(|w| w.kind == "GATTACK")
+                    .count();
+                let iv = self.intervalometer();
+                let c = &mut self.combat;
+                c.modes.set_defaults(&mut c.stores, iv, bomb_points);
+            }
+            let c = &mut self.combat;
+            c.modes
+                .update(&mut c.stores, &triggers, self.sight_release, TICK);
             self.combat
                 .step(&mut self.sim, &triggers, field, &mut self.view, &targets);
             // Aircraft striking aircraft and ships (not while replaying a track).
@@ -9385,6 +9452,15 @@ fn main() {
         let w = classes.aircraft_weapons(&args.aircraft).unwrap_or_default();
         let mut guns = weapons::mount(&mut armoury, &classes, &w, &loadout, &assets.hook_frames);
         let mut stores = weapons::mount_stores(&classes, &w, &loadout, &assets.hook_frames);
+        for s in &mut stores {
+            if let Some((_, chunk)) = assets
+                .hook_chunks
+                .iter()
+                .find(|(h, _)| h.eq_ignore_ascii_case(&s.hook))
+            {
+                s.place = weapons::Place::of_chunk(chunk);
+            }
+        }
         // The pilot's convergence and timers (`Aircraft.loadWeapons` for the player).
         let los = match classes
             .class_properties(&format!("com.maddox.il2.objects.{}", args.aircraft))
