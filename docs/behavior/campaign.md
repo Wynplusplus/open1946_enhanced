@@ -146,7 +146,8 @@ A sortie (own design except where marked DGen):
       four towns that side holds (see "Front" below) nearest the other side's forces. If it holds
    none with a known position, any town on its side of the two forces' centres is used. The
    target is one of these candidates, as step 1 drew it.
-3. Flights take off from their side's airfield, at most four aircraft each. Naval flights
+3. Flights take off from their side's airfield; an operation's flight becomes one to six flights
+   of up to four aircraft (see "Flight sizes"), the player's in the first. Naval flights
    (`n…`, and the Pacific player's `N`) instead take off from and land on their side's carrier
    if it has one: the first of its ships whose `ships.ini` class has `IsAirport`
    (`TAKEOFF … <chief> 0`). The player's flight
@@ -288,6 +289,22 @@ Role bits come from the aircraft's roles in `EuroPlanes.txt` and `PacificPlanes.
 These approximate DGen's own classes, which give a fighter 1 and 2, a light attack aircraft 1,
 2 and 4, a tank buster 4 and 8, a ground attacker 4, 8 and 16, and a fighter-bomber
 (`JABO`) 1, 4, 8 and 16.
+
+### Flight sizes
+**Verified** from DGen. DGen splits an operation flight's count into flights of up to four, by
+the `AirIntensity` option (Low, Medium, High; Medium by default):
+- Up to 12 aircraft, at Medium: 1–4 one flight, 5 → 3 + 2, 6 → 3 + 3, 7 → 4 + 3, 8 → 4 + 4,
+  9 → 3 + 3 + 3, 12 → 4 + 4 + 4. DGen leaves 10 and 11 unset; OpenIL2 splits them as 9.
+- At Low, 4 → 2, 6 → 4, and 8, 9 and 12 split as 6. At High, 2 and 3 → 4, 4 → 4 + 4,
+  6 → 3 + 3 + 3. Other counts as at Medium.
+- For some aircraft kinds DGen splits 6 as 4 + 2 instead of 3 + 3 (blue's, or from 1942); the
+  kinds are not decoded and OpenIL2 always uses 3 + 3.
+- More than 12: at Low half (26 → 13), at High 26 → 39. Then 13 or fewer as above, except
+  12 and 13 → three of 4; 14–15 → five of 3; 16 → four of 4; 17–19 → six of 3;
+  20 → 2, 4, 4, 2, 4, 4; 21–22 → five of 4; more → six of 4.
+
+The flights of one operation flight share its aircraft, loadout and route. OpenIL2 names a
+side's flights in order (`r0100`, `r0101`, …, at most 16 per side).
 
 ### Map, time and weather
 A theater's `.DB` starts with `map` or `map:files`. `map` is the map folder; `files` is the
@@ -470,10 +487,11 @@ on). The install's `[DGen]` section has `HistoricalRanks=1` and `CampaignLength=
   the limit on the enemy's heavy anti-aircraft guns, 0 to 100 (10 by default).
 - `MaxBomberSkill=<n>` (0 to 3, 3 by default) caps the skill of bomber flights; OpenIL2's flights
   are of skill 1 or 2, so the default changes nothing and the option is not read.
+- `AirIntensity=Low|Medium|High`: the flight sizes ("Flight sizes" above). `GroundIntensity`
+  turns the statics limit off at Low (see "Statics in the mission"); not read by OpenIL2.
 - Not ported: `PromotionRate`, `MissionDistance`, `SlowFire`, `CampaignDifficulty`, `CampaignAI`, `CampaignMissions`, `OperationVictory`,
   `OperationDefeat`, `WarVictory`, `WarDefeat`, `NoActiveFrontline`, `NoAirfieldHighlight`,
-  `UseParkedPlanes`, `HistoricalRanks` (DGen's rank counts for replacements), `UseParachutes`,
-  `AirIntensity` and `GroundIntensity`.
+  `UseParkedPlanes`, `HistoricalRanks` (DGen's rank counts for replacements) and `UseParachutes`.
 
 ## Front (dynamic campaigns)
 DGen moves the front by the theater's `[Schedule]`. Each line is a date and the day's points

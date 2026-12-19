@@ -60,6 +60,8 @@ pub struct Options {
     pub random_flights: usize,
     /// `MaxFLAK=<n>`: the enemy's heavy anti-aircraft guns kept, 0 to 100; 10 by default.
     pub max_flak: u32,
+    /// `AirIntensity=Low|Medium|High`: 0, 1 (default) or 2; the size of the flights.
+    pub air_intensity: u8,
 }
 
 impl Default for Options {
@@ -69,6 +71,7 @@ impl Default for Options {
             no_bad_weather: false,
             random_flights: 2,
             max_flak: 10,
+            air_intensity: 1,
         }
     }
 }
@@ -107,6 +110,15 @@ impl Options {
             }
             if let Some(v) = num("MaxFLAK=") {
                 o.max_flak = v.clamp(0, 100) as u32;
+            }
+            // The value anywhere on the key's line, `High` first.
+            if l.contains("AirIntensity") {
+                for (word, v) in [("High", 2), ("Medium", 1), ("Low", 0)] {
+                    if l.contains(word) {
+                        o.air_intensity = v;
+                        break;
+                    }
+                }
             }
         }
         o
@@ -973,6 +985,51 @@ fn dgen_roles(root: &Path) -> std::collections::HashMap<String, Vec<String>> {
         }
     }
     out
+}
+
+/// DGen's split of an operation flight's count into flights of up to four, by `AirIntensity`
+/// (`docs/behavior/campaign.md`, "Flight sizes").
+pub fn split_flight(n: u32, intensity: u8) -> Vec<u32> {
+    if n > 12 {
+        let n = match (intensity, n) {
+            (0, 26) => 13,
+            (0, n) => n / 2,
+            (2, 26) => 39,
+            (_, n) => n,
+        };
+        return match n {
+            0..=4 => vec![n],
+            5..=7 => vec![3, n - 3],
+            8 => vec![4, 4],
+            9..=11 => vec![3; 3],
+            12 | 13 => vec![4; 3],
+            14 | 15 => vec![3; 5],
+            16 => vec![4; 4],
+            17..=19 => vec![3; 6],
+            20 => vec![2, 4, 4, 2, 4, 4],
+            21 | 22 => vec![4; 5],
+            _ => vec![4; 6],
+        };
+    }
+    let n = match (intensity, n) {
+        (0, 4) => return vec![2],
+        (0, 6) => return vec![4],
+        (0, 8 | 9 | 12) => 6,
+        (2, 2 | 3) => return vec![4],
+        (2, 4) => return vec![4, 4],
+        (2, 6) => return vec![3, 3, 3],
+        (_, n) => n,
+    };
+    match n {
+        0..=4 => vec![n],
+        5 => vec![3, 2],
+        6 => vec![3, 3],
+        7 => vec![4, 3],
+        8 => vec![4, 4],
+        12 => vec![4; 3],
+        // 9; DGen leaves 10 and 11 unsplit and unset, OpenIL2 makes them 9.
+        _ => vec![3; 3],
+    }
 }
 
 /// What the random flights need from the sortie.
@@ -1846,7 +1903,9 @@ pub fn generate(
             .unwrap_or_else(|| home(side))
     };
     for side in 0..2 {
-        for (k, f) in op.sides[side].iter().enumerate().take(16) {
+        // Wings of the side so far: squadron `slot / 4`, wing `slot % 4`.
+        let mut slot = 0;
+        for f in &op.sides[side] {
             if f.n == 0 {
                 continue;
             }
@@ -1862,11 +1921,8 @@ pub fn generate(
                 }
             };
             let deck_ref = deck.map(|(c, _)| format!(" {c} 0")).unwrap_or_default();
-            let player = is_player(&f.role) && side == me && player_wing.is_empty();
-            let name = match w.regiment.filter(|_| player) {
-                Some(r) => format!("{r}0{}", k % 4),
-                None => format!("{}{}{}", ["r01", "g01"][side], k / 4, k % 4),
-            };
+            let player_op = is_player(&f.role) && side == me && player_wing.is_empty();
+            let player = player_op;
             let wants_bombs = player && kind != "Area" && attack && !f.role.contains('F')
                 || ["B", "A", "T", "R", "P", "U"]
                     .iter()
@@ -1890,78 +1946,89 @@ pub fn generate(
                 };
                 (p.0.clone(), p.2.clone().filter(|_| wants_bombs))
             };
-            if player {
-                player_wing = name.clone();
-                player_from = (hx, hy);
-            }
-            let n = f.n.min(4);
-            let goes = side == initiator;
-            let (tx, ty) = target;
-            let mut way: Vec<String> = vec![format!("TAKEOFF {hx:.2} {hy:.2} 0 0{deck_ref}")];
-            let dx = tx - hx;
-            let dy = ty - hy;
-            let d = dx.hypot(dy).max(1.0);
-            let (ux, uy) = (dx / d, dy / d);
-            way.push(format!(
-                "NORMFLY {:.2} {:.2} {:.0} 300",
-                hx + ux * 3000.0,
-                hy + uy * 3000.0,
-                alt * 0.5
-            ));
-            if goes {
-                way.push(format!(
-                    "NORMFLY {:.2} {:.2} {alt:.0} 330",
-                    tx - ux * 8000.0,
-                    ty - uy * 8000.0
-                ));
-                if loadout.is_some() {
-                    let tgt = target_chief
-                        .as_ref()
-                        .filter(|c| !c.starts_with("Bridge"))
-                        .map(|c| format!(" {c} 0"))
-                        .unwrap_or_default();
-                    way.push(format!("GATTACK {tx:.2} {ty:.2} {alt:.0} 330{tgt}"));
-                } else {
-                    way.push(format!("NORMFLY {tx:.2} {ty:.2} {alt:.0} 330"));
+            // DGen splits the count into flights of up to four (`split_flight`).
+            for (j, &n) in split_flight(f.n, opts.air_intensity).iter().enumerate() {
+                if slot >= 16 {
+                    break;
                 }
+                let player = player_op && j == 0;
+                let name = match w.regiment.filter(|_| player_op) {
+                    Some(r) => format!("{r}0{}", slot % 4),
+                    None => format!("{}{}{}", ["r01", "g01"][side], slot / 4, slot % 4),
+                };
+                slot += 1;
+                if player {
+                    player_wing = name.clone();
+                    player_from = (hx, hy);
+                }
+                let goes = side == initiator;
+                let (tx, ty) = target;
+                let mut way: Vec<String> = vec![format!("TAKEOFF {hx:.2} {hy:.2} 0 0{deck_ref}")];
+                let dx = tx - hx;
+                let dy = ty - hy;
+                let d = dx.hypot(dy).max(1.0);
+                let (ux, uy) = (dx / d, dy / d);
                 way.push(format!(
-                    "NORMFLY {:.2} {:.2} {alt:.0} 330",
-                    tx + uy * 5000.0,
-                    ty - ux * 5000.0
+                    "NORMFLY {:.2} {:.2} {:.0} 300",
+                    hx + ux * 3000.0,
+                    hy + uy * 3000.0,
+                    alt * 0.5
                 ));
-            } else {
-                // Defenders patrol over the target.
-                for a in 0..4 {
-                    let ang = a as f64 * std::f64::consts::FRAC_PI_2 + rng.unit();
+                if goes {
                     way.push(format!(
-                        "NORMFLY {:.2} {:.2} {:.0} 330",
-                        tx + ang.cos() * 3000.0,
-                        ty + ang.sin() * 3000.0,
-                        alt + 500.0
+                        "NORMFLY {:.2} {:.2} {alt:.0} 330",
+                        tx - ux * 8000.0,
+                        ty - uy * 8000.0
                     ));
+                    if loadout.is_some() {
+                        let tgt = target_chief
+                            .as_ref()
+                            .filter(|c| !c.starts_with("Bridge"))
+                            .map(|c| format!(" {c} 0"))
+                            .unwrap_or_default();
+                        way.push(format!("GATTACK {tx:.2} {ty:.2} {alt:.0} 330{tgt}"));
+                    } else {
+                        way.push(format!("NORMFLY {tx:.2} {ty:.2} {alt:.0} 330"));
+                    }
+                    way.push(format!(
+                        "NORMFLY {:.2} {:.2} {alt:.0} 330",
+                        tx + uy * 5000.0,
+                        ty - ux * 5000.0
+                    ));
+                } else {
+                    // Defenders patrol over the target.
+                    for a in 0..4 {
+                        let ang = a as f64 * std::f64::consts::FRAC_PI_2 + rng.unit();
+                        way.push(format!(
+                            "NORMFLY {:.2} {:.2} {:.0} 330",
+                            tx + ang.cos() * 3000.0,
+                            ty + ang.sin() * 3000.0,
+                            alt + 500.0
+                        ));
+                    }
                 }
+                way.push(format!(
+                    "NORMFLY {:.2} {:.2} 600 300",
+                    hx + ux * 4000.0,
+                    hy + uy * 4000.0
+                ));
+                way.push(format!("LANDING {hx:.2} {hy:.2} 0 0{deck_ref}"));
+                let skill = if player { 2 } else { 1 + rng.below(2) };
+                let body = format!(
+                    "  Planes {n}\n  Skill {skill}\n  Class {plane}\n  Fuel 100\n  weapons {}\n",
+                    loadout.clone().unwrap_or_else(|| "default".into())
+                );
+                wings.push((
+                    name.clone(),
+                    format!(
+                        "[{name}]\n{body}[{name}_Way]\n{}\n",
+                        way.iter()
+                            .map(|w| format!("  {w}"))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    ),
+                ));
             }
-            way.push(format!(
-                "NORMFLY {:.2} {:.2} 600 300",
-                hx + ux * 4000.0,
-                hy + uy * 4000.0
-            ));
-            way.push(format!("LANDING {hx:.2} {hy:.2} 0 0{deck_ref}"));
-            let skill = if player { 2 } else { 1 + rng.below(2) };
-            let body = format!(
-                "  Planes {n}\n  Skill {skill}\n  Class {plane}\n  Fuel 100\n  weapons {}\n",
-                loadout.unwrap_or_else(|| "default".into())
-            );
-            wings.push((
-                name.clone(),
-                format!(
-                    "[{name}]\n{body}[{name}_Way]\n{}\n",
-                    way.iter()
-                        .map(|w| format!("  {w}"))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                ),
-            ));
         }
     }
     if player_wing.is_empty() {
@@ -2328,6 +2395,37 @@ mod tests {
         assert_ne!(p[2].group, p[0].group);
         assert_eq!(p[0].window, Some((10622, 50814)));
         assert!(is_player(&p[0].sides[0][0].role) && !is_player(&p[0].sides[1][0].role));
+    }
+
+    #[test]
+    fn flight_splits() {
+        let medium: Vec<Vec<u32>> = [2, 4, 5, 6, 7, 8, 9, 12, 13, 20, 26]
+            .iter()
+            .map(|&n| split_flight(n, 1))
+            .collect();
+        assert_eq!(
+            medium,
+            [
+                vec![2],
+                vec![4],
+                vec![3, 2],
+                vec![3, 3],
+                vec![4, 3],
+                vec![4, 4],
+                vec![3, 3, 3],
+                vec![4, 4, 4],
+                vec![4, 4, 4],
+                vec![2, 4, 4, 2, 4, 4],
+                vec![4; 6],
+            ]
+        );
+        assert_eq!(split_flight(4, 0), [2]);
+        assert_eq!(split_flight(8, 0), [3, 3]);
+        assert_eq!(split_flight(26, 0), [4, 4, 4]);
+        assert_eq!(split_flight(3, 2), [4]);
+        assert_eq!(split_flight(6, 2), [3, 3, 3]);
+        assert_eq!(Options::parse("AirIntensity=High").air_intensity, 2);
+        assert_eq!(Options::default().air_intensity, 1);
     }
 
     #[test]
