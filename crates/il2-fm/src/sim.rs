@@ -33,6 +33,29 @@ pub struct Inputs {
     pub bay_door: f64,
 }
 
+/// Burns `kg` of fuel: shared evenly between the external tanks while any has fuel, else
+/// from the internal tanks. False when there was none.
+fn draw_fuel(fuel: &mut f64, ext_tanks: &mut [f64], kg: f64) -> bool {
+    if kg <= 0.0 {
+        return *fuel > 0.0 || ext_tanks.iter().any(|&t| t > 0.0);
+    }
+    let n = ext_tanks.len();
+    if n > 0 {
+        let mut got = 0.0;
+        for t in ext_tanks.iter_mut() {
+            let take = (kg / n as f64).min(*t);
+            *t -= take;
+            got += take;
+        }
+        if got > 0.0 {
+            return true;
+        }
+    }
+    let had = *fuel > 0.0;
+    *fuel = (*fuel - kg).max(0.0);
+    had
+}
+
 /// The runtime's control filter: exponential approach with time constant `tau`, plus a linear
 /// approach at `rate` per second.
 fn filter(dt: f64, target: f64, cur: f64, tau: f64, rate: f64) -> f64 {
@@ -104,6 +127,10 @@ pub struct Sim {
     pub w: DVec3,
     pub fuel: f64,
     pub nitro: f64,
+    /// External fuel tanks (`FuelTank`): each one's fuel (kg, 0.9 of its mass full), and the
+    /// tanks' empty mass. The engines draw on them first (`Mass.requestFuel`).
+    pub ext_tanks: Vec<f64>,
+    pub ext_dry: f64,
     /// Trim lever targets (aileron, elevator, rudder) and the trim actually applied.
     pub trim_target: [f64; 3],
     pub trim: [f64; 3],
@@ -387,6 +414,8 @@ impl Sim {
             ori,
             w: DVec3::ZERO,
             fuel,
+            ext_tanks: Vec::new(),
+            ext_dry: 0.0,
             nitro,
             trim_target: ac_trim,
             trim: ac_trim,
@@ -433,7 +462,19 @@ impl Sim {
     }
 
     pub fn mass(&self) -> f64 {
-        self.ac.mass_empty + self.fuel + self.nitro
+        self.ac.mass_empty
+            + self.fuel
+            + self.nitro
+            + self.ext_dry
+            + self.ext_tanks.iter().sum::<f64>()
+    }
+
+    /// Lets the external fuel tanks go (`Controls.dropFuelTanks`); whether there were any.
+    pub fn drop_tanks(&mut self) -> bool {
+        let had = !self.ext_tanks.is_empty();
+        self.ext_tanks.clear();
+        self.ext_dry = 0.0;
+        had
     }
 
     /// Advances one game tick, splitting it like the original when the aircraft is fast.
@@ -747,7 +788,10 @@ impl Sim {
                     (if throttle > 1.0 { 1.0 } else { 0.0 }, self.nitro > 0.0)
                 }
                 EngineKind::Pvrd => (throttle, self.nitro > 0.0),
-                _ => (throttle, self.fuel > 0.0),
+                _ => (
+                    throttle,
+                    self.fuel > 0.0 || self.ext_tanks.iter().any(|&t| t > 0.0),
+                ),
             };
             let wep = p.wep_active(t, self.ct.wep, self.nitro > 0.0);
             st.overload = self.overload;
@@ -774,7 +818,7 @@ impl Sim {
                     (0.95 * self.add_vside + 0.05 * (st.prop_torque / p.prop_r) / denom).max(0.0);
             }
         }
-        self.fuel = (self.fuel - burn).max(0.0);
+        draw_fuel(&mut self.fuel, &mut self.ext_tanks, burn);
         self.nitro = (self.nitro - burn_nitro).max(0.0);
         let power_out = throttle.min(1.0);
         let prop_sign = ac.engines.first().map_or(1.0, |e| e.direction);

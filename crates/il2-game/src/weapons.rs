@@ -818,7 +818,7 @@ pub struct Store {
     pub frame: Mat4,
     pub trigger: i32,
     pub count: i32,
-    next: f64,
+    pub(crate) next: f64,
     /// Carried in a bomb bay (hook `_BombSpawn…`): its doors open to release it.
     pub in_bay: bool,
     /// The player's rocket lifetime (`setRocketTimeLife`), instead of the rocket's own.
@@ -883,7 +883,8 @@ fn num(p: &HashMap<String, Value>, k: &str, d: f64) -> f64 {
 /// Data of a bomb or rocket weapon class (`BombGunSC250`, `RocketGunRS82`), with its round class.
 pub fn ordnance(classes: &il2_data::Classes, gun: &str) -> Option<OrdnanceSpec> {
     let rocket = gun.starts_with("RocketGun");
-    if !rocket && !gun.starts_with("BombGun") {
+    // External fuel tanks (`FuelTankGun`) are carried like bombs, on their own trigger.
+    if !rocket && !gun.starts_with("BombGun") && !gun.starts_with("FuelTankGun") {
         return None;
     }
     let gp = classes.class_properties(&format!("com.maddox.il2.objects.weapons.{gun}"));

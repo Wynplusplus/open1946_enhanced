@@ -180,9 +180,18 @@ All are unbound by default, as in the original.
   under complex engine management, and not while the pitch is automatic.
 - **`Mix0` … `Mix100`:** set the mixture to 0–100 %, where 100 % is the normal mixture. Only
   under complex engine management.
-- **`MagnetoMinus`:** steps the selected engines' magnetos down one (both → right → left →
-  off; the original's `getControlMagnetos() − 1`) and logs `MagnetoSetup<n>`. Only under
+- **`MagnetoMinus`:** steps the selected engines' magnetos down one (3 → 2 → 1 → 0; the original's
+  `getControlMagnetos() − 1`) and logs `MagnetoSetup<n>`. Only under
   complex engine management.
+- **`AIRCRAFT_DROP_TANKS`:** lets the external fuel tanks go (`Controls.dropFuelTanks`). They
+  fall away as bombs with no power (`FuelTank` makes only wreckage).
+- **External tanks (`FuelTank`, `Mass.requestFuel`):**
+  - A loadout's `FuelTankGun` tanks are carried on their own trigger (9), and the bomb
+    triggers never release them.
+  - Each tank's fuel is 0.9 of its `massa`, and the rest is the tank itself. Both count in
+    the aircraft's mass.
+  - The engines draw from the tanks first, shared evenly, and from the internal fuel only
+    once they are dry.
 - **`EngineSelect5`–`8` and `EngineToggle5`–`8`:** as the engine 1–4 commands, for engines
   past the fourth.
 

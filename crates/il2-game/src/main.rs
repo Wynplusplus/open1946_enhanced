@@ -5504,6 +5504,33 @@ impl Game {
             }
             (_, false) => {}
             ("AIRCRAFT_RUDDER_CENTRE", _) => self.inputs.rudder = 0.0,
+            ("AIRCRAFT_DROP_TANKS", _) => {
+                if self.sim.drop_tanks() {
+                    // They fall away as bombs that do no harm (`FuelTank` has no power).
+                    let c = &mut self.combat;
+                    for st in &mut c.stores {
+                        if st.spec.name.contains("FuelTank") && st.count > 0 {
+                            let trigger = st.trigger;
+                            st.trigger = 3;
+                            st.delay = 0.0;
+                            while st.count > 0 {
+                                st.next = 0.0;
+                                let _ = weapons::release(
+                                    std::slice::from_mut(st),
+                                    &[false, false, false, true],
+                                    self.sim.pos,
+                                    self.sim.ori,
+                                    self.sim.vel,
+                                    0.0,
+                                    &mut c.rng,
+                                    &mut c.projectiles,
+                                );
+                            }
+                            st.trigger = trigger;
+                        }
+                    }
+                }
+            }
             ("AIRCRAFT_TRIM_V_0" | "AIRCRAFT_TRIM_H_0" | "AIRCRAFT_TRIM_R_0", _) => {
                 let axis = match name {
                     "AIRCRAFT_TRIM_H_0" => 0,
@@ -9404,6 +9431,13 @@ fn main() {
         }
     };
     sim.fuel *= fuel;
+    // External fuel tanks, full (`FuelTank.fill`: 0.9 of the tank's mass is fuel).
+    for s in stores.iter().filter(|s| s.spec.name.contains("FuelTank")) {
+        for _ in 0..s.count.max(0) {
+            sim.ext_tanks.push(0.9 * s.spec.mass);
+            sim.ext_dry += 0.1 * s.spec.mass;
+        }
+    }
     if let Some(o) = &args.spawn_offset {
         sim.pos.x += o.first().copied().unwrap_or(0.0);
         sim.pos.y += o.get(1).copied().unwrap_or(0.0);

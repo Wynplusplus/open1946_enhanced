@@ -493,7 +493,6 @@ mod tests {
             "EngineFeather",
             "AIRCRAFT_GEAR_UP_MANUAL",
             "AIRCRAFT_GEAR_DOWN_MANUAL",
-            "AIRCRAFT_DROP_TANKS",
             "AIRCRAFT_DOCK_UNDOCK",
             "GunPods",
             "AIRCRAFT_BRAKESHOE",
