@@ -503,7 +503,7 @@ fn station_view(
     cp: &cockpit::Cockpit,
     aim: (f32, f32),
 ) -> (Mat4, f32) {
-    if info.kind != il2_data::CockpitKind::Bombardier {
+    if !is_auxiliary(info) {
         return (cp.camera_frame(), 90.0);
     }
     if cp.sighting {
@@ -518,6 +518,15 @@ fn station_view(
 
 fn is_bombardier(info: &il2_data::CockpitInfo) -> bool {
     info.kind == il2_data::CockpitKind::Bombardier
+}
+
+/// A station where the player turns the head rather than a gun (`CockpitAuxiliary`: the
+/// bombardier's and the copilot's).
+fn is_auxiliary(info: &il2_data::CockpitInfo) -> bool {
+    matches!(
+        info.kind,
+        il2_data::CockpitKind::Bombardier | il2_data::CockpitKind::Copilot
+    )
 }
 
 /// Hides the crew figures (nodes `Pilot…`, `Head…`) of an aircraft seen from its cockpit.
@@ -4640,8 +4649,11 @@ impl Game {
                 self.engage_autopilot();
             }
             let (y, t) = self.station_aim[n - 1];
-            if is_bombardier(&self.assets.stations[n - 1].0) {
+            let kind = self.assets.stations[n - 1].0.kind;
+            if kind == il2_data::CockpitKind::Bombardier {
                 self.hud.message("Bombardier");
+            } else if kind == il2_data::CockpitKind::Copilot {
+                self.hud.message("Copilot");
             } else {
                 self.station_aim[n - 1] = self.assets.stations[n - 1].1.aim(y, t);
                 self.hud.message(&format!("Gunner {n}"));
@@ -4999,7 +5011,13 @@ impl Game {
                 triggers[3] = true;
             }
         }
-        let manned = (self.station > 0 && !bomb_aimer).then(|| {
+        let copilot = self.station > 0
+            && self.assets.stations[self.station - 1].0.kind == il2_data::CockpitKind::Copilot;
+        if copilot {
+            // The copilot's seat has no weapons of its own.
+            triggers = [false; 4];
+        }
+        let manned = (self.station > 0 && !bomb_aimer && !copilot).then(|| {
             let n = self.station - 1;
             let frame = self.assets.stations[n].1.camera_frame().as_dmat4();
             (
@@ -5921,7 +5939,7 @@ impl ApplicationHandler for Game {
                 let n = self.station - 1;
                 let (y, t) = self.station_aim[n];
                 let (info, cp) = &mut self.assets.stations[n];
-                self.station_aim[n] = if !is_bombardier(info) {
+                self.station_aim[n] = if !is_auxiliary(info) {
                     cp.aim(y - (dx * k) as f32, t - (dy * k) as f32)
                 } else if cp.sighting {
                     (y, t)
@@ -7927,7 +7945,7 @@ fn main() {
                     sight.measure(sim.pos.z - ground, sim.vel.length() * 3.6);
                     sight.forward = args.sight_angle.map_or(sight.needed, f64::from);
                     cp.extra = sight.table();
-                    let kept = if is_bombardier(&info) {
+                    let kept = if is_auxiliary(&info) {
                         a
                     } else {
                         cp.aim(a.0, a.1)

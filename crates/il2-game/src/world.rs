@@ -552,7 +552,9 @@ pub fn load_aircraft_look(
             .filter(|c| {
                 matches!(
                     c.kind,
-                    il2_data::CockpitKind::Gunner | il2_data::CockpitKind::Bombardier
+                    il2_data::CockpitKind::Gunner
+                        | il2_data::CockpitKind::Bombardier
+                        | il2_data::CockpitKind::Copilot
                 )
             })
             .filter_map(|c| {

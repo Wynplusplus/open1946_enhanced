@@ -142,16 +142,17 @@ yet. The example `cargo run -p il2-data --example instruments -- --all` runs eve
 
 ## Crew stations (`cockpitClass`, `CockpitGunner`, `HookGunner`)
 An aircraft's `cockpitClass` property lists its stations, the pilot's first. Each is a cockpit
-class whose superclasses say what it is: `CockpitPilot` (with `CockpitCopilot` beneath it),
-`CockpitBombardier`, `CockpitGunner`. A gunner station fires trigger group
+class whose superclasses say what it is: `CockpitPilot`, `CockpitGunner`, and beneath the
+gunner's `CockpitAuxiliary` with `CockpitBombardier` and `CockpitCopilot` (so these two are
+checked first). A copilot's station (TB-3, U-2 in this install) is a seat with head look like
+the bombardier's (below), without weapons; the aircraft flies on with the autopilot. A gunner station fires trigger group
 `weaponControlNum` (class property, default 10) and stands in for AI turret `aiTuretNum`
 (default 0); `Property.intValue` takes the class's value, else a superclass's.
 
 - **Switching** (`AircraftHotKeys.switchToCockpit`): "Pilot or Gunner Position"
   (`changeCockpit`) takes the next station, after the last the pilot's again; "Jump to Cockpit
   #n" (`cockpitView0`…`9`) takes station n (#1 the pilot's). Switching also returns to the
-  cockpit view. OpenIL2 offers the pilot's, the gunners' and the bombardiers' stations;
-  copilot stations are not ported yet.
+  cockpit view. OpenIL2 offers every station: pilot, gunners, bombardiers and copilots.
 - **The gun** (`HookGunner.mouseMove`): the mouse turns it: the gun's `Orient` takes the
   movement (yaw to the right, tangage up), is wrapped (`Orient.wrap`: pitch within ±90°, yaw and
   roll within ±180°), then the station's own code clips it (`clipAnglesGun`: each cockpit class
