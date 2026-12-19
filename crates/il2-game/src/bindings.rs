@@ -58,6 +58,7 @@ pub fn is_named(env: &str) -> bool {
 
 /// Pilot commands sent by name, not by a canonical key (no spare key codes are left).
 pub const PILOT_NAMED: &[&str] = &[
+    "GunPods",
     "RudderLeft",
     "RudderRight",
     "AIRCRAFT_RUDDER_CENTRE",
@@ -272,6 +273,9 @@ pub const CMDS: &[Cmd] = &[
     cmd!("pilot", "AUX_B", Abort, []),
     // Level stabilizer: the original's N is OpenIL2's air brake, so unbound.
     cmd!("pilot", "Stabilizer", LaunchMail, []),
+    // Gun pods on/off: no gun of the original can be switched off (`isEnablePause`), so it
+    // does nothing (docs/behavior/controls.md).
+    cmd!("pilot", "GunPods", Meta, []),
     // Bomb sight (`5advanced`): unbound in the original's defaults; OpenIL2 binds the
     // automation and the distance to keys it leaves free.
     cmd!("pilot", "SIGHT_AUTO_ONOFF", Lang1, [Insert]),

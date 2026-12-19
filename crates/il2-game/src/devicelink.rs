@@ -488,7 +488,6 @@ mod tests {
         // Every one names a command OpenIL2 has.
         let lacking = [
             "AIRCRAFT_DOCK_UNDOCK",
-            "GunPods",
             "quickSaveNetTrack",
             "radioMuteKey",
             "radioChannelSwitch",

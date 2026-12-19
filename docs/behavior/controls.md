@@ -238,6 +238,10 @@ fire their groups as before, whatever is selected.
 
 ## More pilot commands (`AircraftHotKeys.doCmdPilot`)
 All are unbound by default, as in the original.
+- **`GunPods`:** switches the gun pods off and on (`setGunPodsOn`, logging `GunPodsOff` /
+  `GunPodsOn`) when the aircraft has guns that can be paused. No gun of the original can be
+  (`isEnablePause` is false for all), so the command does nothing; OpenIL2 has it so it can be
+  bound and saved.
 - **`RudderLeft` / `RudderRight`:** full rudder while held; releasing centres it.
 - **`AIRCRAFT_RUDDER_CENTRE`:** centres the rudder.
 - **`AIRCRAFT_TRIM_V_0`, `_H_0`, `_R_0`:** put the elevator, aileron or rudder trim to zero,
