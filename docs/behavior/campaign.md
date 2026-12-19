@@ -618,9 +618,13 @@ The rest is DGen's (`DGen.exe`):
     in a Pacific campaign, ranks 3–6 otherwise.
   - Then rank 0.
 
-  DGen first looks for each of these in `archive.dat` among the pilots back from hospital
-  (rank 6, 5 or 4 for the commander), and after taking one, recruits new pilots only. OpenIL2's
-  hospital pilots do not come back, so all replacements are new.
+  Until one has come back this way, each place first goes to a pilot back from hospital:
+  among the first 16 of `archive.dat` whose last event is the hospital stay (DGen's event text
+  ends in three spaces, which it looks for), the first of rank 6, else 5, else 4 for the
+  commander; of rank 4, else 3 for a leader; under 3 for a pilot. None comes when the squadron
+  already has a pilot of that name. The pilot leaves `archive.dat` and rejoins with their
+  record. OpenIL2 marks the stay with the event `hospitalized` and the return with
+  `returned from hospital`.
 
 OpenIL2 keeps each theater-and-side roster in `$XDG_DATA_HOME/openil2/dgen/<theater>_<red|blue>/`.
 The Roster screen lists it, with rank names from the country's `rank.properties`, and the pilots

@@ -358,11 +358,13 @@ pub fn stay_behind(p: &Pilot, r: i64, fighter: bool) -> (bool, bool, bool, bool)
 /// flown by the next pilots in roster order), then DGen's sorties of the pilots who stayed
 /// behind, its awards and promotions. `fighter`: a fighter campaign; `pacific`: DGen's Pacific
 /// rank limits; `country`: the campaign's two-letter country; `historical`: DGen's
-/// `HistoricalRanks` (the ranks of replacements). Returns the pilots gone, for `archive.dat`,
-/// and the events to show.
+/// `HistoricalRanks` (the ranks of replacements); `archive`: `archive.dat`'s pilots, from which
+/// one back from hospital may rejoin. Returns the pilots gone, for `archive.dat`, and the events
+/// to show.
 #[allow(clippy::too_many_arguments)]
 pub fn apply(
     pilots: &mut Vec<Pilot>,
+    archive: &mut Vec<Pilot>,
     flight: &[Sortie],
     date: &str,
     recruiter: &Recruiter,
@@ -503,17 +505,56 @@ pub fn apply(
         gone.push(pilots.remove(i));
     }
     // Replacements: a commander when the squadron has no senior pilot, flight leaders while
-    // it has fewer than three, then rank 0 (one at a time, counting again each time).
+    // it has fewer than three, then rank 0 (one at a time, counting again each time). The
+    // first may be a pilot back from hospital; the rest are new.
     let mut commander = true;
+    let mut reunited = false;
     while pilots.len() < SIZE {
         let rank = replacement_rank(pilots, commander, pacific, historical);
         commander = false;
+        if !reunited {
+            if let Some(k) = from_hospital(archive, pilots, rank) {
+                reunited = true;
+                let mut p = archive.remove(k);
+                p.events.push(format!("{date} returned from hospital"));
+                news.push(format!("{} {} returns from hospital", p.first, p.last));
+                pilots.push(p);
+                continue;
+            }
+        }
         let mut p = recruiter.recruit(rng, pilots);
         p.rank = rank;
         news.push(format!("{} {} joins the squadron", p.first, p.last));
         pilots.push(p);
     }
     (gone, news, skipped)
+}
+
+/// A pilot of `archive` back from hospital to fill a place of `rank` (5: commander, 4: leader,
+/// 0: pilot): among the first 16 whose last event is the hospital stay, the first of rank 6,
+/// else 5, else 4 for a commander; 4, else 3 for a leader; under 3 for a pilot. None when the
+/// squadron has a pilot of that name.
+fn from_hospital(archive: &[Pilot], squadron: &[Pilot], rank: i32) -> Option<usize> {
+    let pool: Vec<usize> = archive
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.events.last().is_some_and(|e| e.ends_with("hospitalized")))
+        .map(|(k, _)| k)
+        .take(16)
+        .collect();
+    let first = |ok: &dyn Fn(i32) -> bool| pool.iter().copied().find(|&k| ok(archive[k].rank));
+    let k = match rank {
+        5 => first(&|r| r == 6)
+            .or_else(|| first(&|r| r == 5))
+            .or_else(|| first(&|r| r == 4)),
+        4 => first(&|r| r == 4).or_else(|| first(&|r| r == 3)),
+        _ => first(&|r| r < 3),
+    }?;
+    let p = &archive[k];
+    (!squadron
+        .iter()
+        .any(|q| q.first == p.first && q.last == p.last))
+    .then_some(k)
 }
 
 /// The rank of the next replacement (`docs/behavior/campaign.md`, "Roster"): 5 when
@@ -608,6 +649,7 @@ mod tests {
         let downed = pilots[3].clone();
         let (gone, _, skipped) = apply(
             &mut pilots,
+            &mut Vec::new(),
             &f,
             "1941-07-01",
             &r,
@@ -691,6 +733,32 @@ mod tests {
     }
 
     #[test]
+    fn back_from_hospital() {
+        let pilot = |first: &str, rank: i32, last_event: &str| Pilot {
+            first: first.into(),
+            last: "X".into(),
+            rank,
+            events: vec![format!("1942-01-01 {last_event}")],
+            ..Default::default()
+        };
+        let archive = vec![
+            pilot("Dead", 5, "killed in action"),
+            pilot("Low", 1, "hospitalized"),
+            pilot("Lead", 3, "hospitalized"),
+            pilot("Boss", 4, "hospitalized"),
+        ];
+        // A commander place takes rank 6, 5 or 4: the rank-4 pilot.
+        assert_eq!(from_hospital(&archive, &[], 5), Some(3));
+        // A leader place: rank 4 first, else 3.
+        assert_eq!(from_hospital(&archive, &[], 4), Some(3));
+        assert_eq!(from_hospital(&archive[..3], &[], 4), Some(2));
+        // A pilot place: under rank 3.
+        assert_eq!(from_hospital(&archive, &[], 0), Some(1));
+        // Not when the squadron has a namesake.
+        assert_eq!(from_hospital(&archive, &[pilot("Low", 0, "")], 0), None);
+    }
+
+    #[test]
     fn replacement_ranks() {
         let with = |ranks: &[i32]| -> Vec<Pilot> {
             ranks
@@ -736,6 +804,7 @@ mod tests {
         let before: u32 = pilots.iter().map(|p| p.sorties).sum();
         let (_, _, skipped) = apply(
             &mut pilots,
+            &mut Vec::new(),
             &f,
             "1942-01-01",
             &r,

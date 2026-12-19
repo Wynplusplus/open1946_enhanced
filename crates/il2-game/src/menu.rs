@@ -497,18 +497,19 @@ fn gui_art(vfs: &Vfs, root: &Path) -> Vec<(String, il2_render::Image)> {
 /// The briefing map's size in the atlas.
 const MAP2D: u32 = 1024;
 
-/// Writes `squadron.dat` and appends the pilots lost to `archive.dat`.
-fn save_roster(dir: &Path, pilots: &[crate::roster::Pilot], gone: &[crate::roster::Pilot]) {
+/// Writes `squadron.dat` and `archive.dat`.
+fn save_roster(dir: &Path, pilots: &[crate::roster::Pilot], archive: &[crate::roster::Pilot]) {
     let _ = std::fs::create_dir_all(dir);
     let bytes = |s: String| s.chars().map(|c| c as u32 as u8).collect::<Vec<u8>>();
     let _ = std::fs::write(
         dir.join("squadron.dat"),
         bytes(crate::roster::write(pilots)),
     );
-    if !gone.is_empty() {
-        let mut old = std::fs::read(dir.join("archive.dat")).unwrap_or_default();
-        old.extend(bytes(crate::roster::write(gone)));
-        let _ = std::fs::write(dir.join("archive.dat"), old);
+    if !archive.is_empty() {
+        let _ = std::fs::write(
+            dir.join("archive.dat"),
+            bytes(crate::roster::write(archive)),
+        );
     }
 }
 
@@ -6166,8 +6167,13 @@ impl Menu {
             .roster
             .first()
             .map(|p| (p.first.clone(), p.last.clone()));
+        let dir = roster_dir(&theater, self.dynamic.red);
+        let mut archive = std::fs::read(dir.join("archive.dat"))
+            .map(|d| crate::roster::parse(&d.iter().map(|&b| b as char).collect::<String>()))
+            .unwrap_or_default();
         let (gone, mut news, skipped) = crate::roster::apply(
             &mut self.dynamic.roster,
+            &mut archive,
             &flight,
             &date,
             &rec,
@@ -6177,11 +6183,8 @@ impl Menu {
             &cc[..cc.len().min(2)],
             crate::dgen::Options::read(&self.root).historical_ranks,
         );
-        save_roster(
-            &roster_dir(&theater, self.dynamic.red),
-            &self.dynamic.roster,
-            &gone,
-        );
+        archive.extend(gone.iter().cloned());
+        save_roster(&dir, &self.dynamic.roster, &archive);
         // The logbook (`logbook.dat`, `GUIDGenPilotDetail`): the date, the aircraft, the
         // operation, what befell the player, and the time flown.
         let me = self.dynamic.roster.iter().chain(&gone).find(|p| {
