@@ -155,4 +155,5 @@ wounded and at least two aircraft of its squadron about.
   every 20 s (`speakRearGunShake`); 5.5 s after the player destroys a ground unit, "Target
   destroyed", "Direct hit, target destroyed" or "Target in fire, direct hit" and "Good job" or
   "Well done", at most once a minute (`speakRearGunTargetDestroyed`).
-The original's other calls (the bombardier's corrections…) are not ported.
+The original's voice class has two more calls, `speakBombing` ("Bombs away" for a side) and
+`speakRearGunKill` (the gunner's "Got him"), but nothing in the game calls them.

@@ -522,6 +522,10 @@ impl Menu {
     /// The lobby question's progress: the answer opens the lobby; none within 1.2 s joins as
     /// before.
     pub(super) fn poll_lobby(&mut self) {
+        // The host's own lobby is made from its mission, not asked over the network.
+        if self.net_host.is_some() {
+            return;
+        }
         let Some(l) = self.net_lobby.as_mut() else {
             return;
         };
@@ -680,35 +684,142 @@ impl Menu {
             args.extend(["--aircraft".into(), c]);
         }
         if let Some((w, k)) = place {
-            // The pilot's own loadout for the place's aircraft and fuel (`GUINetAircraft.doFly`;
-            // a mission with `WEAPONSCONSTANT 1` keeps its own).
-            let class = self
-                .net_lobby
-                .as_ref()
-                .and_then(|l| l.places.as_ref())
-                .and_then(|ps| ps.iter().find(|p| p.place.wing == w && p.place.slot == k))
-                .map(|p| p.place.class.clone());
-            if let Some(class) = class {
-                let key = self
-                    .vfs
-                    .read("com/maddox/il2/objects/air.ini")
-                    .map(|d| crate::quick::air_list(&il2_formats::SectFile::parse(&d)))
-                    .unwrap_or_default()
-                    .into_iter()
-                    .find(|a| a.class.eq_ignore_ascii_case(&class))
-                    .map(|a| a.key);
-                let dir = crate::pilots::pilot_dir();
-                if let Some(l) = key.and_then(|k| crate::arming::net::loadout(&dir, &k)) {
-                    args.extend(["--loadout".into(), l]);
-                }
-                args.extend(["--fuel".into(), crate::arming::net::fuel(&dir).to_string()]);
-            }
+            args.extend(self.place_loadout(&w, k));
             args.extend(["--coop-place".into(), format!("{w},{k}")]);
         }
         self.net_focus = None;
         self.net_search = None;
         self.net_lobby = None;
         self.net_df = None;
+        self.launch(&args);
+    }
+
+    /// The pilot's own loadout for a lobby place's aircraft, and fuel (`GUINetAircraft.doFly`;
+    /// a mission with `WEAPONSCONSTANT 1` keeps its own).
+    fn place_loadout(&self, wing: &str, slot: usize) -> Vec<String> {
+        let mut args = Vec::new();
+        let class = self
+            .net_lobby
+            .as_ref()
+            .and_then(|l| l.places.as_ref())
+            .and_then(|ps| {
+                ps.iter()
+                    .find(|p| p.place.wing == wing && p.place.slot == slot)
+            })
+            .map(|p| p.place.class.clone());
+        if let Some(class) = class {
+            let key = self
+                .vfs
+                .read("com/maddox/il2/objects/air.ini")
+                .map(|d| crate::quick::air_list(&il2_formats::SectFile::parse(&d)))
+                .unwrap_or_default()
+                .into_iter()
+                .find(|a| a.class.eq_ignore_ascii_case(&class))
+                .map(|a| a.key);
+            let dir = crate::pilots::pilot_dir();
+            if let Some(l) = key.and_then(|k| crate::arming::net::loadout(&dir, &k)) {
+                args.extend(["--loadout".into(), l]);
+            }
+            args.extend(["--fuel".into(), crate::arming::net::fuel(&dir).to_string()]);
+        }
+        args
+    }
+
+    /// The co-op host's places before it flies (`GUINetAircraft.createListItems`): red flights,
+    /// then blue, each aircraft of the flights that start at once, are not `OnlyAI` and have a
+    /// cockpit.
+    fn host_places(&mut self, mission: &str) -> Vec<crate::net::LobbyPlace> {
+        let data = if Path::new(mission).is_absolute() {
+            std::fs::read(mission).ok()
+        } else {
+            self.vfs.read(mission).ok()
+        }
+        .unwrap_or_default();
+        let m = il2_formats::mission::Mission::parse(&data);
+        let mis = il2_formats::SectFile::parse(&data);
+        if self.fms.is_none() {
+            self.fms = il2_data::FlightModels::open(&self.vfs).ok();
+        }
+        let Some(fms) = self.fms.as_ref() else {
+            return Vec::new();
+        };
+        let classes = il2_data::Classes::new(&self.vfs, &fms.keys);
+        let armies = crate::traffic::armies(&self.vfs);
+        let mut out = Vec::new();
+        for army in [1u8, 2] {
+            for w in &m.wings {
+                let num = |k: &str| {
+                    mis.section_ci(&w.name)
+                        .and_then(|s| s.get_ci(k))
+                        .and_then(|v| v.trim().parse::<f64>().ok())
+                        .unwrap_or(0.0)
+                };
+                if crate::traffic::wing_army(&armies, &w.name) != army
+                    || num("StartTime") > 0.0
+                    || num("OnlyAI") == 1.0
+                    || !classes.has_cockpit(&w.class)
+                {
+                    continue;
+                }
+                for slot in 0..w.planes.clamp(1, 4) as usize {
+                    out.push(crate::net::LobbyPlace {
+                        place: crate::net::Place {
+                            wing: w.name.clone(),
+                            slot,
+                            class: w.class.clone(),
+                            army,
+                        },
+                        pilot: String::new(),
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// Create for co-op: the host's briefing (`GUINetServerCBrief`), its lobby the mission's
+    /// places; it flies from there.
+    fn open_host_briefing(&mut self, mission: String, args: Vec<String>) {
+        let Some(mut l) = Lobby::ask("127.0.0.1:9") else {
+            self.launch(&args);
+            return;
+        };
+        l.places = Some(self.host_places(&mission));
+        l.sel = None;
+        l.mission = mission;
+        self.net_lobby = Some(l);
+        self.net_host = Some(args);
+        if !self.open_net_briefing() {
+            self.screen = Screen::NetLobby;
+        }
+    }
+
+    /// `--menu-shot net-host-brief`: the host's briefing of `mission`.
+    pub(super) fn open_host_briefing_for_shot(&mut self, mission: String) {
+        let args = vec![
+            "--host".into(),
+            "21000".into(),
+            "--mission".into(),
+            mission.clone(),
+        ];
+        self.open_host_briefing(mission, args);
+    }
+
+    /// The host flies in the place picked: the server starts with it.
+    pub(super) fn net_host_go(&mut self, (wing, slot): (String, usize)) {
+        let Some(mut args) = self.net_host.take() else {
+            return;
+        };
+        args.extend(self.place_loadout(&wing, slot));
+        args.extend([
+            "--coop-wing".into(),
+            wing,
+            "--coop-num".into(),
+            slot.to_string(),
+        ]);
+        self.net_lobby = None;
+        self.brief = None;
+        self.screen = Screen::NetServer;
         self.launch(&args);
     }
 
@@ -892,7 +1003,11 @@ impl Menu {
         } else if fly {
             if let Some(i) = chosen {
                 let p = places[i].place.clone();
-                self.net_join_go(Some((p.wing, p.slot)));
+                if self.net_host.is_some() {
+                    self.net_host_go((p.wing, p.slot));
+                } else {
+                    self.net_join_go(Some((p.wing, p.slot)));
+                }
             }
         }
     }
@@ -1152,25 +1267,6 @@ impl Menu {
         );
         let cur = names.get(self.net_mission).cloned().unwrap_or_default();
         self.combo(0, mx, my, mw, mh, &cur);
-        // Co-op: the flight the pilots fly.
-        let (wx, wy, ww) = (px + x1024(208.0), py + y1024(200.0), x1024(256.0));
-        if self.net_coop {
-            self.label(
-                px + x1024(32.0),
-                py + y1024(200.0),
-                x1024(160.0),
-                y1024(32.0),
-                2,
-                "Flight",
-                gray,
-            );
-            let cur = self
-                .net_wings
-                .get(self.net_wing)
-                .cloned()
-                .unwrap_or_default();
-            self.combo(3, wx, wy, ww, mh, &cur);
-        }
         // Max. Players (`netns.Max.Players`): 2–32, the host included.
         let t = self.s("netns.Max.Players", "Max. Players");
         self.label(
@@ -1244,17 +1340,6 @@ impl Menu {
                 None => {}
             }
         }
-        if open == Some(3) {
-            let wings = self.net_wings.clone();
-            match self.combo_list(wx, wy, mh, ww, &wings, &[], self.net_wing, click, 14, h) {
-                Some(i) => {
-                    self.net_wing = i;
-                    self.combo_open = None;
-                }
-                None if click => self.combo_open = None,
-                None => {}
-            }
-        }
         if open == Some(0) {
             match self.combo_list(mx, my, mh, mw, &names, &[], self.net_mission, click, 14, h) {
                 Some(i) => {
@@ -1288,15 +1373,15 @@ impl Menu {
             if !self.net_password.is_empty() {
                 args.extend(["--password".into(), self.net_password.clone()]);
             }
+            self.net_focus = None;
             if self.net_coop {
-                // Co-op pilots fly the mission's aircraft, in the flight chosen.
-                if let Some(w) = self.net_wings.get(self.net_wing) {
-                    args.extend(["--coop-wing".into(), w.clone()]);
-                }
+                // Co-op: the host's briefing first; it picks its place in the lobby.
+                let mission = self.net_missions[self.net_mission].clone();
+                self.open_host_briefing(mission, args);
+                return;
             } else if let Some(c) = self.net_aircraft() {
                 args.extend(["--aircraft".into(), c]);
             }
-            self.net_focus = None;
             self.launch(&args);
         } else if back
             || (open.is_none() && self.net_focus.is_none() && self.keys.contains(&KeyCode::Escape))

@@ -913,6 +913,9 @@ pub struct Menu {
     net_search: Option<net_screen::LanSearch>,
     /// Joining: the co-op lobby asked of the server, and its answer.
     net_lobby: Option<net_screen::Lobby>,
+    /// Hosting co-op from the menu: the host's options, until it flies from its briefing
+    /// (`GUINetServerCBrief`); the lobby is then the mission's places.
+    net_host: Option<Vec<String>>,
     /// Join over the original protocol: the mission being fetched, then the dogfight's born
     /// places and the pilot's choices (`GUINetClientDBrief`).
     net_fetch: Option<net_screen::Fetch>,
@@ -1057,6 +1060,7 @@ impl Menu {
             net_password: String::new(),
             net_search: None,
             net_lobby: None,
+            net_host: None,
             net_fetch: None,
             net_df: None,
             net_server_name: String::new(),
@@ -2612,8 +2616,16 @@ impl Menu {
         }
         let dgen = b.dgen;
         let net = b.net;
+        let host = net && self.net_host.is_some();
         let (k0, d0, k1, d1) = if dgen {
             ("brief.MainMenu", "Main Menu", "brief.Roster", "Roster")
+        } else if host {
+            (
+                "brief.MainMenu",
+                "Main Menu",
+                "brief.Difficulty",
+                "Difficulty",
+            )
         } else if net {
             (
                 "brief.Disconnect",
@@ -2627,6 +2639,8 @@ impl Menu {
         let dogfight = net && self.net_df.is_some();
         let (x0, w0, k3, d3) = if dogfight {
             (5.0, 160.0, "brief.Arming", "Arming")
+        } else if host {
+            (15.0, 140.0, "brief.Aircraft", "Aircraft")
         } else if net {
             (5.0, 160.0, "brief.Aircraft", "Aircraft")
         } else {
@@ -2652,8 +2666,14 @@ impl Menu {
         let size = 48.0 * h / 768.0;
         let back = self.lamp(px + x1024(85.0), py + y1024(689.0), size, 96.0, true);
         // A co-op client's Difficulty shows the server's settings, which OpenIL2's lobby does not
-        // carry: dark.
-        let second = self.lamp(px + x1024(298.0), py + y1024(689.0), size, 48.0, !net);
+        // carry: dark. The host sets its own.
+        let second = self.lamp(
+            px + x1024(298.0),
+            py + y1024(689.0),
+            size,
+            48.0,
+            !net || host,
+        );
         let fly = self.lamp(px + x1024(512.0), py + y1024(689.0), size, 192.0, true);
         let arming = self.lamp(px + x1024(768.0), py + y1024(689.0), size, 48.0, true);
         // The map.
@@ -3044,11 +3064,27 @@ impl Menu {
         }
         if net {
             // `GUINetClientCBrief`: Disconnect, Aircraft (the lobby), Fly with the place picked
-            // (else the lobby).
+            // (else the lobby). The host's (`GUINetServerCBrief`): Main Menu back to Create,
+            // and its own Difficulty.
             let picked = self.net_lobby.as_ref().and_then(|l| {
                 let p = &l.places.as_ref()?.get(l.sel?)?.place;
                 Some((p.wing.clone(), p.slot))
             });
+            if host {
+                if back || self.keys.contains(&KeyCode::Escape) {
+                    self.net_host = None;
+                    self.net_lobby = None;
+                    self.brief = None;
+                    self.screen = Screen::NetServer;
+                } else if second {
+                    self.open_difficulty(Screen::Briefing);
+                } else if arming || (fly && picked.is_none()) {
+                    self.screen = Screen::NetLobby;
+                } else if let (true, Some(p)) = (fly, picked) {
+                    self.net_host_go(p);
+                }
+                return;
+            }
             if back || self.keys.contains(&KeyCode::Escape) {
                 self.net_lobby = None;
                 self.brief = None;
@@ -6370,6 +6406,18 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
         "net-search" => {
             menu.net_search = net_screen::LanSearch::start();
             Screen::NetJoin
+        }
+        "net-host-brief" | "net-host-lobby" => {
+            // Create for the first co-op mission: the host's briefing, or its lobby.
+            let missions = net_screen::coop_missions_for_shot(&menu.root);
+            if let Some(m) = missions.first() {
+                menu.open_host_briefing_for_shot(m.clone());
+            }
+            if screen == "net-host-lobby" {
+                Screen::NetLobby
+            } else {
+                Screen::Briefing
+            }
         }
         "net-lobby" | "net-brief" => {
             // A co-op host's places, made up: a red flight of four (the host and one pilot in

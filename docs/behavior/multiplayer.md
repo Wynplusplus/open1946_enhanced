@@ -97,8 +97,13 @@ name, the plane its `i18n/plane` name; the number is the aircraft's paint scheme
 separator at 32,624, and lamps Brief (85,689), Fly (512,689) and Arming (768,689) with their
 labels above. A click picks a free place; Fly (lit once one is picked) joins asking for it; Brief
 or Esc returns to the server's briefing. Arming opens the arming screen for the picked place (`arming.md`, state 3).
-Not done: the original's other crew positions (gunners), and the host's own briefing screen before it flies
-(`GUINetServerCBrief`).
+The host's own briefing (`GUINetServerCBrief`), opened by Create for co-op, is the same screen with
+Main Menu (15,633, 140 wide; back to Create) in place of Disconnect, its own Difficulty lit, and
+Aircraft opening the lobby. Its lobby lists the mission's places as the host will (all free until it
+flies). Fly with a place picked starts the server in it (`--coop-wing <flight> --coop-num
+<place>`); the original's server runs while the host is in its briefing, so pilots can take places
+before it flies, where OpenIL2's starts with the host's flight.
+Not done: the original's other crew positions (gunners).
 The pilot message (3) gains, in co-op, the flight's name and the pilot's place (u8) after the
 army; readers that do not know them ignore the rest.
 

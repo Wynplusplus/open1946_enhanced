@@ -321,13 +321,13 @@ right-aligned at 32,32 160 wide, field 208,32 288 wide; the host's callsign when
 opens a password dialog), the UDP port (208,88), the game type (`netns.GameType`, label
 right-aligned at 384,88 240 wide, combo 640,88 192 wide: `netns.Dogfight`, `netns.Cooperative`),
 the mission from `Missions/Net/dogfight` or `Missions/Net/coop` by type (any depth; combo 208,144
-560 wide), for co-op the flight the pilots fly (OpenIL2: label "Flight" right-aligned at 32,200,
-combo 208,200 256 wide, the mission's wings in order, its player flight first chosen when it names
-one) and Max. Players (`netns.Max.Players`; OpenIL2 moves it right: label right-aligned at 480,200
+560 wide) and Max. Players (`netns.Max.Players`; OpenIL2 moves it right: label right-aligned at 480,200
 160 wide, combo 656,200 176 wide: 2 to 32, the host included); Main Menu (56,304) and Create
 (808,304). Create starts a flight with `--host <port> --mission <mission> --max-players <n>`, and
-`--server-name`/`--password` when given, the callsign, and the builder's aircraft for a dogfight
-or `--coop-wing <flight>` for co-op (docs/behavior/multiplayer.md). A connection that would bring the players to the limit is refused
+`--server-name`/`--password` when given, the callsign, and the builder's aircraft for a dogfight.
+For co-op, Create opens the host's briefing first (`GUINetServerCBrief`, docs/behavior/multiplayer.md
+"Lobby"); the host flies from there, adding `--coop-wing <flight> --coop-num <place>` for the
+place it picked. A connection that would bring the players to the limit is refused
 with `limit users = <n>` (`Connect`, counting the hosting pilot; a dedicated `--serve` server does
 not count itself). Joining an OpenIL2 co-op host opens its briefing and lobby, where the pilot
 picks a place in any flight (docs/behavior/multiplayer.md "Lobby").

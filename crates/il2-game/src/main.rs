@@ -139,6 +139,9 @@ struct Args {
     /// Co-op: the flight the pilots fly (co-op missions name none).
     #[arg(long)]
     coop_wing: Option<String>,
+    /// Co-op host: its own place in that flight (from its lobby).
+    #[arg(long)]
+    coop_num: Option<usize>,
     /// Co-op: the host's place in the player's flight.
     #[arg(long)]
     coop_host_slot: Option<usize>,
@@ -6384,6 +6387,7 @@ fn main() {
             "--join",
             "--name",
             "--aircraft",
+            "--coop-num",
         ]);
         let mut n = net::Net::host(port, &pilot, options).unwrap_or_else(|e| fail(e));
         n.set_own(&args.aircraft, 1);
@@ -6520,8 +6524,8 @@ fn main() {
                 m.player_wing = Some(w);
             }
         }
-        // Co-op: the place the host gave us in the player's flight.
-        if let Some(k) = args.coop_slot {
+        // Co-op: the place the host gave us in the player's flight, or the host's own.
+        if let Some(k) = args.coop_slot.or(args.coop_num) {
             m.player_num = k as u32;
         }
         m
