@@ -5688,6 +5688,24 @@ impl Game {
             }
             (_, false) => {}
             ("AIRCRAFT_RUDDER_CENTRE", _) => self.inputs.rudder = 0.0,
+            ("AUX_A", _) => {
+                // `auxPressed(1)`: the bombs jettisoned (`dropExternalStores`).
+                let c = &mut self.combat;
+                let s = &self.sim;
+                let before = c.projectiles.len();
+                let (_, bay) = weapons::jettison(
+                    &mut c.stores,
+                    s.pos,
+                    s.ori,
+                    s.vel,
+                    &mut c.rng,
+                    &mut c.projectiles,
+                );
+                for p in &mut c.projectiles[before..] {
+                    p.owner = 0;
+                }
+                self.sim.bay_lever |= bay;
+            }
             ("SIGHT_TURN_LEFT" | "SIGHT_TURN_RIGHT" | "AUX1_PLUS" | "AUX1_MINUS", _) => {
                 self.course_step(name);
             }

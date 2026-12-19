@@ -143,7 +143,7 @@ Messages (first byte the type, then fields as in the track format, `docs/formats
 | 15 statistics | pilot number, score (f64), ping in ms (u16) | each → host → others, every 2 s |
 | 16 ping | the sender's clock (f64) | client → host |
 | 17 pong | the ping as received | host → that client |
-| 18 ordnance | pilot number, count (u16), then per bomb or rocket as it left its rack: the rack's weapon class, position, velocity, nose direction, fuze delay and life in s (f32) | each → host → others |
+| 18 ordnance | pilot number, count (u16), then per bomb or rocket as it left its rack: the rack's weapon class, position, velocity, nose direction, fuze delay and life in s (f32), jettisoned (u8) | each → host → others |
 
 - Remote aircraft are shown 0.1 s behind real time, interpolated between the states around then.
 - The shooter decides hits: rounds that hit a remote aircraft's chunks work out the damage

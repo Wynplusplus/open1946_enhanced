@@ -1193,6 +1193,8 @@ pub struct Projectile {
     counted: bool,
     /// Sent to the other pilots of a network game, or came from one.
     pub shared: bool,
+    /// Jettisoned (`Bomb.setJettisoned`): never armed, it breaks up where it lands.
+    pub jettisoned: bool,
 }
 
 impl Projectile {
@@ -1205,6 +1207,7 @@ impl Projectile {
             dir: self.dir.as_vec3(),
             delay: self.delay as f32,
             life: self.life as f32,
+            jettisoned: self.jettisoned,
         }
     }
 
@@ -1224,6 +1227,7 @@ impl Projectile {
             owner: usize::MAX,
             counted: false,
             shared: true,
+            jettisoned: o.jettisoned,
             mass: spec.mass,
             spec,
             pos,
@@ -1438,6 +1442,49 @@ pub fn mount_stores(
     out
 }
 
+/// Jettisons the bombs and torpedoes (`Aircraft.dropExternalStores`; not drop tanks, rockets or
+/// guided bombs): every rack lets go of all it holds, unarmed. Whether anything went, and
+/// whether from a bomb bay (its doors open).
+pub fn jettison(
+    stores: &mut [Store],
+    pos: DVec3,
+    ori: DQuat,
+    vel: DVec3,
+    rng: &mut Rng,
+    out: &mut Vec<Projectile>,
+) -> (bool, bool) {
+    let before = out.len();
+    let mut from_bay = false;
+    for st in stores.iter_mut() {
+        let sp = &st.spec;
+        if sp.rocket || sp.guided || sp.name.contains("FuelTank") || st.count <= 0 {
+            continue;
+        }
+        let (trigger, moded) = (st.trigger, st.moded);
+        st.trigger = 3;
+        st.moded = false;
+        st.pending = 0;
+        while st.count > 0 {
+            st.next = 0.0;
+            from_bay |= release(
+                std::slice::from_mut(st),
+                &[false, false, false, true],
+                pos,
+                ori,
+                vel,
+                0.0,
+                rng,
+                out,
+            );
+        }
+        (st.trigger, st.moded) = (trigger, moded);
+    }
+    for p in &mut out[before..] {
+        p.jettisoned = true;
+    }
+    (out.len() > before, from_bay)
+}
+
 /// Releases bombs (trigger 3) and fires rockets (trigger 2). True when something left a bomb
 /// bay (its doors open, `Controls`' release code).
 #[allow(clippy::too_many_arguments)]
@@ -1499,6 +1546,7 @@ pub fn release(
                 owner: usize::MAX,
                 counted: false,
                 shared: false,
+                jettisoned: false,
                 spec: sp.clone(),
                 pos: at,
                 prev: at,
@@ -1537,6 +1585,7 @@ pub fn release(
                 owner: usize::MAX,
                 counted: false,
                 shared: false,
+                jettisoned: false,
                 spec: sp.clone(),
                 pos: at,
                 prev: at,
@@ -1583,6 +1632,7 @@ pub fn release(
                 owner: usize::MAX,
                 counted: false,
                 shared: false,
+                jettisoned: false,
                 spec: sp.clone(),
                 pos: at,
                 prev: at,
@@ -1840,6 +1890,11 @@ pub fn fly(
             } else {
                 projectiles.swap_remove(i);
             }
+            continue;
+        }
+        // A jettisoned bomb breaks up where it lands.
+        if at.is_some() && p.jettisoned {
+            projectiles.swap_remove(i);
             continue;
         }
         // A strike, not a burst at the end of its life, counts once.

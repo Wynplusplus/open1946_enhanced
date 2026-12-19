@@ -50,6 +50,8 @@ pub struct OrdnanceSpawn {
     pub dir: Vec3,
     pub delay: f32,
     pub life: f32,
+    /// Jettisoned: it can't go off.
+    pub jettisoned: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -204,6 +206,7 @@ pub(crate) fn put_ordnance(w: &mut W, o: &OrdnanceSpawn) {
     w.vec3(o.dir);
     w.f32(o.delay);
     w.f32(o.life);
+    w.u8(o.jettisoned as u8);
 }
 
 pub(crate) fn get_ordnance(r: &mut R) -> Option<OrdnanceSpawn> {
@@ -214,6 +217,7 @@ pub(crate) fn get_ordnance(r: &mut R) -> Option<OrdnanceSpawn> {
         dir: r.vec3()?,
         delay: r.f32()?,
         life: r.f32()?,
+        jettisoned: r.u8()? != 0,
     })
 }
 

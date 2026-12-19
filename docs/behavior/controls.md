@@ -229,6 +229,7 @@ All are unbound by default, as in the original.
     The N1K's whenever its engine is not running. Any aircraft's after hydraulic damage.
   - Hydraulic damage leaves the flaps working (`setInternalDamage` 0); only flap-drive
     damage stops them.
+- **`AUX_A`:** jettisons the bombs (`weapons.md`, "Jettison").
 - **`BOMB_RELEASE_MODE`, `ROCKET_RELEASE_MODE`, `BOMB_RELEASE_TRAIN_AMOUNT`,
   `BOMB_RELEASE_TRAIN_DELAY`:** the release modes (`weapons.md`, "Release modes").
 - **External tanks (`FuelTank`, `Mass.requestFuel`):**
