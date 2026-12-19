@@ -412,7 +412,7 @@ Single player only (no effect in multiplayer):
 - OpenIL2 runs compressed time as fast as 40 ms of simulation work per frame allows, so on a
   slow machine 8× or the skip's 256× may run slower.
 
-## Level stabilizer (`AIRCRAFT_STABILIZER`, `Controls.update`)
+## Level stabilizer (`Stabilizer`, `Controls.update`)
 Bombers, and aircraft whose flight model has `CStabilizer 1`, have a level stabilizer
 (`StabilizerControl`), toggled with "StabilizerOn"/"StabilizerOff" in the control log. The
 original binds N, OpenIL2's air brake, so it has no default key. While on (and the autopilot
@@ -422,8 +422,49 @@ off, at the pilot's seat) it flies the surfaces each tick:
 - elevator `clamp(−500·(v̂_z − 0.001), ±0.8) − 0.2·pitch° − 0.05·AoA° + 25·ω_y`, holding the
   flight path level;
 with ω the body rates and v̂ the direction of flight. Losing the stabilizer-trim and autopilot
-control run to damage (`setControlsDamage(3)`) turns it off with "FailedAutopilot". The course
-autopilot that bomb sights steer through it (Norden PDI, Patin) is not ported.
+control run to damage (`setControlsDamage(3)`) turns it off with "FailedAutopilot", and the
+course autopilot with it. While either flies, the pilot's controls don't move the surfaces;
+the rudder they hold carries over from tick to tick.
+
+## Course autopilot (`CourseAutopilot`, `Controls.update`)
+- **Who has one:**
+  - Norden sights (`TypeHasNorden`: the B-17, B-24, B-25 and B-29). Logs `C1AutopilotOn` /
+    `Off`.
+  - Patin units (`TypePatinAutopilot`: the Ju 88 family, the Do 335, and the bombers with the
+    Lotfe 7C sight such as the He 111). Logs `CourseAutopilotOn` / `Off`.
+  - It toggles on bombers, Patin aircraft and aircraft with a level stabilizer, in single
+    player. Turning it on turns the level stabilizer off (and the other way round).
+- **Flying:** the stabilizer's law, while a steering signal p (−1 left … 1 right, the PDI) is 0.
+  Otherwise:
+  - |p| < 0.2: the rudder grows by `0.5·|p|·p` each tick, and aileron `−0.02·bank − 2·ω_x`.
+  - Larger: the rudder grows by `0.3·|p|·p`, and the ailerons bank to `max(16·|p|, 4)°` toward
+    the turn (fighters `max(25·|p|, 12)°`), aileron `−0.01·(bank − wanted)`.
+  - The rudder stays within ±0.33. The elevator holds the flight path level as with the
+    stabilizer.
+  - It flies from every seat, the bombardier's included.
+- **The steering signal:**
+  - Lotfe 7C bombers: the heading bug's error over 20°, within ±1.
+  - Do 335: the heading bug's error over 30°, within ±1.
+  - Ju 88 (Patin) and the Ju 88 torpedo bomber's sight: 0, wings level only.
+  - Norden: the sight's turn minus a third of its side slip.
+- **Norden sight turn:**
+  - Clutch free: `SIGHT_TURN_LEFT` / `RIGHT` move the turn by 1/60 (0.5° of its 30°), within
+    ±1, logging `BombsightHead` with the degrees to 0.1. `SIGHT_TURN_CENTER` zeroes it.
+  - `SIGHT_TOGGLE_CLUTCH` engages the clutch (`BombsightClutchENGAGED` / `DISENGAGED`) on the
+    heading plus the turn. While engaged the turn is that heading's error over 30°, so the
+    aircraft flies to it.
+  - Clutched, the turn keys move that heading by 0.025° (logging `BombsightTurnLeft` /
+    `Right` with the autopilot on). The centre key sets it to the heading now and logs
+    `BombsightTurnCenter`.
+  - The centre key also zeroes the side slip.
+- **Heading bug** (`headingBug`, 0 at the start):
+  - The sight's turn keys move it by 0.025° on the other sights, logging `BombsightTurnLeft` /
+    `Right`. The centre key sets it to the heading now and logs `AutopilotCourseLevel`.
+  - `AUX1_PLUS` / `AUX1_MINUS` move it by 1°. On Patin aircraft they log `AutopilotCourseRight`
+    / `Left` with the bug's degrees. On others they move it silently (the original logs
+    `CompassHeading` for cockpits that print it).
+  - The bug wraps from below 0 to 359 and from 360 to 0.
+- Holding a turn or `AUX1` key repeats it every frame after half a second.
 
 ## Lights and air-show smoke (`toggleNavLights`, `toggleLandingLight`, `toggleSmokes`)
 The original binds these to Ctrl combinations, which OpenIL2 doesn't bind, so they have no

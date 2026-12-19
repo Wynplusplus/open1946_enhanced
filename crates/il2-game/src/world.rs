@@ -130,6 +130,12 @@ pub struct AircraftAssets {
     pub stormovik: bool,
     /// The class implements `TypeBomber`.
     pub bomber: bool,
+    /// What steers its course autopilot, if it has one (`TypeHasNorden`, `TypePatinAutopilot`),
+    /// and whether it has a Patin unit (`AUX1` keys turn its course) or a sight that turns the
+    /// autopilot (`TypeBomberAPBombSight`).
+    pub course: Course,
+    pub patin: bool,
+    pub ap_sight: bool,
     /// The class implements `TypeDiveBomber`.
     pub dive_bomber: bool,
     /// Turret arcs (`gunners::Arc`) per turret, when the class defines them.
@@ -419,6 +425,9 @@ pub fn load_aircraft_look(
         fighter: false,
         stormovik: false,
         bomber: false,
+        course: Course::None,
+        patin: false,
+        ap_sight: false,
         dive_bomber: false,
         turret_arcs: None,
     };
@@ -663,6 +672,15 @@ pub fn load_aircraft_look(
             .iter()
             .any(|i| i == "TypeStormovik"),
         bomber: classes.interfaces(class).iter().any(|i| i == "TypeBomber"),
+        course: Course::of(&classes, class),
+        patin: classes
+            .interfaces(class)
+            .iter()
+            .any(|i| i == "TypePatinAutopilot"),
+        ap_sight: classes
+            .interfaces(class)
+            .iter()
+            .any(|i| i == "TypeBomberAPBombSight"),
         dive_bomber: classes
             .interfaces(class)
             .iter()
@@ -1011,6 +1029,47 @@ mod bridge_tests {
                 .filter(|&j| (b[j].0 - x).hypot(b[j].1 - y) < 1500.0)
                 .collect();
             assert_eq!(near, [i], "{map} Bridge{i}");
+        }
+    }
+}
+
+/// What steers an aircraft's course autopilot (`Controls.update`, `docs/behavior/controls.md`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Course {
+    /// No course autopilot.
+    #[default]
+    None,
+    /// The Norden sight's turn (`SchemeBomberNorden.getBombSightPDI`).
+    Norden,
+    /// The heading bug: its error over this many degrees is a full turn (the Lotfe 7C's 20, the
+    /// Do 335's Patin unit's 30).
+    Bug(f64),
+    /// Wings level only (the Ju 88's Patin unit, the Ju 88 torpedo bomber's sight).
+    Level,
+}
+
+impl Course {
+    pub fn of(classes: &il2_data::Classes, class: &str) -> Course {
+        let ifs = classes.interfaces(class);
+        let has = |i: &str| ifs.iter().any(|x| x == i);
+        let lineage = classes.lineage(class);
+        let from = |c: &str| lineage.iter().any(|x| x == c);
+        if has("TypeHasNorden") {
+            Course::Norden
+        } else if has("TypeBomberAPBombSight") {
+            if from("JU_88TorpedoBomber") {
+                Course::Level
+            } else {
+                Course::Bug(20.0)
+            }
+        } else if has("TypePatinAutopilot") {
+            if from("DO_335") {
+                Course::Bug(30.0)
+            } else {
+                Course::Level
+            }
+        } else {
+            Course::None
         }
     }
 }

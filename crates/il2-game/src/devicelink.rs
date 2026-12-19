@@ -30,7 +30,7 @@ pub enum Command {
 /// The set keys that press a hot key command once (the original's `ParameterMisc` and the like;
 /// the wire key is twice the original's parameter number, plus one).
 pub const HOTKEYS: &[(u32, &str)] = &[
-    (101, "AIRCRAFT_STABILIZER"),
+    (101, "Stabilizer"),
     (103, "AIRCRAFT_TOGGLE_ENGINE"),
     (105, "Boost"),
     (107, "MagnetoPlus"),

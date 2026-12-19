@@ -529,6 +529,37 @@ fn enemy_marks(
         .collect()
 }
 
+/// What steers the course autopilot now (`getBombSightPDI` / `getPDI`), −1 (left) … 1. A
+/// clutched Norden sight turns toward the heading it is clutched to.
+fn course_pdi(
+    sim: &Sim,
+    course: world::Course,
+    on: bool,
+    bug: f64,
+    (turn, clutch, clutched): (&mut f64, bool, f64),
+    slip: f64,
+) -> f64 {
+    let hdg = compass(sim);
+    let err = |to: f64| (to - hdg + 540.0).rem_euclid(360.0) - 180.0;
+    if course == world::Course::Norden && clutch {
+        *turn = (err(clutched) / 30.0).clamp(-1.0, 1.0);
+    }
+    if !on {
+        return 0.0;
+    }
+    match course {
+        world::Course::Norden => *turn - slip / 3.0,
+        world::Course::Bug(k) => (err(bug) / k).clamp(-1.0, 1.0),
+        _ => 0.0,
+    }
+}
+
+/// The aircraft's compass heading, degrees (0 north, 90 east).
+fn compass(s: &Sim) -> f64 {
+    let fwd = s.ori * DVec3::X;
+    (90.0 - fwd.y.atan2(fwd.x).to_degrees()).rem_euclid(360.0)
+}
+
 /// The mouse-aim flight panel (label, value) and warnings.
 fn aim_panel(
     s: &Sim,
@@ -1791,6 +1822,20 @@ struct Game {
     player_out: bool,
     /// The level stabilizer is on (`CT.StabilizerControl`).
     stabilizer: bool,
+    /// The course autopilot is on (`CT.courseAutopilotControl`), the heading bug (compass
+    /// degrees, `headingBug`), and the Norden sight's turn (−1…1 of 30°), clutch and the
+    /// heading it is clutched to.
+    course_ap: bool,
+    heading_bug: f64,
+    norden_turn: f64,
+    norden_clutch: bool,
+    norden_clutched: f64,
+    /// The rudder the stabilizer or course autopilot holds (`RudderControl`, which the pilot
+    /// can't move while they fly).
+    ap_rudder: f64,
+    /// Held pilot commands that repeat after half a second (`HotKeyCmdFire.tick`), and since
+    /// when.
+    held_cmds: Vec<(&'static str, f64)>,
     /// `PadlockViewForward` held; `CockpitShow` hid the cockpit; `soundMuteKey`.
     padlock_forward: bool,
     cockpit_hidden: bool,
@@ -2094,6 +2139,76 @@ impl Game {
             .cloned()
             .unwrap_or_else(|| key.to_owned());
         self.hud.log(0, text);
+    }
+
+    /// The course autopilot on or off (`toggleCourseAutopilot`): the level stabilizer goes off.
+    fn toggle_course_ap(&mut self) {
+        self.course_ap = !self.course_ap;
+        let on = if self.course_ap { "On" } else { "Off" };
+        if self.assets.course == world::Course::Norden {
+            self.log(&format!("C1Autopilot{on}"));
+        } else if self.assets.patin {
+            self.log(&format!("CourseAutopilot{on}"));
+        }
+        if self.course_ap && self.stabilizer {
+            self.stabilizer = false;
+            self.log("StabilizerOff");
+        }
+    }
+
+    /// One step of the sight's turn keys or the Patin course keys (`typeBomberTurnLeft`…,
+    /// `typePatinCourseLeft`…, `auxPlus`).
+    fn course_step(&mut self, name: &str) {
+        let right = name.ends_with("RIGHT") || name.ends_with("PLUS");
+        let d = if right { 1.0 } else { -1.0 };
+        let wrap = |b: f64| {
+            if b < 0.0 {
+                359.0
+            } else if b >= 360.0 {
+                0.0
+            } else {
+                b
+            }
+        };
+        if name.starts_with("AUX1") {
+            self.heading_bug = wrap(self.heading_bug + d);
+            if self.assets.patin {
+                let key = if right {
+                    "AutopilotCourseRight"
+                } else {
+                    "AutopilotCourseLeft"
+                };
+                let bug = (self.heading_bug as i32).to_string();
+                self.log_with(key, &bug);
+            }
+            return;
+        }
+        if !self.assets.ap_sight {
+            return;
+        }
+        let turn_key = if right {
+            "BombsightTurnRight"
+        } else {
+            "BombsightTurnLeft"
+        };
+        if self.assets.course == world::Course::Norden {
+            if self.norden_clutch {
+                self.norden_clutched += 0.025 * d;
+                if self.course_ap {
+                    self.log(turn_key);
+                }
+            } else {
+                self.norden_turn = (self.norden_turn + d / 60.0).clamp(-1.0, 1.0);
+                let deg = (self.norden_turn * 300.0).round() / 10.0;
+                if deg == 0.0 {
+                    self.norden_turn = 0.0;
+                }
+                self.log_with("BombsightHead", &format!("{deg:.1}"));
+            }
+        } else {
+            self.heading_bug = wrap(self.heading_bug + 0.025 * d);
+            self.log(turn_key);
+        }
     }
 
     /// The aircraft has an intervalometer for bomb trains (`Aircraft.hasIntervalometer`): a
@@ -3825,7 +3940,7 @@ impl Game {
             return false;
         }
         if code == KeyCode::LaunchMail {
-            // `AIRCRAFT_STABILIZER`: bombers and aircraft with `CStabilizer` (single player;
+            // `Stabilizer`: bombers and aircraft with `CStabilizer` (single player;
             // the controls cut by damage take it away).
             let can = self.assets.bomber || self.sim.ac.controls.stabilizer || self.stabilizer;
             if can && self.playback.is_none() && !self.sim.systems.controls_cut[3] {
@@ -3835,6 +3950,10 @@ impl Game {
                 } else {
                     "StabilizerOff"
                 });
+                // `toggleLevelStabilizer`: the course autopilot goes off.
+                if self.stabilizer && self.course_ap {
+                    self.toggle_course_ap();
+                }
             }
             return false;
         }
@@ -5547,6 +5666,19 @@ impl Game {
     /// held, rudder and trims to centre, propeller pitch and mixture to fixed settings,
     /// magneto down a step, engines 5–8 selected or toggled.
     fn pilot_command(&mut self, name: &str, down: bool) {
+        // Keys that repeat while held.
+        const REPEATING: [&str; 4] = [
+            "SIGHT_TURN_LEFT",
+            "SIGHT_TURN_RIGHT",
+            "AUX1_PLUS",
+            "AUX1_MINUS",
+        ];
+        if let Some(&r) = REPEATING.iter().find(|&&r| r == name) {
+            self.held_cmds.retain(|(n, _)| *n != r);
+            if down {
+                self.held_cmds.push((r, self.clock));
+            }
+        }
         match (name, down) {
             ("RudderLeft", true) => self.rudder_full = -1,
             ("RudderRight", true) => self.rudder_full = 1,
@@ -5556,6 +5688,53 @@ impl Game {
             }
             (_, false) => {}
             ("AIRCRAFT_RUDDER_CENTRE", _) => self.inputs.rudder = 0.0,
+            ("SIGHT_TURN_LEFT" | "SIGHT_TURN_RIGHT" | "AUX1_PLUS" | "AUX1_MINUS", _) => {
+                self.course_step(name);
+            }
+            ("SIGHT_TURN_CENTER", _) => {
+                let hdg = compass(&self.sim);
+                match self.assets.course {
+                    world::Course::Norden => {
+                        if self.norden_clutch {
+                            self.log("BombsightTurnCenter");
+                            self.norden_clutched = hdg;
+                        } else {
+                            self.norden_turn = 0.0;
+                            self.log_with("BombsightHead", "0.0");
+                        }
+                        self.sight.slip = 0.0;
+                    }
+                    _ if self.assets.ap_sight => {
+                        self.heading_bug = hdg;
+                        self.log("AutopilotCourseLevel");
+                    }
+                    _ => {}
+                }
+            }
+            ("SIGHT_TOGGLE_CLUTCH", _) => {
+                if self.assets.course == world::Course::Norden {
+                    self.norden_clutch = !self.norden_clutch;
+                    self.log(if self.norden_clutch {
+                        "BombsightClutchENGAGED"
+                    } else {
+                        "BombsightClutchDISENGAGED"
+                    });
+                    if self.norden_clutch {
+                        self.norden_clutched =
+                            (compass(&self.sim) + self.norden_turn * 30.0).rem_euclid(360.0);
+                    }
+                }
+            }
+            ("CourseAutopilot", _) => {
+                // A Norden or Patin unit, on a bomber or a Patin aircraft or one with a level
+                // stabilizer (single player).
+                let a = &self.assets;
+                let fits = a.course == world::Course::Norden || a.patin;
+                let can = a.bomber || a.patin || self.sim.ac.controls.stabilizer || self.course_ap;
+                if fits && can && self.playback.is_none() && !self.sim.systems.controls_cut[3] {
+                    self.toggle_course_ap();
+                }
+            }
             ("BOMB_RELEASE_MODE", _) => {
                 let iv = self.intervalometer();
                 let c = &mut self.combat;
@@ -6262,6 +6441,10 @@ impl Game {
         self.autopilot_on = false;
         self.player_out = false;
         self.stabilizer = false;
+        self.course_ap = false;
+        self.norden_turn = 0.0;
+        self.norden_clutch = false;
+        self.held_cmds.clear();
         self.player_para = None;
         self.time_speed = 1.0;
         self.skip = None;
@@ -6519,6 +6702,12 @@ impl Game {
             self.acc = 0.0;
             self.playback_step(dt);
         }
+        // Held sight and course keys repeat after half a second.
+        for (name, since) in self.held_cmds.clone() {
+            if self.clock - since > 0.5 {
+                self.course_step(name);
+            }
+        }
         let field = &self.field;
         let k = |c| self.keys.contains(&c);
         let dlf = self.dl_fire;
@@ -6662,9 +6851,10 @@ impl Game {
                     self.inputs.rudder,
                 ) = (a, e, r);
             }
-            if self.stabilizer && self.sim.systems.controls_cut[3] {
+            if (self.stabilizer || self.course_ap) && self.sim.systems.controls_cut[3] {
                 // `setControlsDamage(3)`: the autopilot is lost.
                 self.stabilizer = false;
+                self.course_ap = false;
                 if self.playback.is_none() && self.hud_log_on {
                     let text = self
                         .hud_log
@@ -6674,20 +6864,56 @@ impl Game {
                     self.hud.log(0, text);
                 }
             }
-            if self.stabilizer && !self.autopilot_on && self.station == 0 {
-                // `Controls.update` with `StabilizerControl`: wings level, no sideslip, the
-                // flight path held level.
+            let pdi = course_pdi(
+                &self.sim,
+                self.assets.course,
+                self.course_ap,
+                self.heading_bug,
+                (
+                    &mut self.norden_turn,
+                    self.norden_clutch,
+                    self.norden_clutched,
+                ),
+                self.sight.slip,
+            );
+            let flies = self.stabilizer && self.station == 0 || self.course_ap;
+            if flies && !self.autopilot_on {
+                // `Controls.update` with `StabilizerControl` or `courseAutopilotControl`: wings
+                // level, no sideslip, the flight path held level; the course autopilot turns
+                // where its sight or heading bug says.
                 let s = &self.sim;
                 let body_v = s.ori.inverse() * s.vel;
                 let aos = body_v.y.atan2(body_v.x).to_degrees();
                 let tangage = (s.ori * DVec3::X).z.clamp(-1.0, 1.0).asin().to_degrees();
                 let climb = (-500.0 * (s.vel.normalize_or_zero().z - 0.001)).clamp(-0.8, 0.8);
+                let bank = s.bank_deg();
                 let i = &mut self.inputs;
-                i.aileron = (-0.1 * s.bank_deg() - 2.0 * s.w.x).clamp(-1.0, 1.0);
-                i.rudder = (-0.1 * aos + 20.0 * s.w.z).clamp(-1.0, 1.0);
+                let rudder = &mut self.ap_rudder;
+                if pdi == 0.0 {
+                    i.aileron = (-0.1 * bank - 2.0 * s.w.x).clamp(-1.0, 1.0);
+                    *rudder = (-0.1 * aos + 20.0 * s.w.z).clamp(-1.0, 1.0);
+                } else {
+                    let (gain, least) = if self.assets.fighter {
+                        (25.0, 12.0)
+                    } else {
+                        (16.0, 4.0)
+                    };
+                    let a = pdi.abs();
+                    if a < 0.2 {
+                        *rudder += 0.5 * a * pdi;
+                        i.aileron = (-0.02 * bank - 2.0 * s.w.x).clamp(-1.0, 1.0);
+                    } else {
+                        *rudder += 0.3 * a * pdi;
+                        let to = (gain * a).max(least) * pdi.signum();
+                        let off = (bank - to + 540.0).rem_euclid(360.0) - 180.0;
+                        i.aileron = (-0.01 * off).clamp(-1.0, 1.0);
+                    }
+                    *rudder = rudder.clamp(-0.33, 0.33);
+                }
+                i.rudder = *rudder;
                 i.elevator = (climb - 0.2 * tangage - 0.05 * s.aoa + 25.0 * s.w.y).clamp(-1.0, 1.0);
             }
-            if aim_flies && !self.autopilot_on && !self.stabilizer {
+            if aim_flies && !self.autopilot_on && !self.stabilizer && !self.course_ap {
                 let (a, e, r) = self.aim_pilot.update(&self.sim, self.aim.dir, TICK);
                 let i = &mut self.inputs;
                 for (n, (v, c)) in [
@@ -10230,6 +10456,13 @@ fn main() {
         autopilot_on: false,
         player_out: false,
         stabilizer: false,
+        course_ap: false,
+        heading_bug: 0.0,
+        norden_turn: 0.0,
+        norden_clutch: false,
+        norden_clutched: 0.0,
+        ap_rudder: 0.0,
+        held_cmds: Vec::new(),
         padlock_forward: false,
         cockpit_hidden: false,
         muted: false,

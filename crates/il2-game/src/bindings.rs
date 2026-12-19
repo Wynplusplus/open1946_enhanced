@@ -73,6 +73,13 @@ pub const PILOT_NAMED: &[&str] = &[
     "ROCKET_RELEASE_MODE",
     "BOMB_RELEASE_TRAIN_AMOUNT",
     "BOMB_RELEASE_TRAIN_DELAY",
+    "CourseAutopilot",
+    "SIGHT_TURN_LEFT",
+    "SIGHT_TURN_RIGHT",
+    "SIGHT_TURN_CENTER",
+    "SIGHT_TOGGLE_CLUTCH",
+    "AUX1_PLUS",
+    "AUX1_MINUS",
     "AIRCRAFT_TRIM_V_0",
     "AIRCRAFT_TRIM_H_0",
     "AIRCRAFT_TRIM_R_0",
@@ -202,6 +209,13 @@ pub const CMDS: &[Cmd] = &[
     cmd!("pilot", "ROCKET_RELEASE_MODE", Meta, []),
     cmd!("pilot", "BOMB_RELEASE_TRAIN_AMOUNT", Meta, []),
     cmd!("pilot", "BOMB_RELEASE_TRAIN_DELAY", Meta, []),
+    cmd!("pilot", "CourseAutopilot", Meta, []),
+    cmd!("pilot", "SIGHT_TURN_LEFT", Meta, []),
+    cmd!("pilot", "SIGHT_TURN_RIGHT", Meta, []),
+    cmd!("pilot", "SIGHT_TURN_CENTER", Meta, []),
+    cmd!("pilot", "SIGHT_TOGGLE_CLUTCH", Meta, []),
+    cmd!("pilot", "AUX1_PLUS", Meta, []),
+    cmd!("pilot", "AUX1_MINUS", Meta, []),
     cmd!("pilot", "AIRCRAFT_TRIM_V_0", Meta, []),
     cmd!("pilot", "AIRCRAFT_TRIM_H_0", Meta, []),
     cmd!("pilot", "AIRCRAFT_TRIM_R_0", Meta, []),
@@ -255,7 +269,7 @@ pub const CMDS: &[Cmd] = &[
     // `AUX_B`: the electric fuzes' mode switch (unbound in the original's defaults).
     cmd!("pilot", "AUX_B", Abort, []),
     // Level stabilizer: the original's N is OpenIL2's air brake, so unbound.
-    cmd!("pilot", "AIRCRAFT_STABILIZER", LaunchMail, []),
+    cmd!("pilot", "Stabilizer", LaunchMail, []),
     // Bomb sight (`5advanced`): unbound in the original's defaults; OpenIL2 binds the
     // automation and the distance to keys it leaves free.
     cmd!("pilot", "SIGHT_AUTO_ONOFF", Lang1, [Insert]),
@@ -663,10 +677,12 @@ impl Bindings {
             let (Some(e), Some((k, c))) = (env.as_deref(), l.split_once('=')) else {
                 continue;
             };
-            let Some(i) = CMDS
-                .iter()
-                .position(|cm| cm.env == e && cm.name == c.trim())
-            else {
+            // OpenIL2 once named the level stabilizer `AIRCRAFT_STABILIZER`.
+            let c = match c.trim() {
+                "AIRCRAFT_STABILIZER" => "Stabilizer",
+                c => c,
+            };
+            let Some(i) = CMDS.iter().position(|cm| cm.env == e && cm.name == c) else {
                 continue;
             };
             let Some(key) = key_from_name(k) else {
