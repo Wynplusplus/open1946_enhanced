@@ -53,10 +53,18 @@ pixel, its parking spots.
   the others (destroy, escort, cover, bridges) need a click on a flight's waypoint or a column.
   For the selected objective: importance, radius, share (destroy ground: 50 %; recon: landing
   instead), time limit.
-- **Bases**: born places for dogfights (`[BornPlace]`): the side, Place (a 1000 m radius where
-  clicked), and for the selected one its side, radius (500–10,000 m) and Delete. Deleting
-  renumbers the aircraft lists `[BornPlace<n>]` of the later ones. Players start on the parking
-  spots of the airfield inside the radius, so place bases on airfields.
+- **Bases**: born places for dogfights (`[BornPlace]`): the side, Place base (a 1000 m radius
+  where clicked), and for the selected one its side, radius (500–10,000 m), Delete and the
+  aircraft allowed there (`[BornPlace<n>]`, `air.ini` keys): a list of the side's aircraft, the
+  allowed first and ticked, a click adding or removing one; with none ticked every aircraft is
+  allowed and the section is not written. Deleting renumbers the aircraft lists of the later
+  ones. Players start on the parking spots of the airfield inside the radius, so place bases on
+  airfields. Also here: front markers (`[FrontMarker]`, `FrontMarker<n> x y army`, numbered
+  from 0 on saving): Front marker places one of the side where clicked; the selected one can
+  change side or be deleted; drawn as diamonds in the side's colour; the briefing map draws the
+  front from them. And the respawn times of destroyed objects in dogfights (`[RespawnTime]`:
+  Bigship, Ship, Aeroanchored, Artillery, Searchlight, in seconds), in 5-minute steps up to 10
+  hours, "never" removing the line.
 
 ## Saving and flying
 Save writes `Missions/Builder/<name>.mis` and its briefing `<name>.properties` (`Name`,

@@ -32,6 +32,8 @@ pub(super) enum Sel {
     Static(usize),
     Target(usize),
     Born(usize),
+    /// A front marker (`[FrontMarker]` line).
+    Front(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -55,6 +57,15 @@ pub(super) struct TargetLine {
     /// The flight, column or bridge it is about, the waypoint index and that point's position.
     pub object: Option<(String, u32, f64, f64)>,
 }
+
+/// The kinds of objects with a respawn time in dogfights (`[RespawnTime]`).
+const RESPAWN_KINDS: [&str; 5] = [
+    "Bigship",
+    "Ship",
+    "Aeroanchored",
+    "Artillery",
+    "Searchlight",
+];
 
 /// Objective kinds: those with an area, and those about a named flight or column.
 pub(super) const TARGET_KINDS: [&str; 8] = [
@@ -164,6 +175,8 @@ pub(super) struct Editor {
     sel: Sel,
     /// Clicks on the map add waypoints, road points, objects or objectives.
     adding: bool,
+    /// Bases tab: clicks place front markers rather than born places.
+    adding_front: bool,
     dragging: Option<Sel>,
     panning: bool,
     focus: Option<Field>,
@@ -279,6 +292,7 @@ impl Editor {
             tab: Tab::Mission,
             sel: Sel::None,
             adding: false,
+            adding_front: false,
             dragging: None,
             panning: false,
             focus: None,
@@ -336,6 +350,76 @@ impl Editor {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Tests: the Bases tab with the first born place selected.
+    pub(super) fn shot_select_base(&mut self) {
+        self.start = false;
+        self.tab = Tab::Bases;
+        self.sel = Sel::Born(0);
+        if let Some(&(_, _, x, y)) = self.born().first() {
+            self.view = (x, y, 60_000.0);
+        }
+    }
+
+    /// The front markers: position and side (`[FrontMarker]`: `FrontMarker<n> x y army`).
+    fn fronts(&self) -> Vec<(f64, f64, u8)> {
+        self.doc
+            .section("FrontMarker")
+            .map(|s| {
+                s.entries
+                    .iter()
+                    .filter_map(|(_, v)| {
+                        let n: Vec<f64> = v
+                            .split_whitespace()
+                            .filter_map(|t| t.parse().ok())
+                            .collect();
+                        (n.len() >= 2).then(|| (n[0], n[1], n.get(2).copied().unwrap_or(1.0) as u8))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Writes the front markers, numbered from 0 as the original builder does.
+    fn set_fronts(&mut self, f: &[(f64, f64, u8)]) {
+        if f.is_empty() {
+            self.doc.remove_section("FrontMarker");
+        } else {
+            let s = self.doc.section_mut("FrontMarker");
+            s.entries = f
+                .iter()
+                .enumerate()
+                .map(|(i, (x, y, a))| (format!("FrontMarker{i}"), format!("{x:.2} {y:.2} {a}")))
+                .collect();
+        }
+        self.dirty = true;
+    }
+
+    /// The aircraft allowed at born place `i` (`[BornPlace<i>]`, `air.ini` keys); empty: all.
+    fn born_planes(&self, i: usize) -> Vec<String> {
+        self.doc
+            .section(&format!("BornPlace{i}"))
+            .map(|s| s.entries.iter().map(|(k, _)| k.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    fn set_born_planes(&mut self, i: usize, keys: &[String]) {
+        let name = format!("BornPlace{i}");
+        if keys.is_empty() {
+            self.doc.remove_section(&name);
+        } else {
+            self.doc.section_mut(&name).entries =
+                keys.iter().map(|k| (k.clone(), String::new())).collect();
+        }
+        self.dirty = true;
+    }
+
+    /// Respawn time of a kind of object (`[RespawnTime]`, seconds), if set.
+    fn respawn(&self, kind: &str) -> Option<u32> {
+        self.doc
+            .get("RespawnTime", kind)
+            .and_then(|v| v.trim().parse().ok())
     }
 
     /// Changes born place `i`, keeping what follows the position on its line.
@@ -547,7 +631,7 @@ impl Menu {
     }
 
     /// Loads a mission (or a new one) into the editor, with its map's picture.
-    fn builder_load(&mut self, e: &mut Editor, doc: MissionDoc, path: Option<PathBuf>) {
+    pub(super) fn builder_load(&mut self, e: &mut Editor, doc: MissionDoc, path: Option<PathBuf>) {
         let (world, image) = crate::briefing::map_picture(&self.vfs, doc.map(), MAP2D);
         if let Some(img) = &image {
             self.hud.blit_image("map2d", img);
@@ -731,6 +815,9 @@ impl Menu {
                 Tab::Ground => "click: add a road point   Esc: done".to_owned(),
                 Tab::Objects => "click: place the object   Esc: done".to_owned(),
                 Tab::Targets => "click: place the objective (on a flight or column for those about one)   Esc: done".to_owned(),
+                Tab::Bases if e.adding_front => {
+                    "click: place a front marker   Esc: done".to_owned()
+                }
                 Tab::Bases => "click: place a born place   Esc: done".to_owned(),
                 Tab::Mission => String::new(),
             }
@@ -865,6 +952,7 @@ impl Menu {
                         | Sel::Static(_)
                         | Sel::Target(_)
                         | Sel::Born(_)
+                        | Sel::Front(_)
                 )
                 .then_some(h);
                 e.tab = match h {
@@ -872,7 +960,7 @@ impl Menu {
                     Sel::Chief(..) => Tab::Ground,
                     Sel::Static(_) => Tab::Objects,
                     Sel::Target(_) => Tab::Targets,
-                    Sel::Born(_) => Tab::Bases,
+                    Sel::Born(_) | Sel::Front(_) => Tab::Bases,
                     Sel::None => e.tab,
                 };
             } else {
@@ -915,6 +1003,13 @@ impl Menu {
                             e.set_born(i, army, r, x, y);
                         }
                     }
+                    Sel::Front(i) => {
+                        let mut f = e.fronts();
+                        if let Some(m) = f.get_mut(i) {
+                            (m.0, m.1) = (x, y);
+                        }
+                        e.set_fronts(&f);
+                    }
                     _ => {}
                 }
                 e.dirty = true;
@@ -941,6 +1036,35 @@ impl Menu {
                 self.hud
                     .rect(q[0] - 4.0, q[1] - 4.0, q[0] + 4.0, q[1] + 4.0, c);
                 self.map_label(q[0] + 7.0, q[1] - lh / 2.0, &format!("Base {}", i + 1), c);
+            }
+        }
+        // Front markers: a diamond in the side's colour.
+        for (i, (x, y, army)) in e.fronts().into_iter().enumerate() {
+            let q = v.to_screen(x, y);
+            if !in_box(q) {
+                continue;
+            }
+            let c = if e.sel == Sel::Front(i) {
+                YELLOW
+            } else {
+                army_color(army)
+            };
+            for d in 0..6 {
+                let h = 6.0 - d as f32;
+                self.hud.rect(
+                    q[0] - h,
+                    q[1] - (6.0 - h) - 0.5,
+                    q[0] + h,
+                    q[1] - (6.0 - h) + 0.5,
+                    c,
+                );
+                self.hud.rect(
+                    q[0] - h,
+                    q[1] + (6.0 - h) - 0.5,
+                    q[0] + h,
+                    q[1] + (6.0 - h) + 0.5,
+                    c,
+                );
             }
         }
         // Objectives: their area, or a ring on what they are about.
@@ -1138,6 +1262,11 @@ impl Menu {
                 return Some(Sel::Born(i));
             }
         }
+        for (i, f) in e.fronts().iter().enumerate().rev() {
+            if near(v.to_screen(f.0, f.1), 8.0) {
+                return Some(Sel::Front(i));
+            }
+        }
         None
     }
 
@@ -1283,6 +1412,12 @@ impl Menu {
                 e.set_targets(&all);
                 e.sel = Sel::Target(all.len() - 1);
             }
+            Tab::Bases if e.adding_front => {
+                let mut f = e.fronts();
+                f.push((x, y, e.army));
+                e.set_fronts(&f);
+                e.sel = Sel::Front(f.len() - 1);
+            }
             Tab::Bases => {
                 let s = e.doc.section_mut("BornPlace");
                 s.entries.push((
@@ -1401,6 +1536,14 @@ impl Menu {
                 e.doc.remove_born_place(i);
                 e.sel = Sel::None;
             }
+            Sel::Front(i) => {
+                let mut f = e.fronts();
+                if i < f.len() {
+                    f.remove(i);
+                    e.set_fronts(&f);
+                }
+                e.sel = Sel::None;
+            }
             Sel::None => return,
         }
         e.dirty = true;
@@ -1495,7 +1638,7 @@ impl Menu {
             Tab::Ground => self.builder_ground_tab(e, x0, &mut cy, iw, y + h),
             Tab::Objects => self.builder_objects_tab(e, x0, &mut cy, iw, y + h),
             Tab::Targets => self.builder_targets_tab(e, x0, &mut cy, iw, y + h),
-            Tab::Bases => self.builder_bases_tab(e, x0, &mut cy, iw),
+            Tab::Bases => self.builder_bases_tab(e, x0, &mut cy, iw, y + h),
         }
     }
 
@@ -1979,23 +2122,53 @@ impl Menu {
     }
 
     /// Born places: where players of a dogfight start (at airfields within the radius).
-    fn builder_bases_tab(&mut self, e: &mut Editor, x: f32, cy: &mut f32, w: f32) {
+    fn builder_bases_tab(&mut self, e: &mut Editor, x: f32, cy: &mut f32, w: f32, bottom: f32) {
         let lh = self.elh() + 14.0;
         self.army_toggle(e, x, cy, w);
         let half = (w - 6.0) / 2.0;
-        let label = if e.adding { "Placing" } else { "Place" };
-        if self.eb(x, *cy, half, label) {
-            e.adding = !e.adding;
+        let base_label = if e.adding && !e.adding_front {
+            "Placing base"
+        } else {
+            "Place base"
+        };
+        if self.eb(x, *cy, half, base_label) {
+            e.adding = !(e.adding && !e.adding_front);
+            e.adding_front = false;
         }
-        let born = e.born();
-        if let Sel::Born(i) = e.sel {
-            if let Some(&(army, r, bx, by)) = born.get(i) {
+        let front_label = if e.adding && e.adding_front {
+            "Placing front"
+        } else {
+            "Front marker"
+        };
+        if self.eb(x + half + 6.0, *cy, half, front_label) {
+            e.adding = !(e.adding && e.adding_front);
+            e.adding_front = true;
+        }
+        *cy += lh;
+        if let Sel::Front(i) = e.sel {
+            let mut f = e.fronts();
+            if let Some(&(fx, fy, army)) = f.get(i) {
+                self.et(x, *cy + 5.0, &format!("Front marker {}", i + 1), BLACK);
                 if self.eb(x + half + 6.0, *cy, half, "Delete") {
                     self.builder_delete(e, false);
                     return;
                 }
                 *cy += lh;
+                if self.eb(x, *cy, half, if army == 2 { "Blue" } else { "Red" }) {
+                    f[i] = (fx, fy, 3 - army.clamp(1, 2));
+                    e.set_fronts(&f);
+                }
+                *cy += lh;
+            }
+        }
+        let born = e.born();
+        if let Sel::Born(i) = e.sel {
+            if let Some(&(army, r, bx, by)) = born.get(i) {
                 self.et(x, *cy + 5.0, &format!("Base {}", i + 1), BLACK);
+                if self.eb(x + half + 6.0, *cy, half, "Delete") {
+                    self.builder_delete(e, false);
+                    return;
+                }
                 *cy += lh;
                 if self.eb(x, *cy, half, if army == 2 { "Blue" } else { "Red" }) {
                     e.set_born(i, 3 - army.clamp(1, 2), r, bx, by);
@@ -2011,17 +2184,81 @@ impl Menu {
                         by,
                     );
                 }
+                *cy += lh;
+                // The aircraft allowed there: a click adds or removes one; none listed is all.
+                let allowed = e.born_planes(i);
+                let is_on = |k: usize| {
+                    allowed
+                        .iter()
+                        .any(|a| a.eq_ignore_ascii_case(&self.planes[k].key))
+                };
+                // The allowed first, then the rest of the side's aircraft.
+                let mut side: Vec<usize> = (0..self.planes.len())
+                    .filter(|&k| {
+                        is_on(k)
+                            || self.planes[k].army == army
+                            || !(1..=2).contains(&self.planes[k].army)
+                    })
+                    .collect();
+                side.sort_by_key(|&k| !is_on(k));
+                let items: Vec<String> = side
+                    .iter()
+                    .map(|&k| {
+                        let p = &self.planes[k];
+                        let on = allowed.iter().any(|a| a.eq_ignore_ascii_case(&p.key));
+                        format!("{} {}", if on { "[x]" } else { "[  ]" }, p.name)
+                    })
+                    .collect();
+                self.et(
+                    x,
+                    *cy + 2.0,
+                    if allowed.is_empty() {
+                        "Aircraft: all (click to limit)"
+                    } else {
+                        "Aircraft allowed:"
+                    },
+                    BLACK,
+                );
+                *cy += self.elh() + 6.0;
+                let rows = 8;
+                if let Some(k) = self.list(x, *cy, w, rows, &items, usize::MAX, 2) {
+                    let key = self.planes[side[k]].key.clone();
+                    let mut list = allowed.clone();
+                    match list.iter().position(|a| a.eq_ignore_ascii_case(&key)) {
+                        Some(p) => {
+                            list.remove(p);
+                        }
+                        None => list.push(key),
+                    }
+                    e.set_born_planes(i, &list);
+                }
+                *cy += (self.elh() + 4.0) * rows as f32 + 10.0;
             }
         }
-        *cy += lh * 1.5;
-        for l in [
-            "A dogfight: players choose a base and",
-            "start on its airfield's parking spots",
-            "within the radius. Dogfights have no",
-            "player flight.",
-        ] {
-            self.et(x, *cy, l, BLACK);
-            *cy += self.elh() + 2.0;
+        // Respawn times of destroyed objects in dogfights (`[RespawnTime]`, seconds).
+        if *cy + lh * 6.0 < bottom {
+            self.et(x, *cy + 2.0, "Respawn of destroyed objects:", BLACK);
+            *cy += self.elh() + 8.0;
+            for kind in RESPAWN_KINDS {
+                let t = e.respawn(kind);
+                let label = t.map_or("never".to_owned(), |t| format!("{} min", t / 60));
+                let s = self.stepper(x, *cy, w, kind, &label);
+                if s != 0 {
+                    let m = (t.unwrap_or(0) / 60) as i32 + s * 5;
+                    if m <= 0 {
+                        let sec = e.doc.section_mut("RespawnTime");
+                        sec.entries.retain(|(k, _)| k != kind);
+                        if sec.entries.is_empty() {
+                            e.doc.remove_section("RespawnTime");
+                        }
+                    } else {
+                        e.doc
+                            .set("RespawnTime", kind, (m.min(600) * 60).to_string());
+                    }
+                    e.dirty = true;
+                }
+                *cy += lh;
+            }
         }
     }
 

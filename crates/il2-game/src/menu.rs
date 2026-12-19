@@ -195,6 +195,8 @@ fn name_of(p: &Path) -> String {
 #[derive(Clone)]
 struct Plane {
     class: String,
+    /// The `air.ini` key (`Bf-109E-4`), as born places' aircraft lists name it.
+    key: String,
     name: String,
     army: u8,
 }
@@ -219,6 +221,7 @@ fn planes(vfs: &Vfs, lang: &Option<String>) -> Vec<Plane> {
         }
         out.push(Plane {
             class: class.to_owned(),
+            key: key.clone(),
             name: names.get(key).cloned().unwrap_or_else(|| key.clone()),
             army,
         });
@@ -6699,6 +6702,23 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
             menu.qmb_stats.session = menu.qmb_stats.mission;
             menu.qmb_stats.career = crate::qmb_stats::Counts::load(&crate::pilots::pilot_dir());
             Screen::QuickStats
+        }
+        "editor-bases" => {
+            // The editor on a mission (`IL2_SHOT_MISSION`), its first born place selected.
+            menu.open_builder();
+            if let Ok(path) = std::env::var("IL2_SHOT_MISSION") {
+                let path = std::path::PathBuf::from(path);
+                if let Some(doc) = std::fs::read(&path)
+                    .ok()
+                    .map(|d| il2_formats::mission_doc::MissionDoc::parse(&d))
+                {
+                    let mut e = menu.editor.take().unwrap();
+                    menu.builder_load(&mut e, doc, Some(path));
+                    e.shot_select_base();
+                    menu.editor = Some(e);
+                }
+            }
+            Screen::Builder
         }
         "briefing" => {
             // The first single mission's briefing.
