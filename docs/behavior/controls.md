@@ -370,3 +370,15 @@ default key.
 - Sprites stay on their hooks. Beyond `PerspCompensDist` metres a sprite grows by
   `PerspCompensScale` × (distance / PerspCompensDist − 1), so the lights stay visible at range.
   This is OpenIL2's reading of those keys; the original's renderer isn't available to check.
+
+## Cockpit light and gunsight dimmer (`cockpitLight`, `cockpitDim`)
+Both work only from inside, and switch every crew station's cockpit at once (the original's
+`doToggleLight`/`doToggleDim`). The original's defaults are Ctrl combinations, so neither has a
+default key in OpenIL2.
+- `cockpitLight` sets each cockpit's `cockpitLightControl`. In the original each cockpit class
+  turns on its lamp lights and its listed `_night` materials (`setNightMats`: layer 0 of
+  `<name>_night` enabled, the luminous instrument markings). OpenIL2 shows every `_night`
+  material of the cockpit mesh while the light is on. In place of the lamp point lights, it
+  lights the cockpit at least to 0.45 of daylight.
+- `cockpitDim` sets `cockpitDimControl`, which the cockpits' own instrument code reads (the
+  reflector sight's tint glass, for example).

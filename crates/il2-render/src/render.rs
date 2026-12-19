@@ -179,6 +179,8 @@ pub struct Batch {
     /// The layer's colour scale (`ColorScale`), multiplying the texture before the alpha test:
     /// cockpit glass at 10 % opacity, unused marking slots at 0.
     pub color: [f32; 4],
+    /// A `_night` material: drawn only while its mesh's panel lights are on.
+    pub night: bool,
 }
 
 /// The identity texture coordinate transform of `Batch::uv`.
@@ -251,11 +253,17 @@ pub struct GpuMesh {
     instance_bg: wgpu::BindGroup,
     /// Draw only the faces turned towards the camera (except double-sided materials).
     cull: std::cell::Cell<bool>,
+    night: std::cell::Cell<bool>,
 }
 
 impl GpuMesh {
     /// Culls back faces from now on, or stops. The own aircraft seen from its cockpit: the
     /// inside of its skin around the pilot does not show, as in the original.
+    /// Shows or hides the mesh's `_night` materials (the cockpit lights).
+    pub fn set_night(&self, on: bool) {
+        self.night.set(on);
+    }
+
     pub fn set_cull(&self, on: bool) {
         self.cull.set(on);
     }
@@ -292,6 +300,8 @@ pub struct Renderer {
     pub fog_scale: f32,
     /// Globals of the foreground (cockpit) pass, drawn after clearing depth.
     fg_globals: wgpu::Buffer,
+    /// The cockpit lamps are on: the foreground is lit at least this much (0 for off).
+    pub cockpit_lamp: f32,
     fg_globals_bg: wgpu::BindGroup,
     /// The cockpit mirror: the world drawn from the reflected eye into this texture, which the
     /// mirror's material shows (`Renderer::set_mirror`).
@@ -869,6 +879,7 @@ impl Renderer {
             globals,
             globals_bg,
             fg_globals,
+            cockpit_lamp: 0.0,
             fg_globals_bg,
             mirror_tex,
             mirror_depth,
@@ -1028,6 +1039,7 @@ impl Renderer {
             node_count: m.node_count,
             instance_bg,
             cull: std::cell::Cell::new(false),
+            night: std::cell::Cell::new(false),
         }
     }
 
@@ -1151,6 +1163,7 @@ impl Renderer {
             node_count,
             instance_bg,
             cull: std::cell::Cell::new(false),
+            night: std::cell::Cell::new(false),
         }
     }
 
@@ -1299,6 +1312,7 @@ impl Renderer {
                 indices: vec![0, 1, 2, 0, 2, 3],
                 batches: vec![Batch {
                     color: [1.0; 4],
+                    night: false,
                     double_side: false,
                     clamp: false,
                     first: 0,
@@ -1423,6 +1437,7 @@ impl Renderer {
         if let Some((vp, _)) = foreground {
             let fg = Globals {
                 view_proj: vp.to_cols_array_2d(),
+                light_dir: [light.x, light.y, light.z, e.light.max(self.cockpit_lamp)],
                 ..g
             };
             self.queue
@@ -1666,7 +1681,7 @@ impl Renderer {
             pass.set_vertex_buffer(0, m.vbuf.slice(..));
             pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
             for (b, mat) in &m.batches {
-                if (b.blend == BlendMode::Opaque) != opaque_pass {
+                if (b.blend == BlendMode::Opaque) != opaque_pass || (b.night && !m.night.get()) {
                     continue;
                 }
                 if let Some((g, level)) = b.lod {

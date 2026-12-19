@@ -176,6 +176,8 @@ pub const CMDS: &[Cmd] = &[
     // Bail out: the original's Ctrl E; OpenIL2 binds no combinations, so F12.
     cmd!("misc", "ejectPilot", F12),
     // Lights and air-show smoke: the original's are Ctrl combinations, so unbound.
+    cmd!("misc", "cockpitDim", AudioVolumeDown, []),
+    cmd!("misc", "cockpitLight", AudioVolumeUp, []),
     cmd!("misc", "toggleNavLights", MediaSelect, []),
     cmd!("misc", "toggleLandingLight", MediaTrackPrevious, []),
     cmd!("misc", "toggleSmokes", AudioVolumeMute, []),

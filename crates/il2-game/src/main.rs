@@ -1668,6 +1668,9 @@ struct Game {
     player_out: bool,
     /// The level stabilizer is on (`CT.StabilizerControl`).
     stabilizer: bool,
+    /// Gunsight dimmer and cockpit lamps (`cockpitDimControl`, `cockpitLightControl`).
+    cockpit_dim: bool,
+    cockpit_light: bool,
     /// Time compression (`Time.setSpeed`): 0.25…8 in single player.
     time_speed: f64,
     /// Time skip (`TimeSkip`) under way: the waypoint it started at, the hits taken then, and
@@ -3563,6 +3566,25 @@ impl Game {
             return false;
         }
         if self.time_key(code) {
+            return false;
+        }
+        if matches!(code, KeyCode::AudioVolumeDown | KeyCode::AudioVolumeUp) {
+            // `cockpitDim`/`cockpitLight`: only looking from inside, for every crew station.
+            if self.in_cockpit && self.orbit.is_none() && self.playback.is_none() {
+                let (field, on) = if code == KeyCode::AudioVolumeDown {
+                    self.cockpit_dim = !self.cockpit_dim;
+                    ("cockpitDimControl", self.cockpit_dim)
+                } else {
+                    self.cockpit_light = !self.cockpit_light;
+                    ("cockpitLightControl", self.cockpit_light)
+                };
+                if let Some(c) = self.cockpit_state.as_mut() {
+                    c.set_switch(field, on);
+                }
+                for (_, c) in &mut self.assets.stations {
+                    c.set_switch(field, on);
+                }
+            }
             return false;
         }
         if matches!(
@@ -6266,6 +6288,10 @@ impl Game {
         // The aircraft itself is part of the world in every view: from the cockpit its wings,
         // nose and tail show around the cockpit, which is drawn over it.
         outside.push(plane);
+        for m in &cockpit {
+            m.set_night(self.cockpit_light);
+        }
+        r.cockpit_lamp = if self.cockpit_light { 0.45 } else { 0.0 };
         let fg = fg_vp.map(|m| (m, cockpit.as_slice()));
         let capture = self.captures.first().is_some_and(|&t| self.clock >= t);
         let px = self.view.draw(
@@ -8642,6 +8668,8 @@ fn main() {
         autopilot_on: false,
         player_out: false,
         stabilizer: false,
+        cockpit_dim: false,
+        cockpit_light: false,
         time_speed: 1.0,
         skip: None,
         player_para: None,

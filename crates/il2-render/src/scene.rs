@@ -114,8 +114,8 @@ pub struct Loader<'a> {
     /// Materials taken from elsewhere by name (lower-case, without directory or `.mat`), like the
     /// runtime's `materialReplace`: a cockpit shows the aircraft's own skin.
     pub replace: HashMap<String, String>,
-    /// Face groups whose material name ends with this (lower-case) are left out: cockpits draw
-    /// their `_night` materials only with the panel lights on.
+    /// Face groups whose material name ends with this (lower-case) are marked `night`: cockpits
+    /// draw their `_night` materials only with the panel lights on.
     pub skip_suffix: Option<String>,
     /// Hidden nodes whose (lower-case) name starts with one of these are loaded anyway, e.g.
     /// `proprot` for the spinning-propeller discs a viewer swaps in at speed.
@@ -521,13 +521,10 @@ impl<'a> Loader<'a> {
             }
             for g in &lod.groups {
                 let mat_name = lod.materials.get(g.material).cloned().unwrap_or_default();
-                if self
+                let night = self
                     .skip_suffix
                     .as_ref()
-                    .is_some_and(|x| mat_name.to_ascii_lowercase().ends_with(x.as_str()))
-                {
-                    continue;
-                }
+                    .is_some_and(|x| mat_name.to_ascii_lowercase().ends_with(x.as_str()));
                 let info = self
                     .material(&format!("{dir}{mat_name}.mat"))
                     .unwrap_or(MatInfo {
@@ -563,6 +560,7 @@ impl<'a> Loader<'a> {
                     unlit: info.unlit,
                     uv: info.uv,
                     lod: Some((group, level as u8)),
+                    night,
                 });
                 for (texture, alpha_cutoff, blend, uv, color) in info.overlay.into_iter().flatten()
                 {
@@ -579,6 +577,7 @@ impl<'a> Loader<'a> {
                         unlit: info.unlit,
                         uv,
                         lod: Some((group, level as u8)),
+                        night,
                     });
                 }
             }
@@ -766,6 +765,7 @@ impl<'a> Loader<'a> {
             .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
         out.batches.push(Batch {
             color: [1.0; 4],
+            night: false,
             double_side: false,
             clamp: false,
             first,
@@ -844,6 +844,7 @@ impl Loader<'_> {
             indices,
             batches: vec![Batch {
                 color: [1.0; 4],
+                night: false,
                 double_side: false,
                 clamp: false,
                 first: 0,

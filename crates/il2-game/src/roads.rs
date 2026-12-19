@@ -215,6 +215,7 @@ impl Roads {
             out.textures.push(tex.clone());
             out.batches.push(Batch {
                 color: [1.0; 4],
+                night: false,
                 double_side: false,
                 clamp: false,
                 first,

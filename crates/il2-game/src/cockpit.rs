@@ -265,6 +265,14 @@ impl Cockpit {
         self.sight.is_some()
     }
 
+    /// Sets a switch field the cockpit's own code reads (`cockpitDimControl`,
+    /// `cockpitLightControl`).
+    pub fn set_switch(&mut self, field: &str, on: bool) {
+        if let Some(ins) = self.instruments.as_mut() {
+            ins.set_field(field, on as u8 as f32, true);
+        }
+    }
+
     /// Looks through the bomb sight or leaves it (`doToggleAim`): the cockpit's code shows
     /// the sight's reticle and asks for the view while its `bEntered` is set, starting from the
     /// eyepiece's direction (`aAim`, `tAim`, `kAim`).

@@ -260,6 +260,7 @@ impl Forest {
             out.indices.extend(i.iter().map(|i| i + base));
             out.batches.push(Batch {
                 color: [1.0; 4],
+                night: false,
                 double_side: false,
                 clamp: false,
                 first,
