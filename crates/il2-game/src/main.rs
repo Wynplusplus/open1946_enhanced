@@ -5504,6 +5504,16 @@ impl Game {
             }
             (_, false) => {}
             ("AIRCRAFT_RUDDER_CENTRE", _) => self.inputs.rudder = 0.0,
+            ("AIRCRAFT_BRAKESHOE", _) => {
+                if self.sim.can_brake_shoe {
+                    self.sim.brake_shoe = !self.sim.brake_shoe;
+                    self.log(if self.sim.brake_shoe {
+                        "BrakeShoeOn"
+                    } else {
+                        "BrakeShoeOff"
+                    });
+                }
+            }
             ("AIRCRAFT_DROP_TANKS", _) => {
                 if self.sim.drop_tanks() {
                     // They fall away as bombs that do no harm (`FuelTank` has no power).

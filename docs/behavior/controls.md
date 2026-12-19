@@ -185,6 +185,13 @@ All are unbound by default, as in the original.
   complex engine management.
 - **`AIRCRAFT_DROP_TANKS`:** lets the external fuel tanks go (`Controls.dropFuelTanks`). They
   fall away as bombs with no power (`FuelTank` makes only wreckage).
+- **`AIRCRAFT_BRAKESHOE`:** puts the wheel chocks on or takes them off (`FlightModel.brakeShoe`),
+  logging `BrakeShoeOn` / `BrakeShoeOff`.
+  - Only possible while the aircraft stands on its three wheels, touching the ground nowhere
+    else, and moves less than about 1.2 m/s (`Gear`: speed² below 1.5). Never on seaplanes.
+  - Chocked, it stays where it stands whatever the engines do.
+  - The original also chocks aircraft parked on carriers and takes the chocks off when a
+    wheel is hit; OpenIL2 does neither yet.
 - **External tanks (`FuelTank`, `Mass.requestFuel`):**
   - A loadout's `FuelTankGun` tanks are carried on their own trigger (9), and the bomb
     triggers never release them.

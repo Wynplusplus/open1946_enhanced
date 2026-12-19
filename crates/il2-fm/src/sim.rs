@@ -131,6 +131,10 @@ pub struct Sim {
     /// tanks' empty mass. The engines draw on them first (`Mass.requestFuel`).
     pub ext_tanks: Vec<f64>,
     pub ext_dry: f64,
+    /// Wheel chocks (`FlightModel.brakeShoe`): they hold the aircraft where it stands. They can
+    /// be put on or taken off (`canChangeBrakeShoe`) while it stands still on its three wheels.
+    pub brake_shoe: bool,
+    pub can_brake_shoe: bool,
     /// Trim lever targets (aileron, elevator, rudder) and the trim actually applied.
     pub trim_target: [f64; 3],
     pub trim: [f64; 3],
@@ -416,6 +420,8 @@ impl Sim {
             fuel,
             ext_tanks: Vec::new(),
             ext_dry: 0.0,
+            brake_shoe: false,
+            can_brake_shoe: false,
             nitro,
             trim_target: ac_trim,
             trim: ac_trim,
@@ -1124,12 +1130,19 @@ impl Sim {
         let km = k * mass * mass;
         let sum_f = af + gear_f.0 + self.ori.inverse() * DVec3::new(0.0, 0.0, -gravity);
         let sum_m = am + gear_f.1;
-        let stuck = !((self.gear.points_on_ground == 0 && self.gear.wheels_on_ground < 3)
-            || k == 0.0
-            || sum_m.length_squared() > 2.0 * km
-            || sum_f.length_squared() > 80.0 * km
-            || self.w.length_squared() > 1.4e-4 * k
-            || (self.vel - self.gear.surface_vel).length_squared() > 0.09 * k);
+        // Chocks (`Gear` "brakeShoe"): on three wheels and nothing else, nearly still.
+        let rel = self.vel - self.gear.surface_vel;
+        self.can_brake_shoe = !self.ac.seaplane
+            && self.gear.wheels_on_ground == 3
+            && self.gear.points_on_ground == 0
+            && rel.length_squared() < 1.5;
+        let stuck = self.brake_shoe && self.can_brake_shoe
+            || !((self.gear.points_on_ground == 0 && self.gear.wheels_on_ground < 3)
+                || k == 0.0
+                || sum_m.length_squared() > 2.0 * km
+                || sum_f.length_squared() > 80.0 * km
+                || self.w.length_squared() > 1.4e-4 * k
+                || (self.vel - self.gear.surface_vel).length_squared() > 0.09 * k);
         let n = if stuck { 0 } else { n };
         if stuck {
             // Held by friction: carried along with a moving deck.

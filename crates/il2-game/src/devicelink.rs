@@ -495,7 +495,6 @@ mod tests {
             "AIRCRAFT_GEAR_DOWN_MANUAL",
             "AIRCRAFT_DOCK_UNDOCK",
             "GunPods",
-            "AIRCRAFT_BRAKESHOE",
             "quickSaveNetTrack",
             "radioMuteKey",
             "radioChannelSwitch",
