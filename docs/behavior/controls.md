@@ -192,6 +192,17 @@ All are unbound by default, as in the original.
   - Chocked, it stays where it stands whatever the engines do.
   - The original also chocks aircraft parked on carriers and takes the chocks off when a
     wheel is hit; OpenIL2 does neither yet.
+- **`EngineExtinguisher`:** fires the selected engines' extinguishers (`Motor.setExtinguisherFire`)
+  and logs `ExtinguishersFired`.
+  - **Charges:** each engine has the `Extinguishers` count of its `.emd` submodel (the Hs 129's
+    Gnome-Rhône engines have one each; most engines have none). Nothing happens without a
+    charge, or while the pilot bails out.
+  - **What a charge does:**
+    - past state 1, a 56 % chance of one state better; past 3, another 21 % chance of two
+      more;
+    - oil and water 4° cooler;
+    - then a still-burning engine (past 2) goes to state 1 or 2 at random, and a damaged one
+      to 0.
 - **External tanks (`FuelTank`, `Mass.requestFuel`):**
   - A loadout's `FuelTankGun` tanks are carried on their own trigger (9), and the bomb
     triggers never release them.

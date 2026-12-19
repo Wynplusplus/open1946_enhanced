@@ -223,6 +223,45 @@ impl Sim {
         }
     }
 
+    /// Fires engine `e`'s extinguisher (`Motor.setExtinguisherFire`), if it has a charge left
+    /// and the pilot is not bailing out.
+    ///
+    /// The charge may put the fire out: past state 1 a 56 % chance of one state better, past 3
+    /// another 21 % chance of two more. The temperatures drop 4°. Then a burning engine
+    /// (past 2) goes to state 1 or 2, and a damaged one to 0. True when a charge was used.
+    pub fn extinguish(&mut self, e: usize) -> bool {
+        if self.systems.bailing_out || self.engines.get(e).is_none_or(|st| st.extinguishers <= 0) {
+            return false;
+        }
+        self.engines[e].extinguishers -= 1;
+        let state = |s: &Self| s.systems.engines.get(e).copied().unwrap_or(0);
+        let repair = |s: &mut Self| {
+            let st = state(s);
+            if st > 0 {
+                s.set_engine(e, st - 1);
+            }
+        };
+        if state(self) > 1 && self.systems.uniform() < 0.56 {
+            repair(self);
+        }
+        if state(self) > 3 && self.systems.uniform() < 0.21 {
+            repair(self);
+            repair(self);
+        }
+        let st = &mut self.engines[e];
+        st.t_water -= 4.0;
+        st.t_oil_in -= 4.0;
+        st.t_oil_out -= 4.0;
+        let now = state(self);
+        if now > 2 {
+            let to = if self.systems.uniform() < 0.5 { 1 } else { 2 };
+            self.set_engine(e, to);
+        } else if now > 0 {
+            self.set_engine(e, 0);
+        }
+        true
+    }
+
     /// `setEngineSpecificDamage(e, kind)`: 0 supercharger, 1 throttle linkage, 3 propeller pitch
     /// gear, 4 pitch-change speed, 5 fire extinguisher used, 6 propeller lever, 7 mixture lever.
     pub fn engine_specific(&mut self, e: usize, kind: i32) {

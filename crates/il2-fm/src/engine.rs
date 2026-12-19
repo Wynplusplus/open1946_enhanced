@@ -105,6 +105,8 @@ pub struct EngineParams {
     pub phi_max: f64,
     pub v_opt: f64,
     pub compressor: i32,
+    /// Fire extinguisher charges (`Extinguishers`); none without the entry.
+    pub extinguishers: i32,
     pub stage_pressure: Vec<f64>,
     pub stage_mult: Vec<f64>,
     pub stage_base: Vec<f64>,
@@ -325,6 +327,7 @@ impl EngineParams {
             phi_max: num("PropPhiMax", 29.0).to_radians(),
             v_opt: num("Voptimal", 324.0) / 3.6,
             compressor: num("CompressorType", 0.0) as i32,
+            extinguishers: num("Extinguishers", 0.0).max(0.0) as i32,
             stage_pressure,
             stage_mult,
             stage_base,
@@ -481,6 +484,8 @@ pub struct EngineState {
     /// if there were none), the propeller pitch is frozen or slow, the throttle is stuck where it
     /// was, the propeller and mixture levers are cut.
     pub supercharger_dead: bool,
+    /// Fire extinguisher charges left.
+    pub extinguishers: i32,
     pub pitch_frozen: bool,
     pub pitch_slow: bool,
     pub throttle_stuck: Option<f64>,
@@ -552,6 +557,7 @@ impl EngineState {
             cylinders_out: 0.0,
             oil_damage: 0.0,
             supercharger_dead: false,
+            extinguishers: p.extinguishers,
             pitch_frozen: false,
             pitch_slow: false,
             throttle_stuck: None,

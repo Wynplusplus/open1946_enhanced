@@ -5504,6 +5504,17 @@ impl Game {
             }
             (_, false) => {}
             ("AIRCRAFT_RUDDER_CENTRE", _) => self.inputs.rudder = 0.0,
+            ("EngineExtinguisher", _) => {
+                let mut fired = false;
+                for e in 0..self.sim.engines.len() {
+                    if self.sim.selected.get(e).copied().unwrap_or(false) {
+                        fired |= self.sim.extinguish(e);
+                    }
+                }
+                if fired {
+                    self.log("ExtinguishersFired");
+                }
+            }
             ("AIRCRAFT_BRAKESHOE", _) => {
                 if self.sim.can_brake_shoe {
                     self.sim.brake_shoe = !self.sim.brake_shoe;

@@ -489,7 +489,6 @@ mod tests {
         let lacking = [
             "CompressorPlus",
             "CompressorMinus",
-            "EngineExtinguisher",
             "EngineFeather",
             "AIRCRAFT_GEAR_UP_MANUAL",
             "AIRCRAFT_GEAR_DOWN_MANUAL",
