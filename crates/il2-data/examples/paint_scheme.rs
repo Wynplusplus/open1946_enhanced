@@ -13,6 +13,10 @@ fn main() {
         "scheme {:?}",
         classes.paint_scheme_class(&a[0], &reg.country)
     );
+    println!(
+        "typed name {:?}",
+        classes.typed_name(&a[0], &reg, n(2, 0), n(3, 0), n(4, 1) - 1)
+    );
     match classes.markings(&a[0], &reg, n(2, 0), n(3, 0), n(4, 1)) {
         Ok(ch) => ch.iter().for_each(|c| println!("  {c:?}")),
         Err(e) => println!("error: {e}"),

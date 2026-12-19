@@ -86,6 +86,8 @@ pub(super) struct Lobby {
     pub sel: Option<usize>,
     /// The mission, as the host named it (empty when it did not).
     pub mission: String,
+    /// Each place's aircraft number as its paint scheme writes it, worked out once.
+    pub numbers: Vec<String>,
 }
 
 /// The mission of an original-protocol server, fetched by joining and leaving at once on a
@@ -142,6 +144,7 @@ impl Lobby {
             places: None,
             sel: None,
             mission: String::new(),
+            numbers: Vec::new(),
         })
     }
 
@@ -711,6 +714,54 @@ impl Menu {
 
     /// `GUINetAircraft`: the host's places, red then blue, numbered per side; a click picks a
     /// free one; Fly joins in it, Back returns to Join.
+    /// The lobby's Number column: `typedName` of each place's aircraft paint scheme for its
+    /// regiment, squadron, flight and slot (wing `<regiment><squadron><flight>`); plain
+    /// `flight·4 + slot + 1` when the scheme cannot be run.
+    fn lobby_numbers(&mut self, places: &[crate::net::LobbyPlace]) -> Vec<String> {
+        if let Some(l) = &self.net_lobby {
+            if l.numbers.len() == places.len() {
+                return l.numbers.clone();
+            }
+        }
+        if self.fms.is_none() {
+            self.fms = il2_data::FlightModels::open(&self.vfs).ok();
+        }
+        let classes = self
+            .fms
+            .as_ref()
+            .map(|f| il2_data::Classes::new(&self.vfs, &f.keys));
+        let out: Vec<String> = places
+            .iter()
+            .map(|l| {
+                let p = &l.place;
+                let d: Vec<i32> = p
+                    .wing
+                    .chars()
+                    .rev()
+                    .take(2)
+                    .filter_map(|c| c.to_digit(10).map(|d| d as i32))
+                    .collect();
+                let (flight, squadron) = match d[..] {
+                    [f, s] => (f, s),
+                    _ => (0, 0),
+                };
+                let reg = &p.wing[..p.wing.len().saturating_sub(2)];
+                classes
+                    .as_ref()
+                    .zip(il2_data::markings::Regiment::load(&self.vfs, reg))
+                    .and_then(|(c, r)| {
+                        c.typed_name(&p.class, &r, squadron, flight, p.slot as i32)
+                            .ok()
+                    })
+                    .unwrap_or_else(|| (flight * 4 + p.slot as i32 + 1).to_string())
+            })
+            .collect();
+        if let Some(l) = self.net_lobby.as_mut() {
+            l.numbers = out.clone();
+        }
+        out
+    }
+
     pub(super) fn draw_net_lobby(&mut self, w: f32, h: f32) {
         let x1024 = |v: f32| v * w / 1024.0;
         let y1024 = |v: f32| v * h / 768.0;
@@ -733,10 +784,12 @@ impl Menu {
             .map(|d| crate::quick::air_list(&il2_formats::SectFile::parse(&d)))
             .unwrap_or_default();
         let pilot_t = self.s("netair.Pilot", "Pilot");
+        let numbers = self.lobby_numbers(&places);
         let mut per_army = [0usize; 3];
         let rows: Vec<Vec<String>> = places
             .iter()
-            .map(|l| {
+            .enumerate()
+            .map(|(i, l)| {
                 let p = &l.place;
                 per_army[p.army.min(2) as usize] += 1;
                 let reg = &p.wing[..p.wing.len().saturating_sub(2)];
@@ -747,17 +800,7 @@ impl Menu {
                         || p.class.trim_start_matches("air.").to_owned(),
                         |a| a.key.clone(),
                     );
-                let digits: Vec<u32> = p
-                    .wing
-                    .chars()
-                    .rev()
-                    .take(2)
-                    .filter_map(|c| c.to_digit(10))
-                    .collect();
-                let number = match digits[..] {
-                    [f, s] => format!("{}", s * 16 + f * 4 + p.slot as u32 + 1),
-                    _ => (p.slot + 1).to_string(),
-                };
+                let number = numbers.get(i).cloned().unwrap_or_default();
                 vec![
                     per_army[p.army.min(2) as usize].to_string(),
                     regs.get(reg).cloned().unwrap_or_else(|| reg.to_owned()),
@@ -766,6 +809,17 @@ impl Menu {
                     pilot_t.clone(),
                     l.pilot.clone(),
                 ]
+            })
+            .collect();
+        // N in the side's colour: red for army 1, blue for the others (`renderCell`).
+        self.first_col_tint = places
+            .iter()
+            .map(|l| {
+                if l.place.army == 1 {
+                    [1.0, 0.0, 0.0, 1.0]
+                } else {
+                    [0.0, 0.0, 1.0, 1.0]
+                }
             })
             .collect();
         let heads = vec![

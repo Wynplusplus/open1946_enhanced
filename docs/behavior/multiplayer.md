@@ -90,13 +90,14 @@ Aircraft (680,633, 176 wide; lamp at 768,689), which opens the lobby.
 
 The lobby screen is the original's `GUINetAircraft` layout: on the 1024×768 grid a table at
 32,32 (960×560) with the columns N, Squadron, Plane, Number, Position, Player (widths 1:4:4:4:4:4;
-N counts per side; the squadron is its `i18n/regShort` name, the plane its `i18n/plane` name, the
-number the flight's place number, 16 × squadron + 4 × flight + place + 1; Position is Pilot), a
+N counts per side, in red for army 1 and blue for the others; the squadron is its `i18n/regShort`
+name, the plane its `i18n/plane` name; the number is the aircraft's paint scheme's
+`typedName(class, regiment, squadron, flight, place)`, run from the install as the markings are
+(`markings.md`: "Black 10 + ", "07*"), else 4 × flight + place + 1; Position is Pilot), a
 separator at 32,624, and lamps Brief (85,689), Fly (512,689) and Arming (768,689) with their
 labels above. A click picks a free place; Fly (lit once one is picked) joins asking for it; Brief
 or Esc returns to the server's briefing. Arming opens the arming screen for the picked place (`arming.md`, state 3).
-Not done: the original's other crew positions (gunners), its colouring of N by side and its
-aircraft number from the paint scheme, and the host's own briefing screen before it flies
+Not done: the original's other crew positions (gunners), and the host's own briefing screen before it flies
 (`GUINetServerCBrief`).
 The pilot message (3) gains, in co-op, the flight's name and the pilot's place (u8) after the
 army; readers that do not know them ignore the rest.

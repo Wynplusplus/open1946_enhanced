@@ -49,3 +49,12 @@ runtime's substitute tail marking is shown.
 
 The player's aircraft gets its own number. AI aircraft of one class and regiment share a
 model, so they carry the insignia and emblem without numbers.
+
+## Written numbers
+
+A scheme's `typedName(Class, Regiment, squadron, flight, index)` gives the aircraft's number as
+text, for lists such as the multiplayer lobby: `typedNameNum` with number `flight·4 + index + 1`,
+which each scheme writes its own way (German fighters `<colour> <n> + <gruppe mark>` and the
+leader's chevron, US `07*`, British unit codes). The colour and code tables are filled by
+`PaintScheme.init()`, which the game calls at start-up; OpenIL2 runs it first, and answers
+`I18N` look-ups with their key (the English colour names).

@@ -1248,6 +1248,14 @@ impl<'a> Machine<'a> {
             V::D(x) => Ok(*x),
             _ => Err(Abort),
         };
+        // `I18N.color(key)` and the other look-ups by key: the key itself, as the original
+        // answers a key its bundle lacks (the English names).
+        if class == "com/maddox/il2/game/I18N" && desc == "(Ljava/lang/String;)Ljava/lang/String;" {
+            return Ok(Some(match args.into_iter().next() {
+                Some(V::Str(s)) => V::Str(s),
+                _ => V::Null,
+            }));
+        }
         if class == "java/lang/Math" {
             let r = match (name, desc) {
                 ("cos", "(D)D") => V::D(d(&args[0])?.cos()),
@@ -2061,6 +2069,75 @@ pub fn run_paint_scheme(
     )
     .map(|_| ())
     .map_err(|_| last_abort())
+}
+
+/// Runs a paint scheme's `typedName(Class, Regiment, squadron, wing, index)`: the aircraft's
+/// number as written (`"< + A"`, `"White 3"`, `"07*"`), for plane `index` (from 0) of the wing.
+pub fn run_typed_name(
+    pool: &[ClassFile],
+    host: &mut dyn Host,
+    aircraft_class: &str,
+    squadron: i32,
+    wing: i32,
+    index: i32,
+) -> Result<String, String> {
+    const DESC: &str = "(Ljava/lang/Class;Lcom/maddox/il2/ai/Regiment;III)Ljava/lang/String;";
+    let mut m = Machine {
+        chain: pool,
+        arrays: vec![vec![0.0; 3], vec![0.0; 3]],
+        oarrays: Vec::new(),
+        objects: Vec::new(),
+        out: BTreeMap::new(),
+        budget: 2_000_000,
+        statics: HashMap::new(),
+        fields: HashMap::new(),
+        clinit_done: HashSet::new(),
+        lenient: true,
+        record: &[],
+        recorded: Vec::new(),
+        world: None,
+        interps: Vec::new(),
+        missing: HashSet::new(),
+        pc: 0,
+        soft_error: None,
+        host: Some(host),
+        shot_obj: None,
+    };
+    let first = pool.first().ok_or("empty pool")?;
+    // The game fills the schemes' name tables at start-up (`PaintScheme.init`).
+    if let Some((cf, meth)) = m.resolve(
+        Some("com/maddox/il2/objects/air/PaintScheme"),
+        "init",
+        "()V",
+    ) {
+        let _ = m.call(cf, meth, Vec::new(), 0);
+    }
+    let (cf, meth) = m
+        .resolve(Some(&first.this_class), "typedName", DESC)
+        .ok_or_else(|| "no typedName".to_owned())?;
+    let r = m
+        .call(
+            cf,
+            meth,
+            vec![
+                V::This,
+                V::Str(aircraft_class.to_owned()),
+                V::Sym("regiment".into()),
+                V::I(squadron),
+                V::I(wing),
+                V::I(index),
+            ],
+            0,
+        )
+        .map_err(|_| last_abort())?;
+    match r {
+        Some(V::Str(s)) => Ok(s),
+        Some(V::Obj(o)) => match m.objects[o].1.get("$s") {
+            Some(V::Str(s)) => Ok(s.clone()),
+            _ => Err("typedName: not a string".into()),
+        },
+        _ => Err("typedName: no string".into()),
+    }
 }
 
 /// Whether the class (or a superclass short of `Aircraft`) overrides `hitBone`.

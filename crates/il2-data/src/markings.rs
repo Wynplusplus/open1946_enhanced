@@ -214,6 +214,32 @@ impl Classes<'_> {
         None
     }
 
+    /// The aircraft's number as its paint scheme writes it (`typedName`) for plane `index`
+    /// (from 0) of wing `wing` in squadron `squadron` of `regiment`.
+    pub fn typed_name(
+        &self,
+        class: &str,
+        regiment: &Regiment,
+        squadron: i32,
+        wing: i32,
+        index: i32,
+    ) -> Result<String, String> {
+        let scheme = self
+            .paint_scheme_class(class, &regiment.country)
+            .ok_or_else(|| format!("{class}: no paint scheme"))?;
+        let pool = self.pool(&scheme);
+        let mut host = PaintHost {
+            regiment,
+            changes: Vec::new(),
+        };
+        let full = if class.starts_with("com.") {
+            class.to_owned()
+        } else {
+            format!("com.maddox.il2.objects.{class}")
+        };
+        anim::run_typed_name(&pool, &mut host, &full, squadron, wing, index)
+    }
+
     /// The materials an aircraft's paint scheme replaces for plane `number` (from 1) of wing
     /// `wing` in squadron `squadron` of `regiment`.
     pub fn markings(
@@ -239,5 +265,25 @@ impl Classes<'_> {
         };
         anim::run_paint_scheme(&pool, &mut host, &full, squadron, wing, number)?;
         Ok(host.changes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The install's paint schemes name aircraft as the original's lobby does.
+    /// `IL2_ROOT=… cargo test -p il2-data -- --ignored typed_names`
+    #[test]
+    #[ignore]
+    fn typed_names() {
+        let vfs = il2_vfs::Vfs::open_install(std::env::var("IL2_ROOT").unwrap()).unwrap();
+        let fms = crate::FlightModels::open(&vfs).unwrap();
+        let classes = crate::Classes::new(&vfs, &fms.keys);
+        let name = |class: &str, reg: &str, s, f, i| {
+            let r = super::Regiment::load(&vfs, reg).unwrap();
+            classes.typed_name(class, &r, s, f, i).unwrap()
+        };
+        // 2./JG: the second colour row, plane 10 of the third flight.
+        assert_eq!(name("air.BF_109G6", "g01", 1, 2, 1), "Black 10 +  ");
+        assert_eq!(name("air.P_51D20NA", "usa01", 0, 1, 2), "07*");
     }
 }

@@ -864,6 +864,8 @@ pub struct Menu {
     screen: Screen,
     sel: [usize; 3],
     scroll: [usize; 5],
+    /// The next `table`'s first-column colour per row (unselected rows), when set.
+    first_col_tint: Vec<[f32; 4]>,
     qmb: Qmb,
     window: Option<Arc<Window>>,
     /// Pages shown over a flight (no hangar background).
@@ -1017,6 +1019,7 @@ impl Menu {
             screen: Screen::Main,
             sel: [0; 3],
             scroll: [0; 5],
+            first_col_tint: Vec::new(),
             qmb: Qmb::default(),
             window: None,
             in_flight: false,
@@ -3842,6 +3845,7 @@ impl Menu {
         rows: &[Vec<String>],
         sel: Option<usize>,
     ) -> Option<usize> {
+        let tint = std::mem::take(&mut self.first_col_tint);
         self.bevel("combo_down", tx, ty, tw, th);
         let lh = self.hud.line_height() * self.fs;
         let rh = lh + 8.0;
@@ -3887,6 +3891,10 @@ impl Menu {
                 [0.0, 0.0, 0.0, 1.0]
             };
             for (k, t) in r.iter().enumerate().take(cols.len()) {
+                let color = match tint.get(i) {
+                    Some(c) if k == 0 && !chosen => *c,
+                    _ => color,
+                };
                 self.label(cx[k] + 4.0, ry, cx[k + 1] - cx[k] - 8.0, rh, 0, t, color);
             }
             if self.clicked && mx >= tx && mx <= tx + tw && my >= ry && my < ry + rh {
