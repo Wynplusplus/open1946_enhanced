@@ -74,6 +74,10 @@ pub struct Options {
     /// `MissionDistance=<km>`: the preferred distance of European places from the home
     /// airfield, in metres; 60 001 ("Any") by default.
     pub mission_distance: f64,
+    /// `GroundIntensity=Low|Medium|High`: 0, 1 (default) or 2.
+    pub ground_intensity: u8,
+    /// `NoActiveFrontline` (the key anywhere on a line).
+    pub no_active_frontline: bool,
 }
 
 impl Default for Options {
@@ -88,6 +92,8 @@ impl Default for Options {
             use_parachutes: false,
             campaign_ai: 1,
             mission_distance: ANY_DISTANCE,
+            ground_intensity: 1,
+            no_active_frontline: false,
         }
     }
 }
@@ -117,6 +123,17 @@ impl Options {
             }
             if l.contains("UseParachutes") {
                 o.use_parachutes = true;
+            }
+            if l.contains("NoActiveFrontline") {
+                o.no_active_frontline = true;
+            }
+            if l.contains("GroundIntensity") {
+                for (word, v) in [("High", 2), ("Medium", 1), ("Low", 0)] {
+                    if l.contains(word) {
+                        o.ground_intensity = v;
+                        break;
+                    }
+                }
             }
             for key in ["CampaignDifficulty", "CampaignAI"] {
                 if l.contains(key) {
@@ -2227,7 +2244,9 @@ pub fn generate(
     }
     m += "[NStationary]\n";
     let mut heavy_aa = 0;
-    for (side, b) in forces.iter().enumerate() {
+    // `GroundIntensity=Low` and `NoActiveFrontline`: DGen reads none of the sides' statics.
+    let statics = opts.ground_intensity > 0 && !opts.no_active_frontline;
+    for (side, b) in forces.iter().enumerate().filter(|_| statics) {
         for s in &b.stationary {
             if keep_static(
                 s,
@@ -2534,6 +2553,8 @@ mod tests {
         let o = Options::parse("CampaignDifficulty=Hard\nCampaignAI=Easy\nMissionDistance=100");
         assert_eq!((o.campaign_ai, o.mission_distance), (0, 100_000.0));
         assert_eq!(Options::parse("CampaignDifficulty=Hard").campaign_ai, 2);
+        let o = Options::parse("GroundIntensity=Low\nNoActiveFrontline");
+        assert_eq!((o.ground_intensity, o.no_active_frontline), (0, true));
         assert_eq!((ai_skill(1, true, 0), ai_skill(0, false, 0)), (2, 0));
         assert_eq!(
             (

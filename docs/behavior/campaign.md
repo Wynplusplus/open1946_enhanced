@@ -368,8 +368,8 @@ rest are left out too.
 
 This is at DGen's `GroundIntensity` Medium (the default) and High. At Low, and with
 `NoActiveFrontline`, DGen does not read the sides' `[NStationary]` at all, so the mission has
-none of these statics. At High, DGen adds back some of the light guns near the front. OpenIL2
-uses the Medium rule, as its target clusters come from the same statics. DGen also keeps a 15 km mark for columns and some other objects near
+none of these statics (OpenIL2 does the same; its target clusters still come from them). At
+High, DGen adds back some of the light guns near the front; OpenIL2 keeps the Medium rule there. DGen also keeps a 15 km mark for columns and some other objects near
 the route. OpenIL2 writes all columns.
 
 ### Random flights
@@ -502,8 +502,8 @@ on). The install's `[DGen]` section has `HistoricalRanks=1` and `CampaignLength=
   DGen reads the mission part (`CampaignDifficulty`, `CampaignMissions`) but nothing uses it.
 - `MissionDistance=<km>`: the preferred distance D of European places (above, "The place").
 - Not ported: `PromotionRate`, `SlowFire`, `CampaignMissions` (unused by DGen), `OperationVictory`,
-  `OperationDefeat`, `WarVictory`, `WarDefeat`, `NoActiveFrontline`, `NoAirfieldHighlight` and
-  `UseParkedPlanes`.
+  `OperationDefeat`, `WarVictory`, `WarDefeat`, `NoAirfieldHighlight` and `UseParkedPlanes`.
+  `GroundIntensity` and `NoActiveFrontline` act on the statics ("Statics in the mission").
 - `HistoricalRanks` (the key anywhere on a line, whatever its value): the ranks of replacements
   ("Roster" below).
 
