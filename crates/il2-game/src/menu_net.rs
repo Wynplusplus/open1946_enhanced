@@ -680,6 +680,7 @@ impl Menu {
                 args.extend(["--loadout".into(), l]);
             }
             args.extend(["--fuel".into(), crate::arming::net::fuel(&dir).to_string()]);
+            args.extend(net_name_args());
         } else if let Some(c) = self.net_aircraft() {
             args.extend(["--aircraft".into(), c]);
         }
@@ -1382,6 +1383,7 @@ impl Menu {
             } else if let Some(c) = self.net_aircraft() {
                 args.extend(["--aircraft".into(), c]);
             }
+            args.extend(net_name_args());
             self.launch(&args);
         } else if back
             || (open.is_none() && self.net_focus.is_none() && self.keys.contains(&KeyCode::Escape))
@@ -1390,6 +1392,19 @@ impl Menu {
             self.screen = Screen::Net;
         }
     }
+}
+
+/// The dogfight aircraft's network name from the pilot's regiment, squadron and number, once
+/// a regiment has been chosen on the arming screen.
+fn net_name_args() -> Vec<String> {
+    let dir = crate::pilots::pilot_dir();
+    if crate::arming::net::regiment(&dir).is_none() {
+        return Vec::new();
+    }
+    vec![
+        "--net-name".into(),
+        crate::arming::net::aircraft_name(&dir, 1),
+    ]
 }
 
 #[cfg(test)]

@@ -55,7 +55,8 @@ OpenIL2's own multiplayer protocol.
   the server's user object. The spawn is a fresh one (`objects.md`): no aircraft-specific tail
   and operate −1. Its network name must parse like a mission aircraft's: a regiment that
   exists, then squadron and wing digits and a two-digit number (`r010001` for red, `g010001`
-  for blue). A name that does not parse throws in the client's spawn handler, and the aircraft
+  for blue) unless the arming screen's regiment, squadron and number name it,
+  `arming.md`). A name that does not parse throws in the client's spawn handler, and the aircraft
   never appears.
 - About 30 times a second its state goes out as a filtered update (the `.ntrk` update layout).
 - Clients' aircraft become remote aircraft in the game, named after their pilots, and their

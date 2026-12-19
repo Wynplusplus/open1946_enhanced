@@ -152,6 +152,8 @@ struct Original {
     /// Our aircraft's class (`air.A_20C`) and loadout.
     key: String,
     loadout: String,
+    /// Our aircraft's network name (regiment, squadron, `0`, number), if chosen.
+    net_name: Option<String>,
     spawned: bool,
     /// Sending period and the next send time for the original's updates.
     next_update: f64,
@@ -393,6 +395,16 @@ impl Net {
         ))
     }
 
+    /// The network name our aircraft takes over the original protocol (the dogfight arming
+    /// screen's regiment, squadron and number). Names that do not parse keep the default.
+    pub fn set_net_name(&mut self, name: &str) {
+        if let Role::Original(o) = &mut self.role {
+            if valid_net_name(name) {
+                o.net_name = Some(name.to_owned());
+            }
+        }
+    }
+
     fn original(
         server: Box<dyn crate::net_server::Link>,
         name: &str,
@@ -408,6 +420,7 @@ impl Net {
                 army,
                 key: key.to_owned(),
                 loadout: loadout.to_owned(),
+                net_name: None,
                 spawned: false,
                 next_update: 0.0,
                 firing: false,
@@ -961,7 +974,10 @@ impl Net {
             let [yaw, pitch, roll] = ypr_deg(sim.ori);
             // The aircraft's network name: regiment, squadron, wing, two-digit number (the
             // generic red and blue regiments).
-            let net_name = format!("{}0001", if o.army == 2 { "g01" } else { "r01" });
+            let net_name = o
+                .net_name
+                .clone()
+                .unwrap_or_else(|| format!("{}0001", if o.army == 2 { "g01" } else { "r01" }));
             let spawn = il2_net::aircraft::AircraftSpawn::fresh(
                 o.army,
                 &net_name,
@@ -1623,5 +1639,27 @@ mod lobby_tests {
         let m = "Missions/Net/coop/1/a.mis".to_owned();
         assert_eq!(parse_lobby(&lobby_answer(&list, &m)), Some((list, m)));
         assert_eq!(parse_lobby(&lobby_request()), None);
+    }
+}
+
+/// An aircraft network name the original's spawn handler can parse: a regiment (letters,
+/// digits and `_`), then the squadron and wing digits and a two-digit number.
+fn valid_net_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    b.len() > 4
+        && b.len() <= 40
+        && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+        && b[b.len() - 4..].iter().all(u8::is_ascii_digit)
+}
+
+#[cfg(test)]
+mod net_name_tests {
+    #[test]
+    fn names() {
+        assert!(super::valid_net_name("I_JG522007"));
+        assert!(super::valid_net_name("r010001"));
+        assert!(!super::valid_net_name("0001"));
+        assert!(!super::valid_net_name("I JG52207"));
+        assert!(!super::valid_net_name("I_JG52x07"));
     }
 }

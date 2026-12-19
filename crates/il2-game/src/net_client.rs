@@ -340,7 +340,7 @@ impl Client {
                     .get(&(spawn.user & 0x7fff))
                     .cloned()
                     .unwrap_or_else(|| spawn.name.clone());
-                say!(self, "{pilot} flies {name} as {}", s.id);
+                say!(self, "{pilot} flies {name} as {} ({})", s.id, spawn.name);
                 self.aircraft.insert(s.id, pilot.clone());
                 self.events.push(GameEvent::Added {
                     gid: s.id,

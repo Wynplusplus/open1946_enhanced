@@ -54,7 +54,18 @@ pub(super) struct DfArm {
     /// `air.ini` key, class and name.
     planes: Vec<(String, String, String)>,
     plane: usize,
+    /// Countries by shown name and their regiments (name, shown), as state 4; the choices.
+    countries: Vec<String>,
+    regs: Vec<Vec<(String, String)>>,
+    country: usize,
+    regiment: usize,
+    /// Squadron 0–3 and tactical number 1–99 (`netSquadron`, `netTacticalNumber`).
+    squadron: u32,
+    number: u32,
 }
+
+/// The Number field's index in `ArmScreen::focus` (after the convergence fields).
+const NUMBER_FIELD: usize = 100;
 
 /// The Pilot and Noseart lists (`fillPilots`, `fillNoseart`) and the choices (0: Default /
 /// None).
@@ -271,6 +282,26 @@ impl Menu {
     /// country and regiment as they are, the pilot's own loadout for the type and fuel.
     /// State 2 (`GUINetClientDBrief` Arming): the aircraft the born place picked offers (all
     /// the player may fly when its list is empty), the pilot's loadout per type and fuel.
+    /// Countries by shown name and their regiments (name, shown), for the sides given, in the
+    /// list's order (`Regiment.getAll`); countries without a name are left out.
+    #[allow(clippy::type_complexity)]
+    fn regiment_lists(&self, armies: &[u8]) -> (Vec<String>, Vec<Vec<(String, String)>>) {
+        let lang = super::language();
+        let country_names = super::properties_vfs(&self.vfs, "i18n/country", &lang);
+        let short = super::properties_vfs(&self.vfs, "i18n/regShort", &lang);
+        let mut by: std::collections::BTreeMap<String, Vec<(String, String)>> = Default::default();
+        for &army in armies {
+            for r in il2_data::markings::Regiment::all(&self.vfs, army) {
+                let Some(c) = country_names.get(&r.branch) else {
+                    continue;
+                };
+                let shown = short.get(&r.name).cloned().unwrap_or(r.name.clone());
+                by.entry(c.clone()).or_default().push((r.name, shown));
+            }
+        }
+        by.into_iter().unzip()
+    }
+
     pub(super) fn open_arming_df(&mut self) {
         self.ensure_qmb();
         let Some((born, list, prev)) = self.net_df.as_ref().and_then(|d| {
@@ -320,6 +351,22 @@ impl Menu {
         if let Some(d) = self.net_df.as_mut() {
             d.air = Some((born, key.clone()));
         }
+        // Every regiment of both sides (`Regiment.getAll`); the pilot's, else the first
+        // (selected with notification, so it is kept).
+        let (countries, regs) = self.regiment_lists(&[1, 2]);
+        let found = crate::arming::net::regiment(&dir).and_then(|name| {
+            regs.iter().enumerate().find_map(|(c, list)| {
+                list.iter()
+                    .position(|(n, _)| n.eq_ignore_ascii_case(&name))
+                    .map(|r| (c, r))
+            })
+        });
+        let (country, regiment) = found.unwrap_or((0, 0));
+        if found.is_none() {
+            if let Some(r) = regs.first().and_then(|l| l.first()) {
+                crate::arming::net::set_regiment(&dir, &r.0);
+            }
+        }
         self.arm = Some(ArmScreen {
             back: Screen::Briefing,
             changed: false,
@@ -346,6 +393,12 @@ impl Menu {
                 born,
                 planes,
                 plane,
+                countries,
+                regs,
+                country,
+                regiment,
+                squadron: crate::arming::net::squadron(&dir),
+                number: crate::arming::net::number(&dir),
             }),
         });
         self.combo_open = None;
@@ -430,9 +483,14 @@ impl Menu {
             .into_iter()
             .find(|a| a.key.eq_ignore_ascii_case(&st.air))
             .map(|a| a.class);
-        let reg = match &st.qmb {
-            Some(q) => q.wing.regiment.clone(),
-            None => Some(st.wing[..st.wing.len().saturating_sub(2)].to_owned()),
+        let reg = match (&st.qmb, &st.df) {
+            (Some(q), _) => q.wing.regiment.clone(),
+            (None, Some(d)) => d
+                .regs
+                .get(d.country)
+                .and_then(|l| l.get(d.regiment))
+                .map(|r| r.0.clone()),
+            _ => Some(st.wing[..st.wing.len().saturating_sub(2)].to_owned()),
         };
         let country = reg
             .and_then(|r| il2_data::markings::Regiment::load(&self.vfs, &r))
@@ -502,19 +560,7 @@ impl Menu {
         }
         let ours = f <= 7;
         let army = if ours == setup.red { 1 } else { 2 };
-        let lang = super::language();
-        let country_names = super::properties_vfs(&self.vfs, "i18n/country", &lang);
-        let short = super::properties_vfs(&self.vfs, "i18n/regShort", &lang);
-        // Countries by shown name; regiments in the list's order (`Regiment.getAll`).
-        let mut by: std::collections::BTreeMap<String, Vec<(String, String)>> = Default::default();
-        for r in il2_data::markings::Regiment::all(&self.vfs, army) {
-            let Some(c) = country_names.get(&r.branch) else {
-                continue;
-            };
-            let shown = short.get(&r.name).cloned().unwrap_or(r.name.clone());
-            by.entry(c.clone()).or_default().push((r.name, shown));
-        }
-        let (countries, regs): (Vec<String>, Vec<Vec<(String, String)>>) = by.into_iter().unzip();
+        let (countries, regs) = self.regiment_lists(&[army]);
         let mut wing = wing;
         let found = wing.regiment.as_ref().and_then(|name| {
             regs.iter().enumerate().find_map(|(c, list)| {
@@ -685,32 +731,44 @@ impl Menu {
                 black,
             ),
         ];
-        let quick = st.qmb.is_some();
+        let quick = st.qmb.is_some() || st.df.is_some();
         // State 4: the side's countries and the country's regiments to choose from.
         let (cxx, cyy) = at(628.0, 44.0);
         let (rx, ry) = at(628.0, 108.0);
         let cw = x1024(364.0);
-        let (q_countries, q_regs): (Vec<String>, Vec<String>) = match &st.qmb {
-            Some(q) => (
+        // (country, regiment) chosen.
+        let q_sel = match (&st.qmb, &st.df) {
+            (Some(q), _) => (q.country, q.regiment),
+            (None, Some(d)) => (d.country, d.regiment),
+            _ => (0, 0),
+        };
+        let (q_countries, q_regs): (Vec<String>, Vec<String>) = match (&st.qmb, &st.df) {
+            (Some(q), _) => (
                 q.countries.clone(),
                 q.regs
                     .get(q.country)
                     .map(|l| l.iter().map(|r| r.1.clone()).collect())
                     .unwrap_or_default(),
             ),
-            None => (Vec::new(), Vec::new()),
+            (None, Some(d)) => (
+                d.countries.clone(),
+                d.regs
+                    .get(d.country)
+                    .map(|l| l.iter().map(|r| r.1.clone()).collect())
+                    .unwrap_or_default(),
+            ),
+            _ => (Vec::new(), Vec::new()),
         };
         for (k, d, ly, v, col) in fixed {
             if quick && ly < 200.0 {
                 let t = self.s(k, d);
                 let (lx, lyy) = at(628.0, ly);
                 self.label(lx, lyy, x1024(344.0), 2.0 * lh, 1, &t, gray);
-                let q = st.qmb.as_ref().unwrap();
                 if ly < 50.0 {
-                    let v = q_countries.get(q.country).cloned().unwrap_or_default();
+                    let v = q_countries.get(q_sel.0).cloned().unwrap_or_default();
                     self.combo(3, cxx, cyy, cw, fh, &v);
                 } else {
-                    let v = q_regs.get(q.regiment).cloned().unwrap_or_default();
+                    let v = q_regs.get(q_sel.1).cloned().unwrap_or_default();
                     self.combo(4, rx, ry, cw, fh, &v);
                 }
                 continue;
@@ -782,35 +840,71 @@ impl Menu {
             self.label(lx, lyy, x1024(344.0), 2.0 * lh, 1, &t, gray);
             self.combo(8, nax, nay, x1024(364.0), fh, &art_items[art]);
         }
-        let t = self.s("neta.NumberOn", "Number On");
-        let (lx, ly) = at(628.0, 291.0);
-        self.label(lx, ly, x1024(243.0), 2.0 * lh, 2, &t, gray);
-        // `GUISwitchBox3` centred at 916, 306 + 5 px.
-        let (sw, sh) = (x1024(112.0), y1024(54.0));
-        let (sx, sy) = (
-            px + x1024(916.0) - sw / 2.0,
-            py + y1024(306.0) + 5.0 - sh / 2.0,
-        );
-        let num_on = match &st.qmb {
-            Some(q) => q.wing.number_on[q.cur],
-            None => a.number_on,
-        };
-        let src = if num_on {
-            [80.0, 172.0, 112.0, 54.0]
-        } else {
-            [80.0, 116.0, 112.0, 54.0]
-        };
-        self.hud
-            .image("static", src, sx, sy, sx + sw, sy + sh, [1.0; 4]);
-        if self.clicked && cx >= sx && cx <= sx + sw && cy >= sy && cy <= sy + sh {
-            match &mut st.qmb {
-                Some(q) => {
-                    q.wing.number_on[q.cur] = !q.wing.number_on[q.cur];
-                    if q.own() {
-                        a.number_on = q.wing.number_on[q.cur];
+        // State 2: Number and Squadron in place of Number On.
+        let (sqx, sqy) = at(928.0, 295.0);
+        let squadrons: Vec<String> = (1..=4).map(|n| n.to_string()).collect();
+        let squadron = st.df.as_ref().map_or(0, |d| d.squadron as usize);
+        let mut number_hit = false;
+        if let Some(d) = &st.df {
+            let t = self.s("neta.Number", "Number");
+            let (lx, ly) = at(628.0, 295.0);
+            self.label(lx, ly, x1024(71.0), 2.0 * lh, 0, &t, gray);
+            let t = self.s("neta.Squadron", "Squadron");
+            let (lx, ly) = at(773.0, 295.0);
+            self.label(lx, ly, x1024(150.0), 2.0 * lh, 2, &t, gray);
+            let (ex, ey) = at(704.0, 295.0);
+            let ew = x1024(64.0);
+            self.bevel("combo_down", ex, ey, ew, fh);
+            let v = if st.focus == Some(NUMBER_FIELD) {
+                format!("{}_", st.buf)
+            } else {
+                d.number.to_string()
+            };
+            let tw = self.hud.text_width(&v) * self.fs;
+            self.hud.text_sized(
+                ex + (ew - tw) * 0.5,
+                ey + (fh - lh) * 0.5,
+                &v,
+                self.fs,
+                black,
+            );
+            number_hit = self.clicked && cx >= ex && cx <= ex + ew && cy >= ey && cy <= ey + fh;
+            if number_hit {
+                self.clicked = false;
+            }
+            self.combo(9, sqx, sqy, x1024(64.0), fh, &squadrons[squadron]);
+        }
+        if st.df.is_none() {
+            let t = self.s("neta.NumberOn", "Number On");
+            let (lx, ly) = at(628.0, 291.0);
+            self.label(lx, ly, x1024(243.0), 2.0 * lh, 2, &t, gray);
+            // `GUISwitchBox3` centred at 916, 306 + 5 px.
+            let (sw, sh) = (x1024(112.0), y1024(54.0));
+            let (sx, sy) = (
+                px + x1024(916.0) - sw / 2.0,
+                py + y1024(306.0) + 5.0 - sh / 2.0,
+            );
+            let num_on = match &st.qmb {
+                Some(q) => q.wing.number_on[q.cur],
+                None => a.number_on,
+            };
+            let src = if num_on {
+                [80.0, 172.0, 112.0, 54.0]
+            } else {
+                [80.0, 116.0, 112.0, 54.0]
+            };
+            self.hud
+                .image("static", src, sx, sy, sx + sw, sy + sh, [1.0; 4]);
+            if self.clicked && cx >= sx && cx <= sx + sw && cy >= sy && cy <= sy + sh {
+                match &mut st.qmb {
+                    Some(q) => {
+                        q.wing.number_on[q.cur] = !q.wing.number_on[q.cur];
+                        if q.own() {
+                            a.number_on = q.wing.number_on[q.cur];
+                        }
                     }
+                    None => a.number_on = !a.number_on,
                 }
-                None => a.number_on = !a.number_on,
             }
         }
 
@@ -870,8 +964,15 @@ impl Menu {
         let commit = |st: &mut ArmScreen, a: &mut Arming| {
             if let Some(i) = st.focus.take() {
                 if let Ok(v) = st.buf.trim().parse::<f32>() {
-                    let (.., lo, hi) = FIELDS[i];
-                    put(a, i, v.clamp(lo, hi));
+                    if i == NUMBER_FIELD {
+                        if let Some(d) = st.df.as_mut() {
+                            d.number = (v as u32).clamp(1, 99);
+                            crate::arming::net::set_number(&crate::pilots::pilot_dir(), d.number);
+                        }
+                    } else {
+                        let (.., lo, hi) = FIELDS[i];
+                        put(a, i, v.clamp(lo, hi));
+                    }
                 }
                 st.buf.clear();
             }
@@ -922,6 +1023,11 @@ impl Menu {
                 self.clicked = false;
             }
         }
+        if number_hit {
+            commit(&mut st, &mut a);
+            st.focus = Some(NUMBER_FIELD);
+            st.buf.clear();
+        }
         if self.clicked && st.focus.is_some() {
             commit(&mut st, &mut a);
         }
@@ -962,14 +1068,9 @@ impl Menu {
                 2 => (sx, sy, sw, skin_items.clone(), st.skin),
                 7 => (pfx, pfy, x1024(364.0), face_items.clone(), face),
                 8 => (nax, nay, x1024(364.0), art_items.clone(), art),
-                3 => (
-                    cxx,
-                    cyy,
-                    cw,
-                    q_countries.clone(),
-                    q.map_or(0, |q| q.country),
-                ),
-                4 => (rx, ry, cw, q_regs.clone(), q.map_or(0, |q| q.regiment)),
+                3 => (cxx, cyy, cw, q_countries.clone(), q_sel.0),
+                4 => (rx, ry, cw, q_regs.clone(), q_sel.1),
+                9 => (sqx, sqy, x1024(64.0), squadrons.clone(), squadron),
                 5 => (
                     fx,
                     fy,
@@ -1040,6 +1141,27 @@ impl Menu {
                     if let Some(df) = self.net_df.as_mut() {
                         df.air = Some((born, key));
                     }
+                }
+                Some(i) if (slot == 3 || slot == 4 || slot == 9) && st.df.is_some() => {
+                    // State 2: the pilot's regiment and squadron (`UserCfg.netRegiment`).
+                    self.combo_open = None;
+                    let dir = crate::pilots::pilot_dir();
+                    let d = st.df.as_mut().unwrap();
+                    match slot {
+                        3 => {
+                            d.country = i;
+                            d.regiment = 0;
+                        }
+                        4 => d.regiment = i,
+                        _ => {
+                            d.squadron = i as u32;
+                            crate::arming::net::set_squadron(&dir, d.squadron);
+                        }
+                    }
+                    if let Some(r) = d.regs.get(d.country).and_then(|l| l.get(d.regiment)) {
+                        crate::arming::net::set_regiment(&dir, &r.0);
+                    }
+                    st.looks = None;
                 }
                 Some(i) if (3..=6).contains(&slot) => {
                     self.combo_open = None;

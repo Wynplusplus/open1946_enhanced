@@ -11,9 +11,22 @@ picked. The Aircraft list (32,431, 368 wide) holds the aircraft its `[BornPlace<
 order (those the install knows), or, with no list, every aircraft the player may fly
 (`zutiCreateCompleteACList`); with none, "no planes left" and the screen does not open. Picking
 one loads its loadouts. Loadout and fuel are the pilot's own (`netarm.ini`, as state 3), the skin,
-face and nose art the pilot's choices per type. Not ported: the original's Country, Regiment,
-Squadron and tactical number choices of this state (OpenIL2's client sends no regiment to the
-server); their fields stay empty.
+face and nose art the pilot's choices per type.
+
+Country and Regiment are lists as in state 4, but of every regiment of both sides
+(`Regiment.getAll`, the countries sorted by shown name); generic regiments show as `<none>`
+(`i18n/regShort`). Without a regiment chosen yet the first is picked and kept. In place of
+Number On the state has Number (label 628,295, edit field 704,295, 64 wide, digits, 1–99) and
+Squadron (label right-aligned to 923,295, list 928,295, 64 wide, items 1–4). The choices are
+the pilot's (`UserCfg` `[net]` `regiment`, `squadron`, `tacticalnumber`); OpenIL2 keeps them in
+`netarm.ini` (`regiment=`, `squadron=<0…3>`, `number=<1…99>`).
+
+Fly names the aircraft from them (`GUINetClientDBrief.fly`): the regiment, the squadron digit,
+`0` and the number in two digits (`I_JG522007`). OpenIL2 passes the name as `--net-name` once a
+regiment has been chosen, also when hosting a dogfight; without one the aircraft is `r010001`
+or `g010001`. Not ported: user regiments from the files server (BMP emblems), which the
+original sends to the server as the user's regiment message instead of in the name, and the
+born place's country filter (`zutiHomeBaseCountries`).
 
 ## Co-op place (state 3)
 The lobby's Arming lamp (lit once a free place is picked) opens the screen for that place:

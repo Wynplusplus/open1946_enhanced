@@ -228,6 +228,52 @@ pub mod net {
         set(dir, "fuel", &fuel.to_string());
     }
 
+    fn get(dir: &Path, key: &str) -> Option<String> {
+        lines(dir)
+            .into_iter()
+            .find(|(k, v)| k == key && !v.is_empty())
+            .map(|(_, v)| v)
+    }
+
+    /// The dogfight regiment chosen (`UserCfg.netRegiment`), if any.
+    pub fn regiment(dir: &Path) -> Option<String> {
+        get(dir, "regiment")
+    }
+
+    pub fn set_regiment(dir: &Path, name: &str) {
+        set(dir, "regiment", name);
+    }
+
+    /// The squadron, 0 to 3 (`netSquadron`).
+    pub fn squadron(dir: &Path) -> u32 {
+        get(dir, "squadron")
+            .and_then(|v| v.parse().ok())
+            .map_or(0, |s: u32| s.min(3))
+    }
+
+    pub fn set_squadron(dir: &Path, squadron: u32) {
+        set(dir, "squadron", &squadron.min(3).to_string());
+    }
+
+    /// The tactical number, 1 to 99 (`netTacticalNumber`).
+    pub fn number(dir: &Path) -> u32 {
+        get(dir, "number")
+            .and_then(|v| v.parse().ok())
+            .map_or(1, |n: u32| n.clamp(1, 99))
+    }
+
+    pub fn set_number(dir: &Path, number: u32) {
+        set(dir, "number", &number.clamp(1, 99).to_string());
+    }
+
+    /// The dogfight aircraft's network name (`GUINetClientDBrief.fly`): the regiment, the
+    /// squadron digit, `0` and the two-digit number. Without a regiment chosen, the side's
+    /// generic one (`r01`, `g01`).
+    pub fn aircraft_name(dir: &Path, army: u8) -> String {
+        let reg = regiment(dir).unwrap_or_else(|| if army == 2 { "g01" } else { "r01" }.into());
+        format!("{reg}{}0{:02}", squadron(dir), number(dir))
+    }
+
     #[cfg(test)]
     mod tests {
         #[test]
@@ -236,6 +282,13 @@ pub mod net {
             let _ = std::fs::remove_dir_all(&dir);
             assert_eq!(super::fuel(&dir), 100);
             assert_eq!(super::loadout(&dir, "Bf-109G-6"), None);
+            assert_eq!(super::aircraft_name(&dir, 2), "g010001");
+            super::set_regiment(&dir, "I_JG52");
+            super::set_squadron(&dir, 2);
+            super::set_number(&dir, 7);
+            assert_eq!(super::aircraft_name(&dir, 2), "I_JG522007");
+            super::set_number(&dir, 123);
+            assert_eq!(super::number(&dir), 99);
             super::set_loadout(&dir, "Bf-109G-6", "U4");
             super::set_loadout(&dir, "Yak-3", "default");
             super::set_loadout(&dir, "bf-109g-6", "R1");

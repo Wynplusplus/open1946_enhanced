@@ -277,6 +277,10 @@ struct Args {
     /// Weapon loadout (overrides the mission's), e.g. R1-SC500.
     #[arg(long)]
     loadout: Option<String>,
+    /// Original-protocol games: our aircraft's network name (regiment, squadron digit, `0`,
+    /// two-digit number), e.g. `I_JG522007`.
+    #[arg(long)]
+    net_name: Option<String>,
     /// Fuel in percent (overrides the mission's; a co-op pilot's own unless the mission has
     /// `WEAPONSCONSTANT 1`).
     #[arg(long)]
@@ -6337,8 +6341,11 @@ fn main() {
             args.password.as_deref(),
         );
         match joined {
-            Ok((n, path)) => {
+            Ok((mut n, path)) => {
                 args.mission = Some(path.to_string_lossy().into_owned());
+                if let Some(name) = &args.net_name {
+                    n.set_net_name(name);
+                }
                 net_conn = Some(n);
             }
             // An OpenIL2 host on its own protocol (co-op): join that way.
@@ -6388,7 +6395,7 @@ fn main() {
         let path = args.mission.clone().unwrap_or_default();
         let under = path.strip_prefix("Missions/").unwrap_or(&path);
         let loadout = args.loadout.clone().unwrap_or_else(|| "default".into());
-        let n = net::Net::host_original(
+        let mut n = net::Net::host_original(
             &vfs,
             &fms,
             port,
@@ -6402,6 +6409,9 @@ fn main() {
             args.max_players,
         )
         .unwrap_or_else(|e| fail(e));
+        if let Some(name) = &args.net_name {
+            n.set_net_name(name);
+        }
         net_conn = Some(n);
     } else if let Some(port) = args.host {
         let options = options_without(&[
