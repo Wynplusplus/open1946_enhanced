@@ -201,6 +201,11 @@ pub struct Traffic {
     /// Enemies the player's gunners have picked up (`visCheckTurret`), and when they look
     /// again.
     player_gun_seen: Vec<usize>,
+    /// The player's gunners picked up an enemy with none in sight before (`tMode` 0 → 1):
+    /// the nearest one (`Voice.speakRearGunEA`).
+    pub gunner_spotted: Option<usize>,
+    /// A fighter newly threatens the player (`Pilot.setAsDanger` → `speakDanger(4)`).
+    pub player_attacked: bool,
     player_gun_look: f64,
     /// Per flight: `outNum` after a failed search, and where its pilots last saw each enemy
     /// (`convPoint`).
@@ -362,6 +367,8 @@ impl Traffic {
             player_look: (false, false, false),
             player_danger: (None, 0.0, 0.0),
             player_gun_seen: Vec::new(),
+            gunner_spotted: None,
+            player_attacked: false,
             player_gun_look: 0.0,
             gtarg: HashMap::new(),
             landing_hold: HashMap::new(),
@@ -683,6 +690,8 @@ impl Traffic {
             player_look: (false, false, false),
             player_danger: (None, 0.0, 0.0),
             player_gun_seen: Vec::new(),
+            gunner_spotted: None,
+            player_attacked: false,
             player_gun_look: 0.0,
             gtarg: HashMap::new(),
             landing_hold: HashMap::new(),
@@ -3492,6 +3501,9 @@ impl Traffic {
                         if pd.0 != Some(from) && std::env::var_os("IL2_TRACE").is_some() {
                             eprintln!("player danger: Actor{from} at {dist:.0} m");
                         }
+                        if pd.0 != Some(from) && att.is_some() {
+                            self.player_attacked = true;
+                        }
                         pd.0 = Some(from);
                     }
                     pd.2 = k;
@@ -4575,6 +4587,16 @@ impl Traffic {
                 ) {
                     keep.push(id);
                 }
+            }
+            if self.player_gun_seen.is_empty() {
+                self.gunner_spotted = keep
+                    .iter()
+                    .copied()
+                    .min_by(|&a, &b| {
+                        let d = |id: usize| (self.planes[id - 1].sim.pos - pos).length_squared();
+                        d(a).total_cmp(&d(b))
+                    })
+                    .or(self.gunner_spotted);
             }
             self.player_gun_seen = keep;
         }

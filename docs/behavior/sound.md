@@ -79,9 +79,15 @@ OpenIL2 says, as the original:
 - clear my tail (`speakDanger` → `speakClearTail`): an AI aircraft of our side that notices an
   enemy fighter shooting at it (`setAsDanger`, after its skill's chance to notice; the player's
   aircraft counts as a fighter) says "This is <n>" + "Damn", "Anybody" or "Somebody" + "get him off
-  me" or "Clear my tail", at most every 27 s (and 37 s for the words). The original's gunner call
-  when the player's own aircraft is attacked, and its call as a wing turns to defend itself, are
-  not ported;
+  me" or "Clear my tail", at most every 27 s (and 37 s for the words). When the attacker is new to
+  the player's own aircraft and the AI mans its first turret (`actorVoice` 4), the gunner
+  (actor 5) says "Maneuver immediately, enemy on our tail", "Break right" or "Break left" instead,
+  on the same 27 s clock, while the seat after the last turret's (`astatePilotStates[turrets]`) is
+  hurt under 90. The original's call as a wing turns to defend itself is not ported;
+- the player's gunners pick up an enemy with none in sight before (`speakRearGunEA`, docs/
+  behavior/ai.md "Gunners"): actor 1 says "Attention", "Fighters" (fighters), "Bombers" (bombers
+  and dive bombers) or "bandits", and its clock place (`speakTarget_O_Clock`), at most every 60 s,
+  while that seat is hurt under 60 and the AI mans the turret;
 - check your six (`COVER`, `COVER_AGRESSIVE` turning on the leader's attacker): the leader's nearest
   friend other than the player names the leader by its place word + "Check" + where the attacker
   is from the leader (`target_O_Clock`: in the leader's axes the hour ((⌊atan2(y, −x)⌋ + 180) mod

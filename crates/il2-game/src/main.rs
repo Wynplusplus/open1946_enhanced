@@ -2318,6 +2318,74 @@ impl Game {
         }
     }
 
+    /// The player's own gunners on the radio, while the AI mans the first turret
+    /// (`Voice.actorVoice` 4/7): a fighter newly on our tail (`speakDanger(4)`: the gunner,
+    /// "Maneuver immediately, enemy on our tail", "Break right" or "Break left", at most every
+    /// 27 s, while the gunner's injury is under 90), and an enemy picked up with none in sight
+    /// before (`speakRearGunEA`: "Attention", "Fighters", "Bombers" or "bandits", and its clock
+    /// place, at most every 60 s, while the gunner's health is above 0.4).
+    fn gunner_calls(&mut self) {
+        let Some(t) = self.traffic.as_mut() else {
+            return;
+        };
+        let attacked = std::mem::take(&mut t.player_attacked);
+        let spotted = t.gunner_spotted.take();
+        let turrets = self.combat.guns.iter().filter(|g| g.trigger >= 10).count();
+        let turrets = self
+            .assets
+            .turret_arcs
+            .as_ref()
+            .map_or(turrets.min(1), |a| a.len());
+        if turrets == 0 || self.station != 0 || self.sim.structure.destroyed || self.player_out {
+            return;
+        }
+        // `astatePilotStates[turret.length]`: past the crew, a seat counts as unhurt.
+        let gunner = self.sim.systems.crew.get(turrets).copied().unwrap_or(0);
+        let (country, _) = self.player_voice();
+        let now = self.clock;
+        if attacked && gunner < 90 {
+            self.radio.say(
+                now,
+                "gunner_danger",
+                27.0,
+                country,
+                5,
+                &[
+                    &["Maneuver_immediately_Enemy_on_our_tail"],
+                    &["Break_right"],
+                    &["Break_left"],
+                ],
+            );
+        }
+        let Some(id) = spotted.filter(|_| gunner < 60) else {
+            return;
+        };
+        let Some(t) = self.traffic.as_ref() else {
+            return;
+        };
+        let Some(p) = t.planes.get(id - 1) else {
+            return;
+        };
+        let kind = if t.is_fighter(id) {
+            "Fighters"
+        } else if t.is_bomber(id) {
+            "Bombers"
+        } else {
+            "bandits"
+        };
+        let fwd = self.sim.ori * DVec3::X;
+        let heading = (90.0 - fwd.y.atan2(fwd.x).to_degrees()).rem_euclid(360.0);
+        let clock = radio::clock_word(self.sim.pos, heading, p.sim.pos);
+        self.radio.say(
+            now,
+            "reargun_ea",
+            60.0,
+            country,
+            1,
+            &[&["Attention", kind, &clock]],
+        );
+    }
+
     /// The flight's and squadron's calls on kills and empty guns: `speakNiceKill` for enemy
     /// aircraft shot down (two in three), `speakTargetDestroyed` for enemy ground units,
     /// `speakEndOfAmmo` for AI aircraft out of ammunition. Only the player's side is heard.
@@ -4886,6 +4954,7 @@ impl Game {
         // Kills, targets destroyed and empty guns.
         let (kills, targets) = std::mem::take(&mut self.call_news);
         self.kill_calls(&kills, &targets);
+        self.gunner_calls();
         self.leader_calls();
         self.player_calls();
         // Drop Bombs On My Command: the flight drops with the player, once.
