@@ -3795,6 +3795,12 @@ impl Game {
                 self.look_view(true, code != KeyCode::Undo, code == KeyCode::Help);
                 return false;
             }
+            k if bindings::fov_key(k).is_some() => {
+                // `fov90`…`fov30`: that field of view.
+                self.fov = bindings::fov_key(k).unwrap_or(90.0);
+                self.hud.message(format!("FOV {:.0}°", self.fov));
+                return false;
+            }
             KeyCode::Eject | KeyCode::Sleep | KeyCode::WakeUp => {
                 // `fovSwitch` (30 → 70 → 90 → 30, from the nearest), `fovInc`, `fovDec` (5°
                 // steps within 30…90).

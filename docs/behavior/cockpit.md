@@ -315,8 +315,10 @@ The cockpit view's horizontal field of view (`Main3D.FOVX`, 90° at the start):
 - `fovSwitch` goes to 70° when nearest 30°, to 90° when nearest 70°, and to 30° otherwise;
 - `fovInc` widens it by 5° up to 90°, and `fovDec` narrows it by 5° down to 30°.
 
-The original's direct `fov30`…`fov90` keys and its default bindings aren't carried over
-(OpenIL2 binds no combinations); the outside cameras keep their own fields of view.
+- `fov90`, `fov85`, …, `fov30` (unbound) set that field of view directly.
+
+The original's default bindings for these are key combinations, which OpenIL2 doesn't bind.
+The outside cameras keep their own fields of view.
 
 ## Cockpit show, padlock extras, sound mute
 - **`CockpitShow`:** at the pilot's seat (not with Cockpit Always On) it hides the cockpit, and

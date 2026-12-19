@@ -153,6 +153,19 @@ pub const CMDS: &[Cmd] = &[
     cmd!("aircraftView", "OutsideViewFollow", F3),
     cmd!("aircraftView", "NextView", F8),
     // Field of view (the original's defaults are combinations and keypad keys OpenIL2 uses).
+    cmd!("aircraftView", "fov90", NumpadMemoryAdd, []),
+    cmd!("aircraftView", "fov85", NumpadMemoryClear, []),
+    cmd!("aircraftView", "fov80", NumpadMemoryRecall, []),
+    cmd!("aircraftView", "fov75", NumpadMemoryStore, []),
+    cmd!("aircraftView", "fov70", NumpadMemorySubtract, []),
+    cmd!("aircraftView", "fov65", NumpadHash, []),
+    cmd!("aircraftView", "fov60", NumpadStar, []),
+    cmd!("aircraftView", "fov55", NumpadParenLeft, []),
+    cmd!("aircraftView", "fov50", NumpadParenRight, []),
+    cmd!("aircraftView", "fov45", NumpadBackspace, []),
+    cmd!("aircraftView", "fov40", IntlYen, []),
+    cmd!("aircraftView", "fov35", NumpadEqual, []),
+    cmd!("aircraftView", "fov30", ContextMenu, []),
     cmd!("aircraftView", "fovSwitch", Eject, []),
     cmd!("aircraftView", "fovInc", Sleep, []),
     cmd!("aircraftView", "fovDec", WakeUp, []),
@@ -594,5 +607,31 @@ mod station_tests {
         assert_eq!(super::station_key(KeyCode::BrowserBack), Some(Some(0)));
         assert_eq!(super::station_key(KeyCode::BrowserFavorites), Some(Some(1)));
         assert_eq!(super::station_key(KeyCode::KeyA), None);
+        assert_eq!(super::fov_key(KeyCode::NumpadMemoryAdd), Some(90.0));
+        assert_eq!(super::fov_key(KeyCode::ContextMenu), Some(30.0));
+        assert_eq!(super::fov_key(KeyCode::KeyA), None);
     }
+}
+
+/// The fixed field of view commands (`fov90`…`fov30`) by their canonical key.
+pub fn fov_key(k: KeyCode) -> Option<f32> {
+    use KeyCode::*;
+    const KEYS: [KeyCode; 13] = [
+        NumpadMemoryAdd,
+        NumpadMemoryClear,
+        NumpadMemoryRecall,
+        NumpadMemoryStore,
+        NumpadMemorySubtract,
+        NumpadHash,
+        NumpadStar,
+        NumpadParenLeft,
+        NumpadParenRight,
+        NumpadBackspace,
+        IntlYen,
+        NumpadEqual,
+        ContextMenu,
+    ];
+    KEYS.iter()
+        .position(|&j| j == k)
+        .map(|i| 90.0 - 5.0 * i as f32)
 }
