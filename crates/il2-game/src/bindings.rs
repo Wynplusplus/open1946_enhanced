@@ -133,6 +133,8 @@ pub const CMDS: &[Cmd] = &[
     cmd!("pilot", "AIRCRAFT_CARRIERHOOK", KeyY),
     cmd!("pilot", "COCKPITDOOR", KeyP),
     cmd!("pilot", "AUX_E", KeyD),
+    // Level stabilizer: the original's N is OpenIL2's air brake, so unbound.
+    cmd!("pilot", "AIRCRAFT_STABILIZER", LaunchMail, []),
     // Bomb sight (`5advanced`): unbound in the original's defaults; OpenIL2 binds the
     // automation and the distance to keys it leaves free.
     cmd!("pilot", "SIGHT_AUTO_ONOFF", Lang1, [Insert]),

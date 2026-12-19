@@ -1666,6 +1666,8 @@ struct Game {
     autopilot_on: bool,
     /// The pilot has bailed out: the aircraft flies on without him.
     player_out: bool,
+    /// The level stabilizer is on (`CT.StabilizerControl`).
+    stabilizer: bool,
     /// Time compression (`Time.setSpeed`): 0.25…8 in single player.
     time_speed: f64,
     /// Time skip (`TimeSkip`) under way: the waypoint it started at, the hits taken then, and
@@ -3563,6 +3565,20 @@ impl Game {
         if self.time_key(code) {
             return false;
         }
+        if code == KeyCode::LaunchMail {
+            // `AIRCRAFT_STABILIZER`: bombers and aircraft with `CStabilizer` (single player;
+            // the controls cut by damage take it away).
+            let can = self.assets.bomber || self.sim.ac.controls.stabilizer || self.stabilizer;
+            if can && self.playback.is_none() && !self.sim.systems.controls_cut[3] {
+                self.stabilizer = !self.stabilizer;
+                self.log(if self.stabilizer {
+                    "StabilizerOn"
+                } else {
+                    "StabilizerOff"
+                });
+            }
+            return false;
+        }
         if code == KeyCode::F12 {
             // Bail out (`ejectPilot`): the crew leave one by one (docs/behavior/damage.md).
             if self.playback.is_none() && !self.sim.systems.bailing_out && !self.player_out {
@@ -5025,6 +5041,7 @@ impl Game {
         self.autopilot = None;
         self.autopilot_on = false;
         self.player_out = false;
+        self.stabilizer = false;
         self.player_para = None;
         self.time_speed = 1.0;
         self.skip = None;
@@ -5390,7 +5407,32 @@ impl Game {
                     self.inputs.rudder,
                 ) = (a, e, r);
             }
-            if aim_flies && !self.autopilot_on {
+            if self.stabilizer && self.sim.systems.controls_cut[3] {
+                // `setControlsDamage(3)`: the autopilot is lost.
+                self.stabilizer = false;
+                if self.playback.is_none() && self.hud_log_on {
+                    let text = self
+                        .hud_log
+                        .get("FailedAutopilot")
+                        .cloned()
+                        .unwrap_or_else(|| "FailedAutopilot".to_owned());
+                    self.hud.log(0, text);
+                }
+            }
+            if self.stabilizer && !self.autopilot_on && self.station == 0 {
+                // `Controls.update` with `StabilizerControl`: wings level, no sideslip, the
+                // flight path held level.
+                let s = &self.sim;
+                let body_v = s.ori.inverse() * s.vel;
+                let aos = body_v.y.atan2(body_v.x).to_degrees();
+                let tangage = (s.ori * DVec3::X).z.clamp(-1.0, 1.0).asin().to_degrees();
+                let climb = (-500.0 * (s.vel.normalize_or_zero().z - 0.001)).clamp(-0.8, 0.8);
+                let i = &mut self.inputs;
+                i.aileron = (-0.1 * s.bank_deg() - 2.0 * s.w.x).clamp(-1.0, 1.0);
+                i.rudder = (-0.1 * aos + 20.0 * s.w.z).clamp(-1.0, 1.0);
+                i.elevator = (climb - 0.2 * tangage - 0.05 * s.aoa + 25.0 * s.w.y).clamp(-1.0, 1.0);
+            }
+            if aim_flies && !self.autopilot_on && !self.stabilizer {
                 let (a, e, r) = self.aim_pilot.update(&self.sim, self.aim.dir, TICK);
                 let i = &mut self.inputs;
                 for (n, (v, c)) in [
@@ -8559,6 +8601,7 @@ fn main() {
         autopilot: None,
         autopilot_on: false,
         player_out: false,
+        stabilizer: false,
         time_speed: 1.0,
         skip: None,
         player_para: None,

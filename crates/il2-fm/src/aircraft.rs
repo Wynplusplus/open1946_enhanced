@@ -55,6 +55,8 @@ pub struct Controls {
     pub canopy: bool,
     /// Bomb bay doors the pilot works (`CBombBay`); others open by themselves.
     pub bomb_bay: bool,
+    /// A level stabilizer (`CStabilizer`, `bHasStabilizerControl`).
+    pub stabilizer: bool,
     /// Wing folding rate, travel per second (`1 / WingPeriod`, default 0.1).
     pub wing_rate: f64,
 }
@@ -75,6 +77,7 @@ impl Default for Controls {
             wing_fold: false,
             canopy: false,
             bomb_bay: false,
+            stabilizer: false,
             wing_rate: 0.1,
         }
     }
@@ -115,6 +118,7 @@ impl Controls {
             wing_fold: flag("CWingFold", false),
             canopy: flag("CCockpitDoor", false),
             bomb_bay: flag("CBombBay", false),
+            stabilizer: flag("CStabilizer", false),
             wing_rate: fmd
                 .section_ci("Controls")
                 .and_then(|s| s.get_ci("WingPeriod"))

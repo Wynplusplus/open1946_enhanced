@@ -340,3 +340,16 @@ Single player only (no effect in multiplayer):
   ("EnemiesAreNearby"). The speed changes are refused while it runs.
 - OpenIL2 runs compressed time as fast as 40 ms of simulation work per frame allows, so on a
   slow machine 8× or the skip's 256× may run slower.
+
+## Level stabilizer (`AIRCRAFT_STABILIZER`, `Controls.update`)
+Bombers, and aircraft whose flight model has `CStabilizer 1`, have a level stabilizer
+(`StabilizerControl`), toggled with "StabilizerOn"/"StabilizerOff" in the control log. The
+original binds N, OpenIL2's air brake, so it has no default key. While on (and the autopilot
+off, at the pilot's seat) it flies the surfaces each tick:
+- aileron `−0.1·bank° − 2·ω_x`;
+- rudder `−0.1·sideslip° + 20·ω_z`;
+- elevator `clamp(−500·(v̂_z − 0.001), ±0.8) − 0.2·pitch° − 0.05·AoA° + 25·ω_y`, holding the
+  flight path level;
+with ω the body rates and v̂ the direction of flight. Losing the stabilizer-trim and autopilot
+control run to damage (`setControlsDamage(3)`) turns it off with "FailedAutopilot". The course
+autopilot that bomb sights steer through it (Norden PDI, Patin) is not ported.
