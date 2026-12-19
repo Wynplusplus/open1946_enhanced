@@ -309,6 +309,40 @@ impl Sim {
         }
     }
 
+    /// Moves the selected engines' supercharger stage by `d` (`CompressorPlus` / `Minus`),
+    /// within the first engine's stages, for engines whose pilot picks it under complex engine
+    /// management. The stage set, if any.
+    pub fn step_compressor(&mut self, d: i32) -> Option<usize> {
+        if !self.complex_engine {
+            return None;
+        }
+        let first = self
+            .engines
+            .iter()
+            .zip(&self.selected)
+            .position(|(_, &s)| s)?;
+        let p = &self.ac.engines[first];
+        if !p.compressor_control {
+            return None;
+        }
+        let last = p.stage_pressure.len().max(1) as i32 - 1;
+        let to = (self.engines[first].compressor_step as i32 + d).clamp(0, last) as usize;
+        for ((p, st), _) in self
+            .ac
+            .engines
+            .iter()
+            .zip(&mut self.engines)
+            .zip(&self.selected)
+            .filter(|(_, &s)| s)
+        {
+            if p.compressor_control {
+                st.compressor_step = to;
+                st.compressor_found = true;
+            }
+        }
+        Some(to)
+    }
+
     /// Next magneto setting (both → left → right → off → both).
     pub fn cycle_magneto(&mut self) {
         for ((p, st), _) in self

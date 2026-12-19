@@ -5504,6 +5504,12 @@ impl Game {
             }
             (_, false) => {}
             ("AIRCRAFT_RUDDER_CENTRE", _) => self.inputs.rudder = 0.0,
+            ("CompressorPlus" | "CompressorMinus", _) => {
+                let d = if name == "CompressorPlus" { 1 } else { -1 };
+                if let Some(n) = self.sim.step_compressor(d) {
+                    self.log(&format!("CompressorSetup{n}"));
+                }
+            }
             ("EngineExtinguisher", _) => {
                 let mut fired = false;
                 for e in 0..self.sim.engines.len() {

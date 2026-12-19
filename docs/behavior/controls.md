@@ -203,6 +203,16 @@ All are unbound by default, as in the original.
     - oil and water 4° cooler;
     - then a still-burning engine (past 2) goes to state 1 or 2 at random, and a damaged one
       to 0.
+- **`CompressorPlus` / `CompressorMinus`:** step the selected engines' supercharger stage up or
+  down (`Controls.setCompressorControl`, held within the first engine's stages) and log
+  `CompressorSetup<n>`.
+  - **Which engines:** engines with `cCompressor 1` in their `.emd` submodel, under complex
+    engine management (the Yak-1B, LaGG-3, I-16 and La-5FN, for example).
+  - **Picking the stage (`Motor`, compressor type 1):**
+    - The engine tries every stage and takes the one giving most power (`compressorStepFound`).
+    - With the pilot in charge, after that first search only the pilot's stage is used, so the
+      stage stays where the pilot puts it as the aircraft climbs or descends.
+    - Otherwise every stage is tried each step (the original every 128 ticks).
 - **External tanks (`FuelTank`, `Mass.requestFuel`):**
   - A loadout's `FuelTankGun` tanks are carried on their own trigger (9), and the bomb
     triggers never release them.

@@ -107,6 +107,9 @@ pub struct EngineParams {
     pub compressor: i32,
     /// Fire extinguisher charges (`Extinguishers`); none without the entry.
     pub extinguishers: i32,
+    /// The pilot picks the supercharger stage (`cCompressor 1`), under complex engine
+    /// management.
+    pub compressor_control: bool,
     pub stage_pressure: Vec<f64>,
     pub stage_mult: Vec<f64>,
     pub stage_base: Vec<f64>,
@@ -328,6 +331,7 @@ impl EngineParams {
             v_opt: num("Voptimal", 324.0) / 3.6,
             compressor: num("CompressorType", 0.0) as i32,
             extinguishers: num("Extinguishers", 0.0).max(0.0) as i32,
+            compressor_control: num("cCompressor", 0.0) == 1.0,
             stage_pressure,
             stage_mult,
             stage_base,
@@ -486,6 +490,10 @@ pub struct EngineState {
     pub supercharger_dead: bool,
     /// Fire extinguisher charges left.
     pub extinguishers: i32,
+    /// The supercharger stage in use (`controlCompressor`), and whether it has been found once
+    /// (`compressorStepFound`): with the pilot in charge it then stays where the pilot puts it.
+    pub compressor_step: usize,
+    pub compressor_found: bool,
     pub pitch_frozen: bool,
     pub pitch_slow: bool,
     pub throttle_stuck: Option<f64>,
@@ -558,6 +566,8 @@ impl EngineState {
             oil_damage: 0.0,
             supercharger_dead: false,
             extinguishers: p.extinguishers,
+            compressor_step: 0,
+            compressor_found: false,
             pitch_frozen: false,
             pitch_slow: false,
             throttle_stuck: None,
@@ -1270,8 +1280,18 @@ impl EngineState {
                 k * m / threshold.max(1e-6)
             }
             _ => {
+                // With the pilot in charge, once a stage has been found only the pilot's is
+                // tried; otherwise the best of all.
+                let manual = p.compressor_control && self.complex && self.compressor_found;
+                let last = p.stage_pressure.len().max(1) - 1;
+                self.compressor_step = self.compressor_step.min(last);
+                let tried = if manual {
+                    self.compressor_step..self.compressor_step + 1
+                } else {
+                    0..p.stage_pressure.len()
+                };
                 let mut best = (-1.0, 0.0, 0usize);
-                for i in 0..p.stage_pressure.len() {
+                for i in tried {
                     let pc = p.stage_pressure[i];
                     let (ki, score) = if pe <= pc {
                         let ki = p.stage_mult[i];
@@ -1292,6 +1312,8 @@ impl EngineState {
                     }
                 }
                 let (_, ki, i) = best;
+                self.compressor_step = i;
+                self.compressor_found = true;
                 let mut m = rpm_factor * pe * p.max_ata_rpm / p.stage_pressure[i];
                 let target = wf * p.max_ata_rpm / m.max(1e-6);
                 self.second_throttle =

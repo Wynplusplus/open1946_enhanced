@@ -34,4 +34,4 @@ Camera, padlock and radio readings and the dedicated-server keys (1001+) are not
     network statistics, time compression, pause, time skip and mute (401–449).
 - **Key 6:** answers 1 for these keys.
 - **Commands OpenIL2 lacks:** setting one does nothing (manual gear, feathering,
-  supercharger stages, docking, gun pods, quick track, radio).
+  docking, gun pods, quick track, radio).
