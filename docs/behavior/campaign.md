@@ -501,8 +501,11 @@ on). The install's `[DGen]` section has `HistoricalRanks=1` and `CampaignLength=
   player's side one skill level more and the enemy's one less, hard the reverse, within 0–3.
   DGen reads the mission part (`CampaignDifficulty`, `CampaignMissions`) but nothing uses it.
 - `MissionDistance=<km>`: the preferred distance D of European places (above, "The place").
-- Not ported: `PromotionRate`, `SlowFire`, `CampaignMissions` (unused by DGen), `OperationVictory`,
-  `OperationDefeat`, `WarVictory`, `WarDefeat`, `NoAirfieldHighlight` and `UseParkedPlanes`.
+- Read but not used: DGen parses `PromotionRate` (clamped to 0–100), `SlowFire` (0.5–100),
+  `OperationVictory`, `OperationDefeat`, `WarVictory` and `WarDefeat`. It writes `SlowFire` and
+  `PromotionRate` back when it rewrites its options, but nothing in DGen or the game reads any
+  of them, so they change nothing; `CampaignMissions` likewise.
+- Not ported: `NoAirfieldHighlight` and `UseParkedPlanes`.
   `GroundIntensity` and `NoActiveFrontline` act on the statics ("Statics in the mission").
 - `HistoricalRanks` (the key anywhere on a line, whatever its value): the ranks of replacements
   ("Roster" below).
