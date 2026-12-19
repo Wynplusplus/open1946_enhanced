@@ -143,6 +143,8 @@ pub struct Traffic {
     pub planes: Vec<AiPlane>,
     /// The player's side.
     pub player_army: u8,
+    /// Crew members who bailed out this tick: position, orientation, velocity, side.
+    pub paras_new: Vec<(DVec3, glam::DQuat, DVec3, u8)>,
     /// The mission's year (formation shapes).
     year: u32,
     /// The world's wind with Wind & Turbulence on: AI aircraft in the air fly in its steady
@@ -327,6 +329,7 @@ impl Traffic {
             classes: Vec::new(),
             planes: Vec::new(),
             player_army,
+            paras_new: Vec::new(),
             reveal_player: false,
             puppet: false,
             year: 1943,
@@ -437,12 +440,13 @@ impl Traffic {
                 };
                 let a = &t.classes[class].assets;
                 let deck = ships.zip(slots.get(&(wing.name.clone(), i)));
-                let (sim, mut pilot) = match deck.and_then(|(g, &(ref chief, unit, slot))| {
+                let (mut sim, mut pilot) = match deck.and_then(|(g, &(ref chief, unit, slot))| {
                     spawn_on_deck(a, wing, i, g, chief, unit, slot)
                 }) {
                     Some(sp) => sp,
                     None => spawn(a, wing, i, field, runways),
                 };
+                sim.systems.parachutes = wing.parachute;
                 if let Some(l) = wing
                     .waypoints
                     .iter()
@@ -646,6 +650,7 @@ impl Traffic {
                 score: crate::score::ScoreDb::new(&classes_db).lookup(&classes_db, class),
             }],
             player_army: 2,
+            paras_new: Vec::new(),
             reveal_player: false,
             puppet: false,
             year: 1943,
@@ -3255,6 +3260,10 @@ impl Traffic {
             let a = &self.classes[p.class].assets;
             for ev in std::mem::take(&mut p.sim.systems.events) {
                 crate::system_event(&mut p.airframe, &mut p.sim, a, &ev);
+            }
+            for seat in std::mem::take(&mut p.airframe.bailed) {
+                let (at, ori) = crate::bail_place(&p.sim, a, seat, p.man.rnd.range(0.0, 1.0));
+                self.paras_new.push((at, ori, p.sim.vel, p.army));
             }
             let g = field.height_at(p.sim.pos.x, p.sim.pos.y);
             // A wreck stops at the ground (one without its wings has no contact points left).

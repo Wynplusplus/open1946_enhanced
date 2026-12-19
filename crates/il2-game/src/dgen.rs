@@ -64,6 +64,9 @@ pub struct Options {
     pub air_intensity: u8,
     /// `HistoricalRanks` (the key anywhere on a line): the ranks of replacement pilots.
     pub historical_ranks: bool,
+    /// `UseParachutes` (the key anywhere on a line): blue crews keep their parachutes before
+    /// July 1942 too.
+    pub use_parachutes: bool,
 }
 
 impl Default for Options {
@@ -75,6 +78,7 @@ impl Default for Options {
             max_flak: 10,
             air_intensity: 1,
             historical_ranks: false,
+            use_parachutes: false,
         }
     }
 }
@@ -101,6 +105,9 @@ impl Options {
             }
             if l.contains("HistoricalRanks") {
                 o.historical_ranks = true;
+            }
+            if l.contains("UseParachutes") {
+                o.use_parachutes = true;
             }
             // `sscanf(line, "Key=%ld")`: the number right after the key at the line's start.
             let num = |key: &str| -> Option<i64> {
@@ -1059,6 +1066,22 @@ struct RandomCtx<'a> {
     target: (f64, f64),
     /// How many (`RandomFlights`).
     count: usize,
+    /// The blue side flies without parachutes (`parachute_line`).
+    blue_no_chutes: bool,
+}
+
+/// DGen's wings of the blue side have no parachutes (`Parachute 0`) in missions before 1 July
+/// 1942, unless `UseParachutes` is set.
+fn no_chutes(side: usize, date: u32, opts: &Options) -> bool {
+    side == 1 && date < 20701 && !opts.use_parachutes
+}
+
+fn parachute_line(off: bool) -> &'static str {
+    if off {
+        "  Parachute 0\n"
+    } else {
+        ""
+    }
 }
 
 const FIGHTERS: &[&str] = &[
@@ -1206,7 +1229,8 @@ fn random_flights(wings: &mut Vec<(String, String)>, rng: &mut Rng, c: &RandomCt
             wings.push((
                 name.clone(),
                 format!(
-                    "[{name}]\n  Planes {n}\n  Skill {}\n  Class {class}\n  Fuel 100\n  weapons {weapons}\n[{name}_Way]\n{}\n",
+                    "[{name}]\n  Planes {n}\n{}  Skill {}\n  Class {class}\n  Fuel 100\n  weapons {weapons}\n[{name}_Way]\n{}\n",
+                    parachute_line(side == 1 && c.blue_no_chutes),
                     1 + rng.below(2),
                     way.iter().map(|w| format!("  {w}")).collect::<Vec<_>>().join("\n")
                 ),
@@ -2033,7 +2057,8 @@ pub fn generate(
                 way.push(format!("LANDING {hx:.2} {hy:.2} 0 0{deck_ref}"));
                 let skill = if player { 2 } else { 1 + rng.below(2) };
                 let body = format!(
-                    "  Planes {n}\n  Skill {skill}\n  Class {plane}\n  Fuel 100\n  weapons {}\n",
+                    "  Planes {n}\n{}  Skill {skill}\n  Class {plane}\n  Fuel 100\n  weapons {}\n",
+                    parachute_line(no_chutes(side, date, &opts)),
                     loadout.clone().unwrap_or_else(|| "default".into())
                 );
                 wings.push((
@@ -2064,6 +2089,7 @@ pub fn generate(
             base: [base_for(0), base_for(1)].map(|b| (b.0, b.1)),
             target,
             count: opts.random_flights,
+            blue_no_chutes: no_chutes(1, date, &opts),
         },
     );
     let night = {
@@ -2446,6 +2472,10 @@ mod tests {
         assert_eq!(split_flight(6, 2), [3, 3, 3]);
         assert_eq!(Options::parse("AirIntensity=High").air_intensity, 2);
         assert!(Options::parse("HistoricalRanks=1").historical_ranks);
+        // Blue crews go without parachutes before 1 July 1942 unless `UseParachutes`.
+        let d = Options::default();
+        assert!(no_chutes(1, 20630, &d) && !no_chutes(1, 20701, &d) && !no_chutes(0, 10622, &d));
+        assert!(!no_chutes(1, 10622, &Options::parse("UseParachutes=1")));
         assert_eq!(Options::default().air_intensity, 1);
     }
 
@@ -2550,6 +2580,7 @@ mod tests {
             base: [(0.0, 0.0), (100_000.0, 0.0)],
             target: (50_000.0, 0.0),
             count: 2,
+            blue_no_chutes: false,
         };
         let mut added = 0;
         for seed in 1..40 {

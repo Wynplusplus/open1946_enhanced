@@ -490,9 +490,12 @@ on). The install's `[DGen]` section has `HistoricalRanks=1` and `CampaignLength=
   are of skill 1 or 2, so the default changes nothing and the option is not read.
 - `AirIntensity=Low|Medium|High`: the flight sizes ("Flight sizes" above). `GroundIntensity`
   at Low leaves the sides' statics out (see "Statics in the mission"); not read by OpenIL2.
+- `UseParachutes` (the key anywhere on a line): without it DGen writes `Parachute 0` into the
+  blue side's wings in missions dated before 1 July 1942 (date number 20701), so those crews
+  cannot bail out (docs/behavior/damage.md, "Bailing out").
 - Not ported: `PromotionRate`, `MissionDistance`, `SlowFire`, `CampaignDifficulty`, `CampaignAI`, `CampaignMissions`, `OperationVictory`,
-  `OperationDefeat`, `WarVictory`, `WarDefeat`, `NoActiveFrontline`, `NoAirfieldHighlight`,
-  `UseParkedPlanes` and `UseParachutes`.
+  `OperationDefeat`, `WarVictory`, `WarDefeat`, `NoActiveFrontline`, `NoAirfieldHighlight` and
+  `UseParkedPlanes`.
 - `HistoricalRanks` (the key anywhere on a line, whatever its value): the ranks of replacements
   ("Roster" below).
 

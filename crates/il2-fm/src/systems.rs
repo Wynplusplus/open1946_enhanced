@@ -19,6 +19,10 @@ pub enum Event {
     Mortal,
     /// The crew bails out (AI).
     BailOut,
+    /// The canopy comes off for the bail-out (`doRemoveBlister1`).
+    CanopyOff,
+    /// Crew member `n` leaves the aircraft (`_ExternalBail0<n+1>`, a paratrooper).
+    CrewBails(usize),
     /// A message for the pilot (`FailedTank`, `FailedEngine`, …).
     Message(&'static str),
 }
@@ -55,6 +59,13 @@ pub struct Systems {
     pub scheme1: bool,
     pub mortal: bool,
     pub bailing_out: bool,
+    /// The bail-out's step (`astateBailoutStep`): 0–1 start, 2–3 the canopy, 11–19 crew
+    /// member step − 11 leaves, 20 all out.
+    pub bail_step: u8,
+    /// Crew members who have left the aircraft.
+    pub bailed: Vec<bool>,
+    /// Bailing out is possible (`Parachute`, the wing's key; `bIsEnableToBailout`).
+    pub parachutes: bool,
     pub events: Vec<Event>,
     timer: f64,
     rng: u64,
@@ -97,6 +108,9 @@ impl Systems {
             scheme1: false,
             mortal: false,
             bailing_out: false,
+            bail_step: 0,
+            bailed: vec![false; crew.max(1)],
+            parachutes: true,
             events: Vec::new(),
             timer: 0.0,
             rng: 0x9E37_79B9_7F4A_7C15,
@@ -310,7 +324,7 @@ impl Sim {
     }
 
     pub fn bail_out(&mut self) {
-        if !self.systems.bailing_out {
+        if !self.systems.bailing_out && self.systems.parachutes {
             self.systems.bailing_out = true;
             self.systems.mortal = true;
             self.systems.events.push(Event::BailOut);
@@ -324,6 +338,37 @@ impl Sim {
             self.systems
                 .events
                 .push(Event::Message("FailedTankExplodes"));
+        }
+    }
+
+    /// One step of the bail-out (`AircraftState.bailout`), each periodic update: off with the
+    /// canopy unless it is open, then one crew member a step, while the indicated airspeed is
+    /// under 140 m/s and the load under 2 g.
+    fn bail_step(&mut self) {
+        let st = &mut self.systems;
+        match st.bail_step {
+            0 | 1 => {
+                st.bail_step = if self.ct.canopy > 0.5 { 11 } else { 2 };
+            }
+            2 | 3 => {
+                if st.bail_step == 2 && self.ct.canopy < 0.5 {
+                    st.events.push(Event::CanopyOff);
+                }
+                st.bail_step = if st.bail_step == 3 { 11 } else { 3 };
+            }
+            11..=19 => {
+                let rho = crate::atmosphere::density(self.pos.z);
+                let ias = self.vel.length() * (rho / crate::atmosphere::density(0.0)).sqrt();
+                if ias < 140.0 && self.overload < 2.0 {
+                    let i = (st.bail_step - 11) as usize;
+                    st.bail_step += 1;
+                    if i < st.crew.len() && st.crew[i] < 99 && !st.bailed[i] {
+                        st.bailed[i] = true;
+                        st.events.push(Event::CrewBails(i));
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -345,6 +390,9 @@ impl Sim {
         }
         let dt = self.systems.timer;
         self.systems.timer = 0.0;
+        if self.systems.bailing_out {
+            self.bail_step();
+        }
         let speed = self.vel.length();
         let cvt = |x: f64, x0: f64, x1: f64, y0: f64, y1: f64| {
             y0 + (y1 - y0) * ((x - x0) / (x1 - x0)).clamp(0.0, 1.0)

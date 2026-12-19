@@ -265,6 +265,15 @@ A **cut**:
   `120/n` s (rates add). Arm wounds scale roll and pitch control by 0.6, leg wounds yaw by 0.2.
   OpenIL2: an AI aircraft whose pilot is dead or whose crew bails out is left uncontrolled.
 - **Guns** (`setJamBullets(trigger, n)`): that gun's ammunition is gone.
+- **Bailing out** (`hitDaSilk`, `AircraftState.bailout`): only if the wing has parachutes (the
+  mission's `Parachute` key, 1 by default; `bIsEnableToBailout`). It is mortal for the aircraft.
+  Each periodic update takes one step: an open canopy goes straight to the crew, else the canopy
+  (`Blister1_D0`) comes off as wreckage, then the other blisters. Then one crew member a step,
+  in seat order, leaves while the indicated airspeed is under 140 m/s and the load under 2 g (the
+  ejection-seat types eject at any speed); the dead stay aboard. Each becomes a paratrooper at
+  hook `_ExternalBail0<n>` (seat n), turned by a random −45…45° in yaw, with the aircraft's
+  velocity. The pilot's guns stop when he goes. The player bails out with `ejectPilot` (the
+  original's Ctrl E; OpenIL2 binds F12, as it binds no combinations).
 - **Effects** at the hooks (`_Tank<n>Burn`, `_Engine<n>Smoke`, `_Engine<n>Oil`), from
   `3DO/Effects/Aircraft/`, three per state (fewer on the ground, below 10 m/s): tanks 1–2
   `RedLeakTSPD`, 3 `TankBlackMedium(T)SPD`, 4 `BlackHeavy(T)SPD`, 5 `FireSPD` + `BlackHeavy(T)SPD`,
@@ -304,3 +313,32 @@ fuselage needs a severity above 2 and `Tail1` above 1.3.
 
 OpenIL2 models the wreckage as a tumbling body with quadratic drag (`0.004·v²` per unit mass) that
 rests where it lands. The design is its own.
+
+
+## Paratroopers (`Paratrooper`, `Chute`)
+**Verified** from the runtime's paratrooper and parachute classes.
+- **Meshes**: `3do/humans/Paratroopers/Germany/mono.sim` for the blue side, `…/Russia/mono.sim`
+  for the red, the canopy `…/Chute/mono.sim`; vertex-animated (`Vertices_Frame<n>`). The
+  trooper's `pilot` material takes the aircraft's `Pilot1` (seat 0) or `Pilot2` material.
+  A frame range `a…b` at progress `t` shows frame `a + t·(b − a)`.
+- **Opening height** above the ground: 500 m for a bail-out up to 500 m, 2000 m from 4000 m,
+  linear between, × a random 1…1.2.
+- **States** (trooper frames, time):
+  0. Free fall (0–19 over 0.633 s): for 2.5 s the body turns from the aircraft's orientation to
+     upright, facing the aircraft's heading; after that the chute opens once below the opening
+     height and falling faster than 5 m/s.
+  1. Opening (19–34, 0.5 s), then 2, under the canopy (34–54, 0.666 s, then held).
+  - In 0–2 gravity pulls; horizontal speed loses `k·v²` per second on each axis (`k` 0.001,
+    under the canopy 0.01); the fall is held to 50 m/s (5 m/s under the canopy), reaching it
+    by at most 20 m/s² .
+  - On the ground: faster than 10.5 m/s is death (lying in one of four dead poses, frames
+    129–132, gone after 25–35 s); else he runs on (state 4) at 6.5455 m/s along his heading.
+  4. Running (55–77, looping every 0.733 s) for 6–12 cycles, then 5, falling to the ground
+     (77–109, 1.066 s), then 6, lying (109–128, 0.633 s); gone 25–35 s later.
+  - Hit while running or lying he dies (states 5 and 7). In water, troopers of the US and
+    British (dinghy or jacket) and Japan (jacket) swim (`Paratroopers/Water/…`), others sink.
+- **Canopy** (`Chute`), on the trooper: opening (frames 0–35, 1.166 s), open (held at 35);
+  when he lands it collapses (35–76, 1.366 s) and is gone after it.
+
+OpenIL2 draws troopers and canopies as above, without the swimming meshes (troopers in water
+sink), the face material or the hit checks; the canopy is drawn whole once open.

@@ -171,6 +171,8 @@ pub const CMDS: &[Cmd] = &[
     cmd!("misc", "pad", KeyM),
     // Autopilot: the AI pilot flies the aircraft (`autopilot`, A as in the original).
     cmd!("misc", "autopilot", KeyA),
+    // Bail out: the original's Ctrl E; OpenIL2 binds no combinations, so F12.
+    cmd!("misc", "ejectPilot", F12),
     cmd!("orders", "activate", LaunchApp1, [Tab]),
     cmd!("misc", "chat", Backquote),
     cmd!("openil2", "MouseAim", F4, "Mouse aim on/off"),

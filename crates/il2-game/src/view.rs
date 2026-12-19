@@ -22,6 +22,8 @@ pub struct WorldView {
     effects_gpu: Option<GpuMesh>,
     /// The mission's clouds, when the difficulty shows them.
     pub clouds: Option<crate::clouds::Clouds>,
+    /// Crews who bailed out.
+    pub paras: Option<crate::paratroopers::Paratroopers>,
     instances: Vec<InstanceRaw>,
 }
 
@@ -45,6 +47,7 @@ impl WorldView {
             effects,
             effects_gpu: None,
             clouds: None,
+            paras: None,
             instances: Vec::new(),
         }
     }
@@ -62,6 +65,9 @@ impl WorldView {
         }
         if let Some(c) = self.clouds.as_mut() {
             c.upload(r);
+        }
+        if let Some(p) = self.paras.as_mut() {
+            p.upload(r);
         }
     }
 
@@ -111,6 +117,9 @@ impl WorldView {
         }
         if let Some(m) = &self.effects_gpu {
             draws.extend(self.effects.gather(m, eye, &mut self.instances));
+        }
+        if let Some(p) = &self.paras {
+            draws.extend(p.gather(eye, &mut self.instances));
         }
         if let Some(c) = &self.clouds {
             draws.extend(c.gather(eye, &mut self.instances));

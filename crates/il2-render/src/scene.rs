@@ -128,6 +128,11 @@ pub struct Loader<'a> {
     /// `skin1p.tga` and `skin1q.tga`, whose alpha (the shine) is kept
     /// (`BMPLoader.bmp24PalTo4TGA4`).
     pub skin: Option<Image>,
+    /// The vertex-animation frame to take (0 the first), for frame-animated meshes such as
+    /// the paratroopers'; meshes with fewer frames give their last.
+    pub frame: usize,
+    /// Parsed meshes kept for further frames of the same file (`frame` > 0 reads the cache).
+    parsed: HashMap<String, std::rc::Rc<Mesh>>,
     /// Materials whose first layer takes another picture, by lower-case material name (the
     /// runtime's `prepareMeshPilot` / `prepareMeshNoseart`: the material as it is, paint
     /// scheme included, cloned with a new texture): a pilot's face on `pilot1`, nose art on
@@ -177,6 +182,8 @@ impl<'a> Loader<'a> {
             season: None,
             fallback_seasons: Vec::new(),
             skin: None,
+            frame: 0,
+            parsed: HashMap::new(),
             swap: HashMap::new(),
             textures: HashMap::new(),
             images: vec![Image::solid([255, 0, 255, 255])],
@@ -466,8 +473,18 @@ impl<'a> Loader<'a> {
         xf: Mat4,
         node: u32,
     ) -> Result<(), String> {
-        let data = self.vfs.read(msh_path).map_err(|e| e.to_string())?;
-        let mesh = Mesh::parse(&data).map_err(|e| e.to_string())?;
+        let mesh = match self.parsed.get(msh_path) {
+            Some(m) => m.clone(),
+            None => {
+                let data = self.vfs.read(msh_path).map_err(|e| e.to_string())?;
+                let m = std::rc::Rc::new(Mesh::parse(&data).map_err(|e| e.to_string())?);
+                // Only vertex-animated meshes are worth keeping.
+                if m.lods.first().is_some_and(|l| !l.frames.is_empty()) {
+                    self.parsed.insert(msh_path.to_owned(), m.clone());
+                }
+                m
+            }
+        };
         let dir = dir_of(msh_path).to_owned();
         let group = out.lod_distances.len() as u32;
         let lods = if mesh.lods.len() > 1 {
@@ -486,10 +503,14 @@ impl<'a> Loader<'a> {
         let nxf = xf.inverse().transpose();
         for (level, lod) in lods.iter().enumerate() {
             let base = out.vertices.len() as u32;
+            let (positions, normals) = match self.frame.min(lod.frames.len()) {
+                0 => (&lod.positions, &lod.normals),
+                f => (&lod.frames[f - 1].0, &lod.frames[f - 1].1),
+            };
             for i in 0..lod.positions.len() {
-                let p = xf.transform_point3(Vec3::from(lod.positions[i]));
+                let p = xf.transform_point3(Vec3::from(positions[i]));
                 let n = nxf
-                    .transform_vector3(Vec3::from(lod.normals[i]))
+                    .transform_vector3(Vec3::from(normals[i]))
                     .normalize_or_zero();
                 out.vertices.push(Vertex {
                     pos: p.into(),

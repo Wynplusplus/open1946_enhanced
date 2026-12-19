@@ -66,6 +66,8 @@ pub struct Airframe {
     gear_chunks: Vec<String>,
     /// Things worth telling the pilot ("Left wing off", …).
     pub messages: Vec<String>,
+    /// Crew members who left the aircraft this tick (seat), for the paratroopers.
+    pub bailed: Vec<usize>,
     /// Points where something broke off or the aircraft exploded, with the explosion size (kg TNT).
     pub crashes: Vec<(DVec3, f64)>,
     rng: u64,
@@ -108,6 +110,7 @@ impl Airframe {
             wrecks: Vec::new(),
             gear_chunks,
             messages: Vec::new(),
+            bailed: Vec::new(),
             crashes: Vec::new(),
             rng: 0x2545_F491_4F6C_DD1D,
             absorbed: [0.0; 44],

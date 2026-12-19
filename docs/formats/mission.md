@@ -10,6 +10,8 @@ Status: **partial** (reading), **verified** (writing, see the end). A section fi
   - `Planes <n>`, `Skill`,
   - `Class air.<Name>` is a runtime aircraft class, `com.maddox.il2.objects.air.<Name>`,
   - `Fuel <percent>`, `weapons <loadout>`.
+  - `Parachute 0`: the crews have no parachutes and cannot bail out (`bIsEnableToBailout`;
+    1 when missing).
 - `[<wing>_Way]`: waypoints, one per line: `TYPE x y z speed [target] …`.
   - Types: `TAKEOFF`, `NORMFLY`, `LANDING`, `GATTACK`, ….
   - `x, y` are world metres; `z` is altitude in metres; speed is km/h.

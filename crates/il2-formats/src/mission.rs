@@ -27,6 +27,8 @@ pub struct Wing {
     pub skills: Vec<u8>,
     /// Per plane, a custom skin file of the aircraft's `PaintSchemes/Skins` folder (`skin0`…).
     pub skins: [Option<String>; 4],
+    /// The crews have parachutes (`Parachute`, 1 by default): they can bail out.
+    pub parachute: bool,
 }
 
 /// A mission objective (`[Target]`): `type importance timed minutes pct·10+flag x y radius _ name`.
@@ -202,6 +204,7 @@ impl Mission {
                 Some(Wing {
                     skills,
                     skins,
+                    parachute: num("Parachute", 1.0) != 0.0,
                     class: s.get_ci("Class")?.trim().to_owned(),
                     planes: num("Planes", 1.0) as u32,
                     fuel_percent: num("Fuel", 100.0),

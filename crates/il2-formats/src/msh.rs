@@ -21,7 +21,7 @@ pub struct FaceGroup {
     pub face_count: u32,
 }
 
-/// One level of detail, frame 0.
+/// One level of detail: frame 0, and the further vertex-animation frames if any.
 #[derive(Clone, Debug, Default)]
 pub struct Lod {
     pub materials: Vec<String>,
@@ -31,6 +31,8 @@ pub struct Lod {
     pub uvs: Vec<[f32; 2]>,
     /// Triangles with absolute vertex indices.
     pub faces: Vec<[u32; 3]>,
+    /// Frames 1… of a vertex-animated mesh (`Vertices_Frame<n>`): positions and normals.
+    pub frames: Vec<(Vec<[f32; 3]>, Vec<[f32; 3]>)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -224,6 +226,17 @@ fn parse_lod(f: &RowFile, prefix: &str) -> Result<Lod, Error> {
         })
         .collect::<Result<Vec<_>, Error>>()?;
     let verts = floats(get("Vertices_Frame0")?, 6)?;
+    let mut frames = Vec::new();
+    while let Some(sect) = f.section(&format!("{prefix}Vertices_Frame{}", frames.len() + 1)) {
+        let Ok(v) = floats(sect, 6) else { break };
+        if v.len() != verts.len() {
+            break;
+        }
+        frames.push((
+            v.iter().map(|v| [v[0], v[1], v[2]]).collect(),
+            v.iter().map(|v| [v[3], v[4], v[5]]).collect(),
+        ));
+    }
     let uvs = floats(get("MaterialMapping")?, 2)?;
     let faces_sect = get("Faces")?;
     if verts.len() != nverts || uvs.len() != nverts || faces_sect.rows.len() != nfaces {
@@ -252,6 +265,7 @@ fn parse_lod(f: &RowFile, prefix: &str) -> Result<Lod, Error> {
         normals: verts.iter().map(|v| [v[3], v[4], v[5]]).collect(),
         uvs: uvs.iter().map(|v| [v[0], v[1]]).collect(),
         faces,
+        frames,
     })
 }
 

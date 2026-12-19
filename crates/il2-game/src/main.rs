@@ -45,6 +45,7 @@ mod objectives;
 mod objects;
 mod orders;
 mod pad;
+mod paratroopers;
 mod particles;
 mod pause;
 mod pilots;
@@ -333,6 +334,16 @@ fn chase_camera(s: &Sim, field: &HeightField, aspect: f32) -> (Mat4, DVec3) {
     let target = s.pos + DVec3::Z * 1.0;
     let view = DMat4::look_at_rh(DVec3::ZERO, target - eye, DVec3::Z);
     let proj = Mat4::perspective_rh(65f32.to_radians(), aspect, 0.5, 150_000.0);
+    (proj * view.as_mat4(), eye)
+}
+
+/// Following the player's paratrooper: 14 m off and a little above, looking at him.
+fn para_camera(at: DVec3, field: &HeightField, aspect: f32) -> (Mat4, DVec3) {
+    let mut eye = at + DVec3::new(-10.0, -8.0, 4.0);
+    eye.z = eye.z.max(field.height_at(eye.x, eye.y) + 1.5);
+    let target = at + DVec3::Z * 1.0;
+    let view = DMat4::look_at_rh(DVec3::ZERO, target - eye, DVec3::Z);
+    let proj = Mat4::perspective_rh(65f32.to_radians(), aspect, 0.3, 150_000.0);
     (proj * view.as_mat4(), eye)
 }
 
@@ -692,6 +703,26 @@ fn crash_fire(
     trails.crash = Some((delay, ids));
 }
 
+/// Where crew member `seat` leaves the aircraft (`_ExternalBail0<seat+1>`, else the aircraft's
+/// position), turned by a random −45…45° in yaw: position and orientation.
+pub fn bail_place(
+    sim: &Sim,
+    assets: &world::AircraftAssets,
+    seat: usize,
+    r: f64,
+) -> (DVec3, glam::DQuat) {
+    let hook = format!("_ExternalBail0{}", seat + 1);
+    let local = assets
+        .hook_frames
+        .iter()
+        .find(|(h, _)| h.eq_ignore_ascii_case(&hook))
+        .map_or(Mat4::IDENTITY, |(_, m)| *m)
+        .as_dmat4();
+    let (_, rot, at) = local.to_scale_rotation_translation();
+    let yaw = glam::DQuat::from_rotation_z(((r * 90.0) - 45.0).to_radians());
+    (sim.pos + sim.ori * at, sim.ori * rot * yaw)
+}
+
 /// One system event on an aircraft's airframe (shared by the player and the AI).
 pub fn system_event(
     af: &mut airframe::Airframe,
@@ -716,6 +747,7 @@ pub fn system_event(
         }
         Event::Message(m) => af.messages.push((*m).to_owned()),
         Event::CrewDead(0) => af.messages.push("PilotKilled".to_owned()),
+        Event::CrewBails(i) => af.bailed.push(*i),
         _ => {}
     }
 }
@@ -1631,6 +1663,10 @@ struct Game {
     autopilot: Option<ai::AiPilot>,
     /// The player switched the autopilot on.
     autopilot_on: bool,
+    /// The pilot has bailed out: the aircraft flies on without him.
+    player_out: bool,
+    /// The player's own paratrooper, whom the camera follows.
+    player_para: Option<u64>,
     /// The aircraft's bomb sight (docs/behavior/weapons.md, "Bomb sights").
     sight: bombsight::BombSight,
     /// The sight has released the bombs: the bomb trigger stays held.
@@ -3450,6 +3486,13 @@ impl Game {
             self.toggle_autopilot();
             return false;
         }
+        if code == KeyCode::F12 {
+            // Bail out (`ejectPilot`): the crew leave one by one (docs/behavior/damage.md).
+            if self.playback.is_none() && !self.sim.systems.bailing_out && !self.player_out {
+                self.sim.bail_out();
+            }
+            return false;
+        }
         if let Some(n) = bindings::station_key(code) {
             match n {
                 None => {
@@ -3462,6 +3505,7 @@ impl Game {
         }
         match code {
             KeyCode::Escape => self.set_paused(true),
+            KeyCode::F1 if self.player_out => {}
             KeyCode::F1 => {
                 self.orbit = None;
                 self.in_cockpit = true;
@@ -4769,6 +4813,11 @@ impl Game {
         self.sight_release = false;
         self.autopilot = None;
         self.autopilot_on = false;
+        self.player_out = false;
+        self.player_para = None;
+        if let Some(p) = self.view.paras.as_mut() {
+            p.list.clear();
+        }
         let tally = std::mem::take(&mut self.combat.tally);
         let arcade = self.combat.arcade;
         self.combat = Combat::new(r.1.clone(), r.2.clone());
@@ -5017,7 +5066,10 @@ impl Game {
             // The copilot's seat has no weapons of its own.
             triggers = [false; 4];
         }
-        let manned = (self.station > 0 && !bomb_aimer && !copilot).then(|| {
+        if self.player_out {
+            triggers = [false; 4];
+        }
+        let manned = (self.station > 0 && !bomb_aimer && !copilot && !self.player_out).then(|| {
             let n = self.station - 1;
             let frame = self.assets.stations[n].1.camera_frame().as_dmat4();
             (
@@ -5078,6 +5130,12 @@ impl Game {
                             .unwrap_or_else(|| "Bombsight: Automation OFF".into()),
                     );
                 }
+            }
+            if self.player_out {
+                // Nobody at the controls: they stay where they were let go.
+                self.autopilot = None;
+                self.autopilot_on = false;
+                self.station_course = None;
             }
             let route_pilot = self
                 .autopilot
@@ -5353,6 +5411,26 @@ impl Game {
                 &mut self.combat,
                 &mut self.trails,
             );
+            for seat in std::mem::take(&mut self.airframe.bailed) {
+                let r = self.combat.rng.uniform();
+                let (at, ori) = bail_place(&self.sim, &self.assets, seat, r);
+                let id = self
+                    .view
+                    .paras
+                    .as_mut()
+                    .map(|p| p.add(at, ori, self.sim.vel, self.player_army));
+                if seat == 0 {
+                    self.player_para = id;
+                    // The pilot is out: his guns stop, the view goes outside (`ejectPilot`).
+                    self.player_out = true;
+                    self.station = 0;
+                    self.in_cockpit = false;
+                }
+            }
+            if let Some(p) = self.view.paras.as_mut() {
+                let water = |x: f64, y: f64| field.is_water(x, y);
+                p.step(TICK, &|x, y| field.height_at(x, y), &water);
+            }
             self.objectives.update(&self.sim, TICK);
             let mut news = credit_deaths(
                 &mut self.combat.tally,
@@ -5396,6 +5474,11 @@ impl Game {
                     );
                 }
                 t.update_trails(&mut self.view.effects);
+                if let Some(p) = self.view.paras.as_mut() {
+                    for (at, ori, vel, army) in std::mem::take(&mut t.paras_new) {
+                        p.add(at, ori, vel, army);
+                    }
+                }
                 for (at, power) in std::mem::take(&mut t.booms) {
                     eprintln!("aircraft explosion of {power:.1} kg TNT at {at:.0?}");
                     if let Some(g) = self.ground.as_mut() {
@@ -5444,8 +5527,13 @@ impl Game {
                 && self.view_target == 0
         });
         // Mouse aim: the camera looks along the target (or around, with free look).
-        let aim_view =
-            (self.mouse_aim && self.view_target == 0).then(|| self.free_look.unwrap_or(self.aim));
+        let aim_view = (self.mouse_aim && self.view_target == 0 && !self.player_out)
+            .then(|| self.free_look.unwrap_or(self.aim));
+        // After bailing out the camera follows the player's paratrooper.
+        let para = self
+            .player_para
+            .filter(|_| self.view_target == 0)
+            .and_then(|id| self.view.paras.as_ref()?.position(id));
         let head = match (aim_view, cam) {
             (Some(a), Some(_)) => {
                 let t = s.ori.inverse() * a.dir;
@@ -5490,6 +5578,10 @@ impl Game {
             (None, Some(c)) => {
                 let (vp, near, eye) = cockpit_camera(s, c, head, r.aspect(), shaken);
                 (vp, eye, Some(near))
+            }
+            (None, None) if para.is_some() => {
+                let (vp, eye) = para_camera(para.unwrap(), field, r.aspect());
+                (vp, eye, None)
             }
             (None, None) if aim_view.is_some() => {
                 let (vp, eye) = aim_camera(s, field, r.aspect(), aim_view.unwrap(), self.aim_dist);
@@ -7598,6 +7690,10 @@ fn main() {
         sim.pos.z = sim.pos.z.max(ground + assets.parked.0);
     }
     sim.structure.twin_fin = assets.twin_fin;
+    sim.systems.parachutes = mission
+        .as_ref()
+        .and_then(|m| m.player())
+        .is_none_or(|w| w.parachute);
     // Full realism: the pilot sets the mixture (`--easy-engine`, or the difficulty without
     // complex engine management, leaves it to the engine).
     sim.complex_engine = !args.easy_engine && diff.has(difficulty::Flag::ComplexEManagement);
@@ -7658,6 +7754,11 @@ fn main() {
     let effects =
         particles::Effects::load(&vfs, particles::known_effects().iter().map(String::as_str));
     let mut view = view::WorldView::new(map_objects, forest, roads, Some(tracers), effects);
+    let t0 = std::time::Instant::now();
+    view.paras = Some(paratroopers::Paratroopers::load(&vfs));
+    if std::env::var_os("IL2_TRACE").is_some() {
+        eprintln!("paratroopers loaded in {:?}", t0.elapsed());
+    }
     // Clouds (`Mission.doBegin`): only with the difficulty's Clouds.
     if diff.has(difficulty::Flag::Clouds) {
         if let Some(m) = mission.as_ref() {
@@ -8197,6 +8298,8 @@ fn main() {
         sight_release: false,
         autopilot: None,
         autopilot_on: false,
+        player_out: false,
+        player_para: None,
         in_cockpit: args.view_plane == 0,
         view_target: args.view_plane,
         exit_at_end: args.exit_at_end,
