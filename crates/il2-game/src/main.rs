@@ -1727,6 +1727,10 @@ struct Game {
     player_out: bool,
     /// The level stabilizer is on (`CT.StabilizerControl`).
     stabilizer: bool,
+    /// `PadlockViewForward` held; `CockpitShow` hid the cockpit; `soundMuteKey`.
+    padlock_forward: bool,
+    cockpit_hidden: bool,
+    muted: bool,
     /// The cockpit view's horizontal field of view, degrees (`Main3D.FOVX`).
     fov: f32,
     /// `OutsideViewFly`: on (`Some`), with the fly-by camera's place once chosen.
@@ -2181,6 +2185,7 @@ impl Game {
         &self,
         (friend, ground): (bool, bool),
         skip: Option<Padlocked>,
+        back: bool,
     ) -> Option<Padlocked> {
         let eye = self.sim.pos;
         let view = self.sim.ori
@@ -2227,7 +2232,9 @@ impl Game {
         match skip {
             Some(s) => {
                 let at = c.iter().position(|x| x.1 == s)?;
-                c.get((at + 1) % c.len()).map(|x| x.1)
+                let n = c.len();
+                c.get(if back { (at + n - 1) % n } else { (at + 1) % n })
+                    .map(|x| x.1)
             }
             None => c.first().map(|x| x.1),
         }
@@ -2272,6 +2279,11 @@ impl Game {
                 .as_ref()
                 .is_some_and(|c| c.sky.visibility(eye, p) < 0.05);
             lost |= terrain || cloud;
+        }
+        if self.padlock_forward && !lost {
+            self.head = (0.0, 0.0);
+            self.padlock = Some((i, 0.0));
+            return;
         }
         if let Some(p) = target {
             let d = self.sim.ori.inverse() * (p - self.sim.pos).normalize_or_zero();
@@ -3187,7 +3199,7 @@ impl Game {
                 TargetAll => O::AttackAll,
                 AttackFighters => O::AttackFighters,
                 AttackBombers => O::AttackBombers,
-                AttackMyTarget => match me.padlock_pick((false, false), None) {
+                AttackMyTarget => match me.padlock_pick((false, false), None, false) {
                     Some(Padlocked::Air(i)) => O::AttackTarget(1 + i),
                     _ => O::AttackAll,
                 },
@@ -3864,6 +3876,35 @@ impl Game {
                 let at_airfield = s.on_ground && s.vel.length() < 1.0;
                 self.sim.toggle_engines(at_airfield);
             }
+            // `PadlockViewPrev`: the previous target of the same kind.
+            KeyCode::Hiragana => {
+                if let Some((t, _)) = self.padlock {
+                    if let Some(p) = self.padlock_pick(t.kind(), Some(t), true) {
+                        self.padlock = Some((p, 0.0));
+                    }
+                }
+            }
+            // `PadlockViewForward`: held, the head looks ahead and the padlock waits.
+            KeyCode::Katakana => self.padlock_forward = self.padlock.is_some(),
+            // `CockpitShow`: the cockpit hidden (the instruments as text) or shown again; not
+            // with Cockpit Always On.
+            KeyCode::Hyper => {
+                if self.in_cockpit
+                    && self.station == 0
+                    && !self.difficulty.has(difficulty::Flag::CockpitAlwaysOn)
+                {
+                    self.cockpit_hidden = !self.cockpit_hidden;
+                }
+            }
+            // `soundMuteKey` (`AudioDevice.toggleMute`).
+            KeyCode::Turbo => {
+                self.muted = !self.muted;
+                self.audio.volume = if self.muted {
+                    0.0
+                } else {
+                    setup::Setup::load(&menu::data_dir()).volume()
+                };
+            }
             // Padlock on the enemy aircraft nearest the view (again: off), or the next one.
             KeyCode::F31 | KeyCode::F32 | KeyCode::F33 | KeyCode::F34 | KeyCode::F35 => {
                 if code != KeyCode::F32 && self.padlock.take().is_some() {
@@ -3878,7 +3919,7 @@ impl Game {
                         (KeyCode::F35, _) => (None, (true, true)),
                         _ => (None, (false, false)),
                     };
-                    self.padlock = self.padlock_pick(kind, skip).map(|t| (t, 0.0));
+                    self.padlock = self.padlock_pick(kind, skip, false).map(|t| (t, 0.0));
                 }
             }
             // Engine selection (`EngineSelect…`, `EngineToggle…`), for multi-engined aircraft.
@@ -4024,6 +4065,9 @@ impl Game {
 
     fn release_key(&mut self, code: KeyCode) {
         self.keys.remove(&code);
+        if code == KeyCode::Katakana {
+            self.padlock_forward = false;
+        }
         if code == KeyCode::KeyC {
             self.free_look = None;
         }
@@ -6531,6 +6575,8 @@ impl Game {
                 .and_then(|g| g.as_ref())
                 .into_iter()
                 .collect()
+        } else if self.cockpit_hidden {
+            Vec::new()
         } else {
             self.cockpit.iter().collect()
         };
@@ -6563,7 +6609,10 @@ impl Game {
         }
         // The aircraft itself is part of the world in every view: from the cockpit its wings,
         // nose and tail show around the cockpit, which is drawn over it.
-        outside.push(plane);
+        // With the cockpit hidden (`CockpitShow`) nothing of the aircraft shows from inside.
+        if !(self.cockpit_hidden && fg_vp.is_some() && !in_station) {
+            outside.push(plane);
+        }
         for m in &cockpit {
             m.set_night(self.cockpit_light);
         }
@@ -8944,6 +8993,9 @@ fn main() {
         autopilot_on: false,
         player_out: false,
         stabilizer: false,
+        padlock_forward: false,
+        cockpit_hidden: false,
+        muted: false,
         fov: 90.0,
         fly_cam: None,
         look: None,

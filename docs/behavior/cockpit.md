@@ -267,3 +267,16 @@ The cockpit view's horizontal field of view (`Main3D.FOVX`, 90° at the start):
 
 The original's direct `fov30`…`fov90` keys and its default bindings aren't carried over
 (OpenIL2 binds no combinations); the outside cameras keep their own fields of view.
+
+## Cockpit show, padlock extras, sound mute
+- **`CockpitShow`:** at the pilot's seat (not with Cockpit Always On) it hides the cockpit, and
+  nothing of the own aircraft shows from inside; the instrument text stays. Pressed again, the
+  cockpit is back. The original steps through more states (the turn-and-slip ball, the text
+  dashboard); OpenIL2 has just shown and hidden.
+- **`PadlockViewPrev`:** the previous padlock target of the same kind, in the same order as
+  `PadlockViewNext`.
+- **`PadlockViewForward`:** while held, the head looks straight ahead and the padlock waits
+  (`setViewPadlockForward`); let go, the head goes back to the target.
+- **`soundMuteKey`:** toggles all sound off and on (`AudioDevice.toggleMute`). `radioMuteKey` is
+  the original's voice-chat push-to-talk; OpenIL2 has no voice chat, so it isn't carried over.
+- None of these has a default key (the original's are combinations).

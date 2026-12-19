@@ -185,12 +185,16 @@ pub const CMDS: &[Cmd] = &[
     cmd!("aircraftView", "PadlockViewFriend", F33, []),
     cmd!("aircraftView", "PadlockViewGround", F34, [F5]),
     cmd!("aircraftView", "PadlockViewFriendGround", F35, []),
+    cmd!("aircraftView", "PadlockViewPrev", Hiragana, []),
+    cmd!("aircraftView", "PadlockViewForward", Katakana, []),
+    cmd!("aircraftView", "CockpitShow", Hyper, []),
     cmd!("misc", "pad", KeyM),
     // Autopilot: the AI pilot flies the aircraft (`autopilot`, A as in the original).
     cmd!("misc", "autopilot", KeyA),
     // Bail out: the original's Ctrl E; OpenIL2 binds no combinations, so F12.
     cmd!("misc", "ejectPilot", F12),
     // Lights and air-show smoke: the original's are Ctrl combinations, so unbound.
+    cmd!("misc", "soundMuteKey", Turbo, []),
     cmd!("misc", "cockpitDim", AudioVolumeDown, []),
     cmd!("misc", "cockpitLight", AudioVolumeUp, []),
     cmd!("misc", "toggleNavLights", MediaSelect, []),
