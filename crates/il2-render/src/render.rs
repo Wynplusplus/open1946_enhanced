@@ -310,6 +310,10 @@ pub struct Renderer {
     mirror_globals: wgpu::Buffer,
     mirror_globals_bg: wgpu::BindGroup,
     mirror_vp: Option<Mat4>,
+    /// The mirror leaves out the static objects (`showMirror` 1); it has been drawn since it
+    /// was last cleared.
+    pub mirror_no_statics: bool,
+    mirror_drawn: std::cell::Cell<bool>,
     instance_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -886,6 +890,8 @@ impl Renderer {
             mirror_globals,
             mirror_globals_bg,
             mirror_vp: None,
+            mirror_no_statics: false,
+            mirror_drawn: std::cell::Cell::new(false),
             instance_layout,
             texture_layout,
             sampler,
@@ -1461,8 +1467,36 @@ impl Renderer {
                 distance,
                 terrain,
                 meshes,
-                instanced,
+                if self.mirror_no_statics {
+                    &[]
+                } else {
+                    instanced
+                },
             );
+            self.mirror_drawn.set(true);
+        } else if self.mirror_drawn.replace(false) {
+            // Turned off: the glass goes dark rather than keep the last picture.
+            enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("mirror off"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.mirror_tex,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.05,
+                            g: 0.05,
+                            b: 0.06,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
         }
         self.world_pass(
             &mut enc,

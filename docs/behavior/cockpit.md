@@ -78,6 +78,30 @@ OpenIL2:
   on the surface the way the mirror's texture is laid out, whatever the model's axes.
 - The image is 512 × 512 pixels and has sky, terrain and the world's objects, not the cockpit. It is drawn
   only in the cockpit view of an aircraft whose cockpit has a mirror, and not while the mirror is hidden.
+- **`showMirror` (unbound; `Main3D.viewMirror`, default 2):** cycles 2 → 0 → 1.
+  - 0: the mirror isn't drawn. OpenIL2 leaves the glass dark grey.
+  - 1: drawn without the static objects and plates (`MaxStaticVisualDistance`,
+    `MaxPlateVisualDistance`). OpenIL2 leaves out its instanced objects (buildings, trees).
+  - 2: drawn with everything.
+
+## Speed bar (`HUD.renderSpeed`, `showPositionHint`)
+- **What it shows:** the player's heading, altitude and indicated airspeed, bottom left, 5 px
+  from the edges, one line each with the heading lowest. Font: the HUD's (`TTFont.font[1]`,
+  `font[4]` with the dashboard). Colour: red at 75 % (ABGR `0xC00000FF`).
+- **Texts (`i18n/hud_log`):** `HDG`, `ALT`, `SPD` and their units, `HDG.<u>`, `ALT.<u>`,
+  `SPD.<u>`.
+- **Units, by `iDrawSpeed`:**
+  - 1 (`si`, the default): metres rounded down to 10, km/h rounded down to 10.
+  - 2 (`gb`): feet rounded down to 50, knots rounded down to 10.
+  - 3 (`us`): feet rounded down to 50, mph rounded down to 10.
+  - The heading is the yaw rounded, as a compass heading.
+- **No Speed Bar:** hides the altitude and speed lines; the heading stays.
+- **G warning:** a fourth line, "G", above the others. It shows while the load is within a
+  quarter of the limit load (and more than a tenth away). Within a tenth it blinks: shown for 22
+  frames, then hidden for 125 ms.
+- **`showPositionHint` (unbound):** cycles off (0) → 1 → 2 → 3.
+- **OpenIL2's status panel:** `--status-panel` shows OpenIL2's own lines (speed, engine,
+  controls, weapon, assist) instead of the speed bar.
 
 ## OpenIL2 controls
 

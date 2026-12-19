@@ -68,7 +68,8 @@ What the runtime does with each flag, and what OpenIL2 does so far:
 - No Enemy Views, No Friendly Views (`isValidViewActor`): F8 passes over the AI aircraft of
   the other side, resp. of the own side (and over aircraft already gone). Remote players are
   not filtered yet; No Sea Unit Views has nothing to act on, as OpenIL2 has no ship views.
-- No Speed Bar: the speed bar text is not drawn. Done.
+- No Speed Bar: the speed bar's altitude and speed lines are not drawn (the heading stays;
+  docs/behavior/cockpit.md, "Speed bar"). Done.
 - No Icons off: aircraft get icons and off-screen pointers (docs/behavior/cockpit.md, "Aircraft
   dots and icons"). `--mark-enemies` adds OpenIL2's own enemy markers. Done.
 - The flight model's flags: see "Flight model flags".

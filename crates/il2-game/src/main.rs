@@ -253,6 +253,9 @@ struct Args {
     /// off screen), and the enemy flights know where the player is from the start.
     #[arg(long)]
     mark_enemies: bool,
+    /// OpenIL2's status panel (speed, engine, controls) in place of the original's speed bar.
+    #[arg(long)]
+    status_panel: bool,
     /// Difficulty settings: the original's `DifficultySettings` bit mask
     /// (docs/behavior/difficulty.md); without it, Normal.
     #[arg(long)]
@@ -1746,6 +1749,14 @@ struct Game {
     fov: f32,
     /// What the aircraft icons show (`iconTypes`, 0–3).
     setup_icon_types: u8,
+    /// The speed bar's units (`HUD.iDrawSpeed`): 0 off, 1 metric, 2 knots and feet, 3 mph and
+    /// feet; OpenIL2's status panel instead with `--status-panel`.
+    draw_speed: u8,
+    status_panel: bool,
+    /// `showMirror` (`Main3D.viewMirror`): 0 off, 1 without static objects, 2 all.
+    view_mirror: u8,
+    /// The speed bar's G warning blink (`cnt`, `timeLoadLimit`).
+    g_blink: (u32, f64),
     /// `OrdinanceView`: the camera follows the player's latest bomb or rocket.
     ord_view: bool,
     /// `OutsideViewFly`: on (`Some`), with the fly-by camera's place once chosen.
@@ -3799,6 +3810,15 @@ impl Game {
                     _ => (f.clamp(35.0, 90.0) - 5.0).max(30.0),
                 };
                 self.hud.message(format!("FOV {:.0}°", self.fov));
+                return false;
+            }
+            KeyCode::FnLock => {
+                self.view_mirror = (self.view_mirror + 1) % 3;
+                return false;
+            }
+            KeyCode::Fn => {
+                // `showPositionHint`: the speed bar off → metric → knots → mph.
+                self.draw_speed = (self.draw_speed + 1) % 4;
                 return false;
             }
             KeyCode::Power => {
@@ -6386,7 +6406,9 @@ impl Game {
                 .and_then(|m| m.view_proj(xf, &nodes, 150_000.0));
             r.set_nodes(c, &nodes);
         }
-        r.set_mirror(mirror);
+        // `showMirror`: 0 off, 1 without the static objects, 2 all.
+        r.mirror_no_statics = self.view_mirror == 1;
+        r.set_mirror(mirror.filter(|_| self.view_mirror > 0));
         let mut nodes = world::pose(&self.assets, &s);
         self.airframe.apply(&mut nodes, s);
         if fg_vp.is_some() {
@@ -6448,32 +6470,90 @@ impl Game {
         }
         let (w, h) = (r.size().0 as f32, r.size().1 as f32);
         let aim_hud = self.mouse_aim && self.view_target == 0;
-        let lines =
-            if (aim_hud && fg_vp.is_none()) || self.difficulty.has(difficulty::Flag::NoSpeedBar) {
-                Vec::new()
+        self.hud.lines_color = (!self.status_panel).then_some([1.0, 0.0, 0.0, 0.75]);
+        let lines = if !self.status_panel {
+            // The original's speed bar (`HUD.renderSpeed`), bottom left, the heading lowest.
+            let lim = s.structure.limit_load;
+            let diff = lim - s.overload;
+            let warn = if diff <= lim * 0.25 && diff > lim * 0.1 {
+                self.g_blink = (0, 0.0);
+                true
+            } else if diff <= lim * 0.1 {
+                // Below a tenth: shown 22 frames, then hidden 125 ms.
+                if self.clock < self.g_blink.1 {
+                    false
+                } else {
+                    self.g_blink.0 += 1;
+                    if self.g_blink.0 == 22 {
+                        self.g_blink = (0, self.clock + 0.125);
+                    }
+                    true
+                }
             } else {
-                let mut l = hud_lines(s, field);
-                if let Some(last) = l.last_mut() {
-                    let n = self.weapon.ammo(&self.combat);
-                    if n > 0 {
-                        last.push_str(&format!("   Weapon: {} ({n})", self.weapon.name()));
-                    }
-                }
-                if let Some(last) = l.last_mut().filter(|_| self.assist.on) {
-                    last.push_str(if self.assist.rudder {
-                        "   Assist+rudder"
-                    } else {
-                        "   Assist"
-                    });
-                    if self.assist.limiting && !self.mouse_aim {
-                        last.push_str(" (limit)");
-                    }
-                    if self.assist.engine_hot {
-                        last.push_str(" (engine hot)");
-                    }
-                }
-                l
+                self.g_blink = (0, 0.0);
+                false
             };
+            let mut l = Vec::new();
+            if self.draw_speed != 0 {
+                let fwd = s.ori * DVec3::X;
+                let hdg = (90.0 - fwd.y.atan2(fwd.x).to_degrees())
+                    .rem_euclid(360.0)
+                    .round() as i32
+                    % 360;
+                let (unit, alt, spd) = match self.draw_speed {
+                    2 => (
+                        "gb",
+                        (3.28084 * s.pos.z * 0.02) as i32 * 50,
+                        (1.943845 * s.ias * 0.1) as i32 * 10,
+                    ),
+                    3 => (
+                        "us",
+                        (3.28084 * s.pos.z * 0.02) as i32 * 50,
+                        (2.236936 * s.ias * 0.1) as i32 * 10,
+                    ),
+                    _ => (
+                        "si",
+                        (s.pos.z * 0.1) as i32 * 10,
+                        (3.6 * s.ias * 0.1) as i32 * 10,
+                    ),
+                };
+                let t = |k: &str| self.hud_log.get(k).map_or(k, |v| v.trim()).to_owned();
+                if warn {
+                    l.push(t("G"));
+                }
+                if !self.difficulty.has(difficulty::Flag::NoSpeedBar) {
+                    l.push(format!("{} {spd} {}", t("SPD"), t(&format!("SPD.{unit}"))));
+                    l.push(format!("{} {alt} {}", t("ALT"), t(&format!("ALT.{unit}"))));
+                }
+                l.push(format!("{} {hdg} {}", t("HDG"), t(&format!("HDG.{unit}"))));
+            }
+            l
+        } else if (aim_hud && fg_vp.is_none()) || self.difficulty.has(difficulty::Flag::NoSpeedBar)
+        {
+            Vec::new()
+        } else {
+            let mut l = hud_lines(s, field);
+            if let Some(last) = l.last_mut() {
+                let n = self.weapon.ammo(&self.combat);
+                if n > 0 {
+                    last.push_str(&format!("   Weapon: {} ({n})", self.weapon.name()));
+                }
+            }
+            if let Some(last) = l.last_mut().filter(|_| self.assist.on) {
+                last.push_str(if self.assist.rudder {
+                    "   Assist+rudder"
+                } else {
+                    "   Assist"
+                });
+                if self.assist.limiting && !self.mouse_aim {
+                    last.push_str(" (limit)");
+                }
+                if self.assist.engine_hot {
+                    last.push_str(" (engine hot)");
+                }
+            }
+            l
+        };
         self.hud.build(
             w,
             h,
@@ -9258,6 +9338,10 @@ fn main() {
         fly_cam: None,
         ord_view: false,
         setup_icon_types: setup::Setup::load(&menu::data_dir()).icon_types,
+        draw_speed: 1,
+        view_mirror: 2,
+        status_panel: args.status_panel,
+        g_blink: (0, 0.0),
         look: None,
         cockpit_dim: false,
         cockpit_light: false,

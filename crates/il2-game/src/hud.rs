@@ -16,6 +16,9 @@ struct Glyph {
 }
 
 pub struct Hud {
+    /// The bottom lines' colour: the speed bar's red (`HUD.renderSpeed`), or OpenIL2's status
+    /// panel's white when `None`.
+    pub lines_color: Option<[f32; 4]>,
     glyphs: HashMap<char, Glyph>,
     /// Pictures added to the atlas (`add_images`): their texel rectangles in it.
     images: HashMap<String, [u32; 4]>,
@@ -37,6 +40,7 @@ pub struct Hud {
 impl Hud {
     pub fn new(font_path: &std::path::Path) -> Self {
         let mut hud = Hud {
+            lines_color: None,
             glyphs: HashMap::new(),
             images: HashMap::new(),
             solid_scale: [1.0, 1.0],
@@ -615,10 +619,15 @@ impl Hud {
             m.1 -= dt;
         }
         self.messages.retain(|m| m.1 > 0.0);
-        let white = [0.95, 0.95, 0.85, 1.0];
-        let mut y = h - 12.0 - self.line * lines.len() as f32;
+        let white = self.lines_color.unwrap_or([0.95, 0.95, 0.85, 1.0]);
+        let (lx, bottom) = if self.lines_color.is_some() {
+            (5.0, 5.0)
+        } else {
+            (12.0, 12.0)
+        };
+        let mut y = h - bottom - self.line * lines.len() as f32;
         for l in lines {
-            self.text(12.0, y, l, white);
+            self.text(lx, y, l, white);
             y += self.line;
         }
         let extra = self.prompt.is_some() as usize;
