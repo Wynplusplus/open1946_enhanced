@@ -399,6 +399,12 @@ fn look_camera(
     (proj * view.as_mat4(), eye)
 }
 
+/// The pilot's 6DoF limits (`Cockpit.limits6DoF`): spine length, face length, spine offset
+/// forward, lean to the side, lean forward and back, raise up and down (m, rad).
+const LIMITS_6DOF: [f64; 8] = [0.7, 0.055, -0.07, 0.11, 0.12, -0.11, 0.03, -0.03];
+/// The upright lean forward (`leanForwardDefault`: `asin(spineOffsetX / spineL)`).
+const LEAN_DEFAULT: f64 = -0.100_167_421_161_559_8;
+
 /// Following a bomb or rocket (`OrdinanceView`): 15 m behind it along its path and 3 m up.
 fn ordnance_camera(at: DVec3, vel: DVec3, field: &HeightField, aspect: f32) -> (Mat4, DVec3) {
     let dir = vel.normalize_or(DVec3::X);
@@ -1765,6 +1771,12 @@ struct Game {
     pan_view: bool,
     snaps: (i32, i32, i32, i32),
     head_to: Option<(f64, f64)>,
+    /// The head's 6DoF moves (`HookPilot`): keys held (up, down, forward, back, right,
+    /// left), and lean forward, lean to the left, raise (radians, radians, metres), each
+    /// current and target.
+    head_keys: [bool; 6],
+    lean: [f64; 3],
+    lean_to: [f64; 3],
     /// The speed bar's G warning blink (`cnt`, `timeLoadLimit`).
     g_blink: (u32, f64),
     /// `OrdinanceView`: the camera follows the player's latest bomb or rocket.
@@ -5412,6 +5424,81 @@ impl Game {
         }
     }
 
+    /// The head move keys (`HookKeys` "HeadMove"): held to lean or raise; `Head_RET_TO_DEF`
+    /// returns the head and the look ahead (`headMoveToDef`).
+    fn head_move_key(&mut self, name: &str, down: bool) {
+        let i = match name {
+            "Head_UP" => 0,
+            "Head_DOWN" => 1,
+            "Head_LEANF" => 2,
+            "Head_LEANB" => 3,
+            "Head_LEANR" => 4,
+            "Head_LEANL" => 5,
+            _ => {
+                if down {
+                    self.lean_to = [LEAN_DEFAULT, 0.0, 0.0];
+                    self.head_to = Some((0.0, 0.0));
+                }
+                return;
+            }
+        };
+        self.head_keys[i] = down;
+    }
+
+    /// `checkForKeyBInput` and the head's easing (`cValue`), in real time.
+    fn move_head(&mut self, dt: f64) {
+        let [up, down, fwd, back, right, left] = self.head_keys;
+        let aiming = self.cockpit_state.as_ref().is_some_and(|c| c.sighting);
+        let k = dt * 1000.0 / 400.0;
+        if !aiming {
+            // `koofLeanF`, `koofLeanS` 0.4 and `koofRaise` 0.2, halved as read (`HookView`).
+            let (kf, ks, kr) = (0.2, 0.2, 0.1);
+            if up {
+                self.lean_to[2] = self.lean[2] + kr * k;
+            }
+            if down {
+                self.lean_to[2] = self.lean[2] - kr * k;
+            }
+            if fwd {
+                self.lean_to[0] = self.lean[0] + kf * 2.0 * k;
+            }
+            if back {
+                self.lean_to[0] = self.lean[0] - kf * 2.0 * k;
+            }
+            if left {
+                self.lean_to[1] = self.lean[1] + ks * 2.0 * k;
+            }
+            if right {
+                self.lean_to[1] = self.lean[1] - ks * 2.0 * k;
+            }
+        }
+        let [_, _, _, side_max, f_max, f_min, r_max, r_min] = LIMITS_6DOF;
+        self.lean_to[0] = self.lean_to[0].clamp(f_min, f_max);
+        self.lean_to[1] = self.lean_to[1].clamp(-side_max, side_max);
+        self.lean_to[2] = self.lean_to[2].clamp(r_min, r_max);
+        for (j, kv) in [0.2, 0.2, 0.1].into_iter().enumerate() {
+            let step = kv * dt * 1000.0 / 150.0;
+            self.lean[j] += (self.lean_to[j] - self.lean[j]).clamp(-step, step);
+        }
+    }
+
+    /// The eye's offset in the aircraft from the cockpit's camera point (`moveHead`,
+    /// `addNeck`): the neck swung on the spine by the leans and raise, the face 5.5 cm ahead
+    /// of the neck along the look.
+    fn head_offset(&self) -> glam::Vec3 {
+        let [spine, face, off_x, ..] = LIMITS_6DOF;
+        let neck = |lf: f64, ls: f64, r: f64| {
+            let l = spine + r;
+            DVec3::new(l * lf.sin(), l * ls.sin(), l * lf.cos() * ls.cos())
+        };
+        let n0 = neck(LEAN_DEFAULT, 0.0, 0.0);
+        let n = neck(self.lean[0], self.lean[1], self.lean[2]);
+        let _ = off_x;
+        let (az, tan) = (self.head.0, self.head.1);
+        let look = DVec3::new(tan.cos() * az.cos(), tan.cos() * az.sin(), tan.sin());
+        ((n - n0) + (look - DVec3::X) * face).as_vec3()
+    }
+
     /// Turns the head toward its keyboard target at `HookView.koofSpeed` (6°/30 ms, 200°/s).
     fn turn_head(&mut self, dt: f64) {
         let Some((az, tan)) = self.head_to else {
@@ -5873,6 +5960,7 @@ impl Game {
         {
             let dt = self.last.elapsed().as_secs_f64().min(0.1);
             self.turn_head(dt);
+            self.move_head(dt);
         }
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f64().min(0.25) * self.time_scale;
@@ -5925,6 +6013,23 @@ impl Game {
                 let Ok(t) = t.trim().parse::<f64>() else {
                     continue;
                 };
+                // Commands sent by name: `cmd:Head_LEANL` (held half a second).
+                if let Some(c) = name.trim().strip_prefix("cmd:") {
+                    let c: &'static str = bindings::CMDS
+                        .iter()
+                        .find(|x| x.name == c)
+                        .map_or("", |x| x.name);
+                    for (at, down) in [(t, true), (t + 0.5, false)] {
+                        if self.clock >= at && self.clock - dt < at {
+                            if c.starts_with("Head_") {
+                                self.head_move_key(c, down);
+                            } else if !c.is_empty() {
+                                self.snap_key(c, down);
+                            }
+                        }
+                    }
+                    continue;
+                }
                 let code = bindings::key_from_debug(name.trim());
                 if self.clock >= t && self.clock - dt < t {
                     if let Some(code) = code {
@@ -6498,6 +6603,7 @@ impl Game {
         self.record_frame();
         let order_lines = self.order_lines();
         // The look camera's target; it falls back to the plain view once the target is gone.
+        let head_off = self.head_offset();
         let look_at = self.look_target();
         if look_at.is_none() {
             self.look = None;
@@ -6534,7 +6640,7 @@ impl Game {
             }
         });
         let focus = focus.unwrap_or(s);
-        // `cockpitUp`: the head raised to the `CAMERAUP` hook.
+        // `cockpitUp`: the head raised to the `CAMERAUP` hook; the head's leans.
         let head_up = self.head_up;
         let cam = self
             .cockpit_state
@@ -6542,7 +6648,7 @@ impl Game {
             .map(|c| match c.up {
                 Some(u) if head_up => u,
                 _ => c.eye,
-            })
+            } + head_off)
             .filter(|_| {
                 self.in_cockpit
                     && self.orbit.is_none()
@@ -7379,11 +7485,21 @@ impl ApplicationHandler for Game {
             WindowEvent::KeyboardInput { event, .. } => {
                 // Snap mode: the snap views' keys first (`HookKeys`).
                 if let PhysicalKey::Code(c) = event.physical_key {
-                    if let Some(name) = self.bind.snap_of(c) {
-                        if (!self.pan_view || name == "SnapPanSwitch") && !event.repeat {
-                            self.snap_key(name, event.state == ElementState::Pressed);
+                    let down = event.state == ElementState::Pressed;
+                    match self.bind.named_of(c) {
+                        Some(("HeadMove", name)) => {
+                            if !event.repeat {
+                                self.head_move_key(name, down);
+                            }
                             return;
                         }
+                        Some((_, name)) if !self.pan_view || name == "SnapPanSwitch" => {
+                            if !event.repeat {
+                                self.snap_key(name, down);
+                            }
+                            return;
+                        }
+                        _ => {}
                     }
                 }
                 // The key pressed stands for its command's canonical key (bindings.rs).
@@ -9615,6 +9731,9 @@ fn main() {
         pan_view: true,
         snaps: (0, 0, 0, 0),
         head_to: None,
+        head_keys: [false; 6],
+        lean: [LEAN_DEFAULT, 0.0, 0.0],
+        lean_to: [LEAN_DEFAULT, 0.0, 0.0],
         auto_autopilot: setup::Setup::load(&menu::data_dir()).auto_autopilot,
         status_panel: args.status_panel,
         g_blink: (0, 0.0),

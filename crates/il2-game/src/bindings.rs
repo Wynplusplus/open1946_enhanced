@@ -50,11 +50,18 @@ macro_rules! cmd {
 }
 
 /// The key groups in screen order, with the section label keys of `i18n/controls`.
-pub const ENVS: [(&str, &str); 8] = [
+/// Groups whose commands go by name, not by a canonical key (their keys may be shared with
+/// other groups').
+pub fn is_named(env: &str) -> bool {
+    env == "SnapView" || env == "HeadMove"
+}
+
+pub const ENVS: [(&str, &str); 9] = [
     ("pilot", "pilot"),
     ("aircraftView", "aircraftView"),
     ("SnapView", "SnapView"),
     ("PanView", "PanView"),
+    ("HeadMove", "HeadMove"),
     ("misc", "misc"),
     ("orders", "orders"),
     ("timeCompression", "timeCompression"),
@@ -180,6 +187,14 @@ pub const CMDS: &[Cmd] = &[
     cmd!("PanView", "PanRight3", Numpad3),
     // The snap views ("SnapView"): in their own table (`Bindings::snap_of`), used in snap
     // mode; their canonical key is never sent.
+    // The head moves ("HeadMove"), also by name.
+    cmd!("HeadMove", "Head_UP", Meta, []),
+    cmd!("HeadMove", "Head_DOWN", Meta, []),
+    cmd!("HeadMove", "Head_LEANF", Meta, []),
+    cmd!("HeadMove", "Head_LEANB", Meta, []),
+    cmd!("HeadMove", "Head_LEANR", Meta, []),
+    cmd!("HeadMove", "Head_LEANL", Meta, []),
+    cmd!("HeadMove", "Head_RET_TO_DEF", Meta, []),
     cmd!("SnapView", "SnapPanSwitch", Meta, []),
     cmd!("SnapView", "Snap_0_0", Meta, [Numpad8]),
     cmd!("SnapView", "Snap_0_1", Meta, []),
@@ -447,7 +462,7 @@ impl Bindings {
         self.map.clear();
         self.snap.clear();
         for (i, ks) in self.keys.iter().enumerate() {
-            let m = if CMDS[i].env == "SnapView" {
+            let m = if is_named(CMDS[i].env) {
                 &mut self.snap
             } else {
                 &mut self.map
@@ -458,9 +473,17 @@ impl Bindings {
         }
     }
 
+    /// The command sent by name that `k` is bound to (snap views, head moves): its group and
+    /// name.
+    pub fn named_of(&self, k: KeyCode) -> Option<(&'static str, &'static str)> {
+        self.snap.get(&k).map(|&i| (CMDS[i].env, CMDS[i].name))
+    }
+
     /// The snap view command `k` is bound to (`SnapPanSwitch` and `Snap_…`).
     pub fn snap_of(&self, k: KeyCode) -> Option<&'static str> {
-        self.snap.get(&k).map(|&i| CMDS[i].name)
+        self.named_of(k)
+            .filter(|(e, _)| *e == "SnapView")
+            .map(|(_, n)| n)
     }
 
     /// The canonical key of the command `k` is bound to; Escape is always itself.
@@ -483,7 +506,7 @@ impl Bindings {
         if self.keys[i].contains(&k) {
             self.keys[i] = vec![k];
         } else {
-            let other = if CMDS[i].env == "SnapView" {
+            let other = if is_named(CMDS[i].env) {
                 self.snap.get(&k).copied()
             } else {
                 self.command_of(k)
@@ -595,7 +618,7 @@ mod tests {
         let mut b = Bindings::default();
         // Every canonical key is unique, and the defaults translate to themselves.
         for (i, c) in CMDS.iter().enumerate() {
-            if c.env == "SnapView" {
+            if is_named(c.env) {
                 for k in c.defaults {
                     assert_eq!(b.snap_of(*k), Some(c.name));
                 }
@@ -604,7 +627,7 @@ mod tests {
             assert!(
                 CMDS[..i]
                     .iter()
-                    .all(|d| d.env == "SnapView" || d.canon != c.canon),
+                    .all(|d| is_named(d.env) || d.canon != c.canon),
                 "{}",
                 c.name
             );

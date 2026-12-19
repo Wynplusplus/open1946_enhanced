@@ -121,6 +121,27 @@ views. `SnapPanSwitch` (unbound in OpenIL2; F9 in the original, where OpenIL2 ha
   original also turns the gunner's and the outside view.
 - **Mouse look:** moving the mouse takes the head from the keys' target.
 
+## Head moves (`HookKeys` "HeadMove", `HookPilot` 6DoF)
+- **Limits:** the pilot's head is a neck on a spine. The cockpit's `limits6DoF` give the spine
+  length, face length, spine offset forward, lean to the side, lean forward / back, and raise
+  up / down. The default is 0.7, 0.055, −0.07, 0.11, 0.12, −0.11, 0.03, −0.03 (m, rad); some
+  cockpits give their own, and OpenIL2 uses the default.
+- **Geometry:**
+  - Upright, the lean forward is `asin(offset/spine)`. The neck sits a face length behind
+    the camera point, and the spine's foot below and behind the neck.
+  - Leans and raise swing the neck: `spine foot + (L·sin lf, L·sin ls, L·cos lf·cos ls)`,
+    with `L` the spine plus the raise.
+  - The eye is a face length from the neck along the look.
+- **Keys** `Head_UP`, `Head_DOWN`, `Head_LEANF`, `Head_LEANB`, `Head_LEANR`, `Head_LEANL`
+  (unbound):
+  - While held, they move the target by `koof · dt/400 ms`. Leans use twice their factor;
+    `koofLeanF` and `koofLeanS` are 0.4 and `koofRaise` 0.2, halved as read from the config.
+  - Targets are held within the limits; the original's rubber band lets them stretch 5 cm
+    past, OpenIL2 stops at the limit.
+  - The head follows at `koof · dt/150 ms`.
+  - Not while aiming.
+- **`Head_RET_TO_DEF`:** returns the leans and the look to the defaults.
+
 ## Speed bar (`HUD.renderSpeed`, `showPositionHint`)
 - **What it shows:** the player's heading, altitude and indicated airspeed, bottom left, 5 px
   from the edges, one line each with the heading lowest. Font: the HUD's (`TTFont.font[1]`,
