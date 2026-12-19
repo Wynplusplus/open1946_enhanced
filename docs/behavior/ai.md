@@ -108,9 +108,37 @@ the numbers come from the `TRIGGERS` line after the waypoint, `formats/mission.m
 - Pairs and lines take off on their own heading: no runway queue and no hold, no 8 s wait
   before asking (the clearance still needs nobody of ours nearer a point 60 m ahead), no
   centre-line steering, and the climb-out ends as with bombs aboard (×1.7).
-- `TAKEOFF_001` is the ordinary take-off. `_004` lines up like `_003` at its parking place and
-  taxis to the runway, `_005` taxis from the runway's queue; OpenIL2 doesn't taxi (the
-  runtime's taxi paths are not ported), so both take the runway's queue.
+- `TAKEOFF_001` is the ordinary take-off. `_004` lines up like `_003` at its parking place;
+  `_005` stands in the runway's queue (or at a parked aircraft's place, below). Both then taxi
+  out (below) and take off on their own heading like a pair.
+- **Parked starts** (`spawnN` in the flight's section, `Aircraft.load` and
+  `AirportStatic.setStationaryPlaneTakeoff`): the place names a parked aircraft of
+  `[NStationary]` (class `vehicles.planes.Plane…`); the aircraft starts at its position and
+  heading and the parked one is taken away. OpenIL2 does this for the taxiing take-offs
+  (`_004`, `_005`), player included, which it can drive from there; other take-offs keep their
+  runway places and leave the parked aircraft.
+
+**Taxiing out** (maneuver 102, pushed after the engines start, for `_004` and `_005`):
+- **The path:** a point three collision radii (`collisionR`, OpenIL2: half the larger of span
+  and length) ahead of the aircraft, then the flight's taxi waypoints: the run of `_004`/`_005`
+  waypoints from the first (`_005`) or second (`_004`, which stands on the first), each but
+  the last moved by up to 1 m either way at random.
+- **Waiting:** an aircraft starts after `5 + 8·place` s of the maneuver clock (which runs at a
+  quarter of real time, as for the take-off wait). Before it is off its first point a wingman
+  also waits while the aircraft before it in the flight stands within 80 m and not well ahead
+  (the direction to it more than ~45° off the nose), or moves slower than 5 m/s.
+- **Moving** (the runtime sets position and heading itself, not the flight model): speed
+  `3 + 0.1·(distance − 2 radii)` m/s to the point made for, kept within 2–7 m/s (2 when the
+  error is more than 15°), changing by 2 m/s². The heading error to the point (less half the
+  leg's direction, so corners are cut) feeds a turn rate built up at `2·error/radius` per
+  second and capped at the error, applied as 0.01·rate rad/s; rudder −0.05·error.
+- **Stops:** a point counts as reached within `5 + 0.75·radius` m; while someone stands in the
+  way it stops (the runtime's `isTaxingCollisionDanger`; OpenIL2: anybody, the player too,
+  in a lane as wide as 0.6 of the two radii and up to 20 m past touching).
+- **The end:** at the last point the aircraft turns to face the first waypoint after the taxi
+  points, brakes on, and takes off from there on its own heading (like a pair; when the
+  flight's route has nothing after the taxi points the runtime parks it, which OpenIL2
+  doesn't).
 - The player's place in a pair or line is the one its `playerNum` has.
 - Not used by the runtime: the trigger and ignore-altitude numbers.
 

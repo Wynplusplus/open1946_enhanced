@@ -973,17 +973,29 @@ pub fn takeoff_spot(
     Some((near.x as f64 - d * fx, near.y as f64 - d * fy, fy.atan2(fx)))
 }
 
+/// The parked aircraft a flight's `i`-th aircraft starts in place of (`spawnN`): only for the
+/// taxi-out take-offs (`TAKEOFF_004`, `_005`), which OpenIL2 can drive from there.
+pub fn static_start(
+    wing: &il2_formats::mission::Wing,
+    i: usize,
+) -> Option<&(String, f64, f64, f64)> {
+    let w0 = wing.waypoints.first()?;
+    if !w0.kind.starts_with("TAKEOFF") || !matches!(w0.subtype(), 4 | 5) {
+        return None;
+    }
+    wing.spawns.get(i)?.as_ref()
+}
+
 /// Where a flight's `i`-th aircraft stands for a pair or line take-off (`TAKEOFF_002`,
-/// `_003`; `Wing.setonpair`, `setonline`): the leader on the first waypoint facing the second,
+/// `_003`, and `_004`, which lines up the same way at its parking place before taxiing out;
+/// `Wing.setonpair`, `setonline`): the leader on the first waypoint facing the second,
 /// the others by the take-off spacing (the `TRIGGERS` line's third number, metres). Pairs: the
 /// second to the right, the third behind the leader, the fourth behind the second (diagonal
 /// `√2·spacing`); lines: each one `spacing` further to the right. `None` for other take-offs.
 pub fn formed_takeoff(way: &[il2_formats::mission::Waypoint], i: usize) -> Option<(f64, f64, f64)> {
     let w0 = way.first()?;
     let kind = w0.subtype();
-    // `_004` lines up the same way at its parking place and taxis out, which OpenIL2 doesn't:
-    // it takes the runway's queue.
-    if !(2..=3).contains(&kind) {
+    if !(2..=4).contains(&kind) {
         return None;
     }
     let heading = way

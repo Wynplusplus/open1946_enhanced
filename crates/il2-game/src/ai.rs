@@ -106,13 +106,29 @@ pub struct AiPilot {
     pub to_cleared: bool,
     /// Bombs aboard: the climb-out ends later (factor 1.7).
     pub to_heavy: bool,
-    /// A pair or line take-off (`TAKEOFF_002`, `_003`): off its own heading, without the 8 s
+    /// A pair or line take-off (`TAKEOFF_002` … `_004`, and `_005` after its taxi): off its own heading, without the 8 s
     /// wait, the runway queue or the centre-line steering, climb-out as with bombs.
     pub formed: bool,
     /// The take-off waits until this much mission time has passed (the `TRIGGERS` delay).
     pub delay: f64,
     /// Mission time since the pilot began, s.
     pub clock: f64,
+    /// Taxiing out (`TAKEOFF_004`, `_005`; the runtime's maneuver 102): the mission's taxi
+    /// points, the path built from them, the point made for, and its state (0 not yet, 1
+    /// waiting its turn, 2 rolling, 3 done).
+    pub taxi_way: Vec<glam::DVec2>,
+    /// Where to face at the end of the taxi (the first waypoint after the taxi points).
+    pub taxi_face: Option<glam::DVec2>,
+    taxi: Vec<glam::DVec2>,
+    tcur: usize,
+    pub taxi_state: u8,
+    /// Set by the caller: someone is in the way, or the leader hasn't moved off yet.
+    pub taxi_hold: bool,
+    /// Collision radius (m) and height over the ground while taxiing.
+    pub taxi_r: f64,
+    taxi_h: f64,
+    taxi_wo: f64,
+    taxi_v: f64,
     /// Pitch rate of the last step (for its change).
     to_wy: f64,
     rng: u64,
@@ -261,6 +277,16 @@ impl AiPilot {
             formed: false,
             delay: 0.0,
             clock: 0.0,
+            taxi_way: Vec::new(),
+            taxi_face: None,
+            taxi: Vec::new(),
+            tcur: 0,
+            taxi_state: 0,
+            taxi_hold: false,
+            taxi_r: 6.0,
+            taxi_h: 0.0,
+            taxi_wo: 0.0,
+            taxi_v: 0.0,
             to_heavy: false,
             to_wy: 0.0,
             rng: 0x9e37_79b9_7f4a_7c15 ^ ((index as u64 + 1) * 0x2545_f491),
@@ -327,6 +353,39 @@ impl AiPilot {
             if (self.to_t > 1.0 && self.per_tick(0.05, dt)) || self.to_t > wait {
                 self.to_engine = Some(0);
             }
+            return self.ct;
+        }
+        // Taxiing out first (`push(102)` after the engines): each aircraft waits 5 + 8·place s
+        // of the maneuver clock, then rolls along the taxi points (`taxi_step`, on rails).
+        if !self.taxi_way.is_empty() && self.taxi_state < 3 {
+            if self.taxi_state == 0 {
+                self.taxi_state = 1;
+                self.to_t = 0.0;
+            }
+            if self.taxi_state == 1 && self.to_t >= 5.0 + 8.0 * self.index as f64 {
+                // The path: a point 3 radii ahead, then the taxi points, the inner ones moved
+                // up to 1 m at random.
+                let fwd = (s.ori * DVec3::X).truncate().normalize_or(glam::DVec2::X);
+                let mut path = vec![s.pos.truncate() + fwd * 3.0 * self.taxi_r];
+                let n = self.taxi_way.len();
+                for k in 0..n {
+                    let j = if k + 1 < n {
+                        glam::DVec2::new(self.rnd(-1.0, 1.0), self.rnd(-1.0, 1.0))
+                    } else {
+                        glam::DVec2::ZERO
+                    };
+                    path.push(self.taxi_way[k] + j);
+                }
+                self.taxi = path;
+                self.tcur = 0;
+                // Its height over the ground: taken at the first rolling step.
+                self.taxi_h = f64::NAN;
+                self.taxi_wo = 0.0;
+                self.taxi_v = 0.0;
+                self.taxi_state = 2;
+                self.rail = true;
+            }
+            self.ct.brakes = if self.taxi_state == 2 { 0.0 } else { 1.0 };
             return self.ct;
         }
         // Engines turning: hold until 8 s (of the maneuver clock) have passed, then ask; a pair
@@ -840,7 +899,89 @@ impl AiPilot {
     /// 2 × VminFLAPS before point 6 and 1.2 × VminFLAPS (at least 14 m/s) after, and the
     /// attitude eases towards the flight path, nose 4° up plus 0.7° per m under 20 m, banked
     /// towards the line.
+    /// The taxi point being made for (0: not yet off the first).
+    pub fn taxi_leg(&self) -> usize {
+        self.tcur
+    }
+
+    /// The runtime's taxi (maneuver 102), moving the aircraft itself: towards the point made
+    /// for at `3 + 0.1·(distance − 2 radii)` m/s (2–7 m/s, 2 in turns past 15°), changing speed
+    /// by 2 m/s², turning at up to 0.01·error (degrees) rad/s; a point counts as reached within
+    /// `5 + 0.75·radius` m. Stopped while held. At the end it faces the first waypoint after the
+    /// taxi points and goes back to the take-off (docs/behavior/ai.md, "Taxiing out").
+    fn taxi_step(&mut self, s: &mut Sim, ground: f64, dt: f64) {
+        let Some(&target) = self.taxi.get(self.tcur) else {
+            return;
+        };
+        if self.taxi_h.is_nan() {
+            self.taxi_h = s.pos.z - ground;
+        }
+        let pos = s.pos.truncate();
+        let r = self.taxi_r.max(1.0);
+        let d = pos.distance(target);
+        let mut want = (3.0 + 0.1 * (d - 2.0 * r)).clamp(2.0, 7.0);
+        if d < 5.0 + 0.75 * r {
+            want = 0.01;
+            self.tcur += 1;
+            if self.tcur >= self.taxi.len() {
+                // Done: brakes on, facing on, back to the take-off off its own line.
+                let fwd = (s.ori * DVec3::X).truncate();
+                let face = self
+                    .taxi_face
+                    .map(|f| f - pos)
+                    .filter(|f| f.length() > 1.0)
+                    .unwrap_or(fwd);
+                self.taxi_state = 3;
+                self.rail = false;
+                self.formed = true;
+                self.to_t = 0.0;
+                self.to_line = Some((pos, face.y.atan2(face.x)));
+                s.vel = DVec3::ZERO;
+                return;
+            }
+        } else if self.taxi_hold {
+            want = 0.01;
+        }
+        // The leg's direction takes off half a unit: corners are cut a little.
+        let prev = if self.tcur > 0 {
+            self.taxi[self.tcur - 1]
+        } else {
+            pos
+        };
+        let leg = (target - prev).normalize_or_zero() * 0.5;
+        let to = (target - pos).normalize_or_zero() - leg;
+        let fwd = (s.ori * DVec3::X).truncate().normalize_or(glam::DVec2::X);
+        let mut err = fwd.perp_dot(to).atan2(fwd.dot(to)).to_degrees();
+        self.taxi_wo += 2.0 * err * dt / r;
+        if want < 0.1 {
+            self.taxi_wo *= 0.95;
+        }
+        err = err.clamp(-20.0, 20.0);
+        if (err <= 0.0 && self.taxi_wo < err) || (err > 0.0 && self.taxi_wo > err) {
+            self.taxi_wo = err;
+        }
+        if want > 2.0 && err.abs() > 15.0 {
+            want = 2.0;
+        }
+        let yaw_rate = 0.01 * self.taxi_wo;
+        self.taxi_v += 2.0 * dt * if want > self.taxi_v { 1.0 } else { -1.0 };
+        self.taxi_v = self.taxi_v.max(0.0);
+        s.ori = (DQuat::from_rotation_z(yaw_rate * dt) * s.ori).normalize();
+        let f = (s.ori * DVec3::X).truncate().normalize_or(glam::DVec2::X);
+        let v = f * self.taxi_v;
+        s.vel = DVec3::new(v.x, v.y, 0.0);
+        s.pos.x += v.x * dt;
+        s.pos.y += v.y * dt;
+        s.pos.z = ground + self.taxi_h;
+        s.w = DVec3::new(0.0, 0.0, yaw_rate);
+        self.ct.rudder = (-err * 0.05).clamp(-1.0, 1.0);
+        self.ct.brakes = 0.0;
+    }
+
     pub fn rail_step(&mut self, s: &mut Sim, ground: f64, dt: f64) {
+        if self.phase == Phase::Start {
+            return self.taxi_step(s, ground, dt);
+        }
         let last = self.circuit.len() - 1;
         let po = self.circuit[self.lcur].pos - DVec3::new(0.0, 0.0, 3.0);
         let pc = self.circuit[self.lcur.saturating_sub(1)].pos;

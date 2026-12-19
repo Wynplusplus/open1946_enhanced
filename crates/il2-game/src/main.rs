@@ -9621,6 +9621,13 @@ fn main() {
                     unit: unit as usize,
                     fallback: DVec3::new(w0.x, w0.y, 500.0),
                 }
+            } else if let Some(&(_, x, y, yaw)) = world::static_start(wing, m.player_num as usize) {
+                // At the parked aircraft's place it starts in, to taxi out yourself.
+                Start::Takeoff {
+                    x,
+                    y,
+                    heading: -yaw.to_radians(),
+                }
             } else if let Some((x, y, heading)) =
                 world::formed_takeoff(&wing.waypoints, m.player_num as usize)
             {

@@ -25,7 +25,17 @@ pub fn add_mission(
     let mut skipped = Vec::new();
     let mut parked: std::collections::HashMap<String, Option<crate::world::Parked>> =
         Default::default();
+    // Parked aircraft a flight starts in place of are taken away (`setStationaryPlaneTakeoff`).
+    let taken: std::collections::HashSet<&str> = m
+        .wings
+        .iter()
+        .flat_map(|w| (0..w.planes as usize).filter_map(move |i| crate::world::static_start(w, i)))
+        .map(|(n, ..)| n.as_str())
+        .collect();
     for s in &m.stationary {
+        if taken.contains(s.name.as_str()) {
+            continue;
+        }
         let Some((kind, short)) = s.class.split_once('$') else {
             continue;
         };

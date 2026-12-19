@@ -73,6 +73,9 @@ pub struct Wing {
     pub skins: [Option<String>; 4],
     /// The crews have parachutes (`Parachute`, 1 by default): they can bail out.
     pub parachute: bool,
+    /// Per plane, a parked aircraft of `[NStationary]` it starts in place of (`spawn0`…; the
+    /// runtime's `spawnLocSingleCoop`): the static's name, x, y and yaw (degrees clockwise).
+    pub spawns: [Option<(String, f64, f64, f64)>; 4],
 }
 
 /// A mission objective (`[Target]`): `type importance timed minutes pct·10+flag x y radius _ name`.
@@ -213,6 +216,7 @@ impl Mission {
         let f = SectFile::parse(data);
         let main = f.section_ci("MAIN");
         let get = |k: &str| main.and_then(|s| s.get_ci(k)).map(str::trim);
+        let stationary = placed(&f, "NStationary");
         let wings = f
             .section_ci("Wing")
             .map(|s| s.entries.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>())
@@ -277,7 +281,16 @@ impl Mission {
                         .map(|v| v.trim().to_owned())
                         .filter(|v| !v.is_empty())
                 });
+                // `spawnN`: only a static aircraft of `vehicles.planes.Plane…` counts.
+                let spawns = std::array::from_fn(|i| {
+                    let name = s.get_ci(&format!("spawn{i}"))?.trim();
+                    stationary
+                        .iter()
+                        .find(|p| p.name == name && p.class.starts_with("vehicles.planes.Plane"))
+                        .map(|p| (p.name.clone(), p.x, p.y, p.yaw))
+                });
                 Some(Wing {
+                    spawns,
                     skills,
                     skins,
                     parachute: num("Parachute", 1.0) != 0.0,
@@ -315,7 +328,7 @@ impl Mission {
                         .collect()
                 })
                 .unwrap_or_default(),
-            stationary: placed(&f, "NStationary"),
+            stationary,
             buildings: placed(&f, "Buildings"),
             map: get("MAP").unwrap_or_default().to_owned(),
             time_hours: get("TIME").and_then(atof).map_or(12.0, f64::from),

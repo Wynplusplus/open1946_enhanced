@@ -2851,6 +2851,56 @@ impl Traffic {
         if player.3 {
             friends.push((0, player.0, player.2));
         }
+        // Taxiing out: held while someone stands in the way ahead, and a wingman not yet off
+        // its first point waits for the aircraft before it to be ahead and rolling (maneuver
+        // 102).
+        let snapshot: Vec<(DVec3, DVec3, f64, String, usize, bool)> = self
+            .planes
+            .iter()
+            .map(|q| {
+                (
+                    q.sim.pos,
+                    q.sim.vel,
+                    q.pilot.taxi_r,
+                    q.wing.clone(),
+                    q.slot,
+                    q.removed,
+                )
+            })
+            .collect();
+        for (k, p) in self.planes.iter_mut().enumerate() {
+            if p.pilot.taxi_state != 2 {
+                continue;
+            }
+            let me = p.sim.pos;
+            let fwd = (p.sim.ori * DVec3::X).truncate().normalize_or_zero();
+            // In the way: in a lane as wide as the two wings, up to 20 m past touching.
+            let r = p.pilot.taxi_r;
+            let blocks = |d: glam::DVec2, or: f64| {
+                let along = fwd.dot(d);
+                along > 0.0 && along < r + or + 20.0 && fwd.perp_dot(d).abs() < 0.6 * (r + or)
+            };
+            let mut hold = snapshot
+                .iter()
+                .enumerate()
+                .any(|(j, o)| j != k && !o.5 && blocks((o.0 - me).truncate(), o.2))
+                || player.3 && blocks((player.0 - me).truncate(), 6.0);
+            if p.pilot.index > 0 && p.pilot.taxi_leg() == 0 {
+                let ahead = snapshot
+                    .iter()
+                    .filter(|o| o.3 == p.wing && o.4 < p.slot && !o.5)
+                    .max_by_key(|o| o.4);
+                if let Some(o) = ahead {
+                    let d = (o.0 - me).truncate();
+                    if (fwd.dot(d.normalize_or_zero()) < 0.7 && d.length() < 80.0)
+                        || o.1.length_squared() < 25.0
+                    {
+                        hold = true;
+                    }
+                }
+            }
+            p.pilot.taxi_hold = hold;
+        }
         let mut know_later: Vec<(String, String)> = Vec::new();
         let flights_n = members.len().max(1) as f64;
         for (n, p) in self.planes.iter_mut().enumerate() {
@@ -3613,7 +3663,7 @@ impl Traffic {
                     p.trace_t = 0.0;
                     let s = &p.sim;
                     eprintln!(
-                        "{} {:?} man {}/{:.0}s {:?} task {} lead {:?} tgt {:?} dng {:?}/{:.2} wp {} pos {:.0} {:.0} {:.0} agl {:.0} {:.0} km/h pitch {:+.1} bank {:+.0} aoa {:+.1} ct a{:+.2} e{:+.2} r{:+.2} t{:.2} fire {fire} oil {:.0} water {:.0} rad {:.2} player {:.0} m {} {}",
+                        "{} {:?} man {}/{:.0}s {:?} task {} lead {:?} tgt {:?} dng {:?}/{:.2} wp {} pos {:.0} {:.0} {:.0} agl {:.0} {:.0} km/h pitch {:+.1} bank {:+.0} aoa {:+.1} ct a{:+.2} e{:+.2} r{:+.2} t{:.2} fire {fire} oil {:.0} water {:.0} rad {:.2} player {:.0} m {} {} taxi {}/{}/{}",
                         p.name, p.pilot.phase, p.man.get_maneuver(), p.man.mn_time, p.man.stack(), p.man.task, p.man.leader, p.man.target, p.man.danger, p.man.danger_aggressiveness, p.pilot.cur, s.pos.x, s.pos.y, s.pos.z, s.pos.z - g, s.vel.length() * 3.6,
                         (s.ori * DVec3::X).z.asin().to_degrees(), s.bank_deg(), s.aoa,
                         s.ct.aileron, s.ct.elevator, s.ct.rudder, s.ct.throttle,
@@ -3621,7 +3671,8 @@ impl Traffic {
                         s.engines.first().map_or(0.0, |e| e.t_water),
                         s.engines.first().map_or(0.0, |e| e.radiator),
                         (player.0 - s.pos).length(), if player.3 { "flying" } else { "down" },
-                        p.airframe.messages.join(", ")
+                        p.airframe.messages.join(", "),
+                        p.pilot.taxi_state, p.pilot.taxi_leg(), p.pilot.taxi_hold
                     );
                 }
             }
@@ -4819,7 +4870,7 @@ impl Traffic {
             let Some(w0) = wing
                 .waypoints
                 .first()
-                .filter(|w| w.kind.starts_with("TAKEOFF") && !(2..=3).contains(&w.subtype()))
+                .filter(|w| w.kind.starts_with("TAKEOFF") && !(2..=4).contains(&w.subtype()))
             else {
                 continue;
             };
@@ -4839,6 +4890,10 @@ impl Traffic {
                 .or_insert_with(|| (glam::DVec2::new(x, y), heading, Vec::new()));
             let is_player = m.player_wing.as_deref() == Some(&wing.name);
             for i in 0..wing.planes as usize {
+                // Started at a parked aircraft's place: not in the queue.
+                if world::static_start(wing, i).is_some() {
+                    continue;
+                }
                 let k = self
                     .planes
                     .iter()
@@ -4896,6 +4951,44 @@ fn spawn(
         let sim = world::spawn_airborne(a.fm.clone(), field, 1000.0, 100.0);
         return (sim, AiPilot::new(way, 0, i, skill));
     };
+    // Taxiing out (`_004`, `_005`): the taxi points are the take-off waypoints of these kinds
+    // in a row (from the second for `_004`, which stands on the first), and the aircraft faces
+    // the waypoint after them at the end.
+    let taxi_kind = w0.subtype();
+    let (taxi_way, taxi_face) = if matches!(taxi_kind, 4 | 5) {
+        let from = if taxi_kind == 4 { 1 } else { 0 };
+        let pts: Vec<glam::DVec2> = way
+            .iter()
+            .skip(from)
+            .take_while(|w| matches!(w.subtype(), 4 | 5))
+            .map(|w| glam::DVec2::new(w.x, w.y))
+            .collect();
+        let face = way
+            .get(from + pts.len())
+            .map(|w| glam::DVec2::new(w.x, w.y));
+        (pts, face)
+    } else {
+        (Vec::new(), None)
+    };
+    let taxi_r = 0.5 * a.fm.wingspan.max(a.fm.length);
+    // Taxiing out from a parked aircraft's place (`spawnN`): stands there with its engines
+    // cold, the static taken away (`mission_objects`).
+    if let Some(&(_, x, y, yaw)) = world::static_start(wing, i) {
+        let heading = -yaw.to_radians();
+        let (h, pitch) = a.parked;
+        let mut sim = world::spawn_on_ground(a.fm.clone(), field, x, y, heading, h, pitch);
+        sim.set_engines_cold();
+        let delay = 60.0 * w0.extra(1);
+        let mut p = AiPilot::new(way, 0, i, skill);
+        p.phase = Phase::Start;
+        p.formed = true;
+        p.delay = delay;
+        p.taxi_way = taxi_way;
+        p.taxi_face = taxi_face;
+        p.taxi_r = taxi_r;
+        p.to_line = Some((glam::DVec2::new(x, y), heading));
+        return (sim, p);
+    }
     // Pair and line take-offs stand where the waypoint says, off their own heading.
     if let Some((x, y, heading)) = world::formed_takeoff(&way, i) {
         let (h, pitch) = a.parked;
@@ -4906,6 +4999,9 @@ fn spawn(
         p.phase = Phase::Start;
         p.formed = true;
         p.delay = delay;
+        p.taxi_way = taxi_way;
+        p.taxi_face = taxi_face;
+        p.taxi_r = taxi_r;
         p.to_line = Some((glam::DVec2::new(x, y), heading));
         return (sim, p);
     }
@@ -4934,6 +5030,9 @@ fn spawn(
             let mut p = AiPilot::new(way, 0, i, skill);
             p.phase = Phase::Start;
             p.delay = delay;
+            p.taxi_way = taxi_way;
+            p.taxi_face = taxi_face;
+            p.taxi_r = taxi_r;
             p.to_line = Some((glam::DVec2::new(x, y), heading));
             return (sim, p);
         }

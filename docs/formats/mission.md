@@ -95,7 +95,8 @@ the same after OpenIL2 writes it back (`il2_formats::mission_doc`, test
   builder's generic regiments are `r01` for red and `g01` for blue). Its section: `Planes`,
   `Skill` (or `Skill0`..`Skill3` where planes differ), `Class`, `Fuel`, `weapons` (`none`
   without a loadout), `StartTime` (minutes, when delayed), and the optional `OnlyAI`,
-  `Parachute 0`, `skinN`, `noseartN`, `pilotN`, `numberOnN 0`, `spawnN`.
+  `Parachute 0`, `skinN`, `noseartN`, `pilotN`, `numberOnN 0`, `spawnN` (the name of a
+  parked aircraft in `[NStationary]` the plane starts in place of; `behavior/ai.md`).
 - `[<flight>_Way]`: `KIND x y altitude speed [target index] &0|&1 [Fn]`. `TAKEOFF` and
   `LANDING` carry altitude and speed 0. The target is a flight and its waypoint index, or a
   column or object and 0; `&1` is radio silence, `Fn` a formation.
