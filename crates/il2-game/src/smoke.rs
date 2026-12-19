@@ -110,6 +110,13 @@ pub fn effect_files() -> Vec<String> {
         .filter(|s| !s.is_empty())
         .map(|s| format!("{DIR}{s}.eff"))
         .collect();
+    let all = Trails {
+        nav_lights: true,
+        landing_light: true,
+        show_smoke: true,
+        ..Trails::default()
+    };
+    v.extend(extras(&all).into_iter().map(|(_, f, _)| f.to_owned()));
     v.sort();
     v.dedup();
     v
@@ -124,6 +131,50 @@ pub struct Trails {
     /// the explosion and the fire and smoke emitters.
     pub crash_used: bool,
     pub crash: Option<(f64, Vec<u64>)>,
+    /// Navigation lights (`AS.bNavLightsOn`): flares on `_NavLight0..5`, red, red, green,
+    /// green, white, white.
+    pub nav_lights: bool,
+    /// Landing lights (`AS.bLandingLightOn`): wide white flares on `_LandingLight00..03`.
+    pub landing_light: bool,
+    /// Air-show smoke (`AS.bShowSmokesOn`): red from `_WingTipL`, green from `_WingTipR`.
+    pub show_smoke: bool,
+}
+
+/// The light and air-show effects: (kind, index, file, hook).
+fn extras(t: &Trails) -> Vec<((u8, u8, u8), &'static str, String)> {
+    let mut v = Vec::new();
+    if t.nav_lights {
+        for i in 0..6u8 {
+            let f = match i {
+                0 | 1 => "3DO/Effects/Fireworks/FlareRed.eff",
+                2 | 3 => "3DO/Effects/Fireworks/FlareGreen.eff",
+                _ => "3DO/Effects/Fireworks/FlareWhite.eff",
+            };
+            v.push(((3, i, 0), f, format!("_NavLight{i}")));
+        }
+    }
+    if t.landing_light {
+        for i in 0..4u8 {
+            v.push((
+                (4, i, 0),
+                "3DO/Effects/Fireworks/FlareWhiteWide.eff",
+                format!("_LandingLight0{i}"),
+            ));
+        }
+    }
+    if t.show_smoke {
+        v.push((
+            (5, 0, 0),
+            "3DO/Effects/Aircraft/AirShowRedTSPD.eff",
+            "_WingTipL".to_owned(),
+        ));
+        v.push((
+            (5, 1, 0),
+            "3DO/Effects/Aircraft/AirShowGreenTSPD.eff",
+            "_WingTipR".to_owned(),
+        ));
+    }
+    v
 }
 
 impl Trails {
@@ -187,6 +238,7 @@ impl Trails {
                 }
             }
         }
+        want.extend(extras(self));
         // Stop what is no longer wanted (or changed).
         self.live.retain(|k, (name, id)| {
             let keep = want.iter().any(|(wk, wn, _)| wk == k && wn == name);
@@ -204,7 +256,12 @@ impl Trails {
             match self.live.get(&k) {
                 Some(&(_, id)) => fx.follow(id, at, axis),
                 None => {
-                    if let Some(id) = fx.attach(&format!("{DIR}{name}.eff"), at, axis, 1.0) {
+                    let file = if name.starts_with("3DO/") {
+                        name.to_owned()
+                    } else {
+                        format!("{DIR}{name}.eff")
+                    };
+                    if let Some(id) = fx.attach(&file, at, axis, 1.0) {
                         self.live.insert(k, (name, id));
                     }
                 }

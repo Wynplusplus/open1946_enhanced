@@ -353,3 +353,20 @@ off, at the pilot's seat) it flies the surfaces each tick:
 with ω the body rates and v̂ the direction of flight. Losing the stabilizer-trim and autopilot
 control run to damage (`setControlsDamage(3)`) turns it off with "FailedAutopilot". The course
 autopilot that bomb sights steer through it (Norden PDI, Patin) is not ported.
+
+## Lights and air-show smoke (`toggleNavLights`, `toggleLandingLight`, `toggleSmokes`)
+The original binds these to Ctrl combinations, which OpenIL2 doesn't bind, so they have no
+default key.
+- **Navigation lights** (`AS.setNavLightsState`): a flare sprite on each `_NavLight0..5` hook
+  (`3DO/Effects/Fireworks/Flare{Red,Red,Green,Green,White,White}.eff`); the control log says
+  "NavigationLightsON"/"NavigationLightsOFF" when the aircraft has the hooks.
+- **Landing lights** (`AS.setLandingLightState`): `FlareWhiteWide.eff` on `_LandingLight00..03`,
+  with "LandingLightON"/"LandingLightOFF".
+- **Air-show smoke** (`AS.setAirShowState`): `AirShowRedTSPD.eff` from `_WingTipL` and
+  `AirShowGreenTSPD.eff` from `_WingTipR`, silently.
+- **AI aircraft** (`Maneuver.turnOnChristmasTree`/`turnOnCloudShine`): when the sun is more than
+  0.22 below the horizon (`ToSun.z < −0.22`), the navigation lights burn taking off and landing
+  and the landing lights landing; otherwise they're off.
+- Sprites stay on their hooks. Beyond `PerspCompensDist` metres a sprite grows by
+  `PerspCompensScale` × (distance / PerspCompensDist − 1), so the lights stay visible at range.
+  This is OpenIL2's reading of those keys; the original's renderer isn't available to check.

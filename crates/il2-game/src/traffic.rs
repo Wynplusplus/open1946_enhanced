@@ -2422,7 +2422,20 @@ impl Traffic {
 
     /// Smoke and fire trails of the AI aircraft's damaged systems.
     pub fn update_trails(&mut self, fx: &mut crate::particles::Effects) {
+        // `turnOnChristmasTree`/`turnOnCloudShine`: after dark (the sun more than 0.22 below
+        // the horizon) the navigation lights burn taking off and landing, the landing lights
+        // landing; they go off otherwise.
+        let night = self.light.to_sun.z < -0.22;
         for p in &mut self.planes {
+            use crate::ai::Phase;
+            let (nav, land) = match p.pilot.phase {
+                Phase::Start | Phase::Takeoff { .. } => (true, false),
+                Phase::Landing { .. } => (true, true),
+                _ => (false, false),
+            };
+            let alive = !p.sim.structure.destroyed && !p.removed;
+            p.trails.nav_lights = nav && night && alive;
+            p.trails.landing_light = land && night && alive;
             let a = &self.classes[p.class].assets;
             let wing: [bool; 4] = std::array::from_fn(|t| {
                 a.tank_chunks[t]

@@ -1780,6 +1780,15 @@ impl Renderer {
         for y in 0..h as usize {
             out.extend_from_slice(&data[y * row as usize..y * row as usize + w as usize * 4]);
         }
+        // Window surfaces are often BGRA: hand back RGBA.
+        if matches!(
+            self.config.format,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        ) {
+            for px in out.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+        }
         out
     }
 }

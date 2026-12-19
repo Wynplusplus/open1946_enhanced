@@ -3565,6 +3565,46 @@ impl Game {
         if self.time_key(code) {
             return false;
         }
+        if matches!(
+            code,
+            KeyCode::MediaSelect | KeyCode::MediaTrackPrevious | KeyCode::AudioVolumeMute
+        ) {
+            // `toggleNavLights`, `toggleLandingLight`, `toggleSmokes` (not while out of the
+            // aircraft or in playback). The log speaks only when there are lights to switch.
+            if self.playback.is_none() && !self.player_out && !self.sim.structure.destroyed {
+                let hooks = &self.assets.hook_frames;
+                let has = |p: &str| hooks.iter().any(|(h, _)| h.starts_with(p));
+                let t = &mut self.trails;
+                match code {
+                    KeyCode::MediaSelect => {
+                        let had = has("_NavLight");
+                        t.nav_lights = !t.nav_lights && had;
+                        if had || t.nav_lights {
+                            let on = t.nav_lights;
+                            self.log(if on {
+                                "NavigationLightsON"
+                            } else {
+                                "NavigationLightsOFF"
+                            });
+                        }
+                    }
+                    KeyCode::MediaTrackPrevious => {
+                        let had = has("_LandingLight0");
+                        t.landing_light = !t.landing_light && had;
+                        if had {
+                            let on = t.landing_light;
+                            self.log(if on {
+                                "LandingLightON"
+                            } else {
+                                "LandingLightOFF"
+                            });
+                        }
+                    }
+                    _ => t.show_smoke = !t.show_smoke,
+                }
+            }
+            return false;
+        }
         if code == KeyCode::LaunchMail {
             // `AIRCRAFT_STABILIZER`: bombers and aircraft with `CStabilizer` (single player;
             // the controls cut by damage take it away).

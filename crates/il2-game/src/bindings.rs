@@ -175,6 +175,10 @@ pub const CMDS: &[Cmd] = &[
     cmd!("misc", "autopilot", KeyA),
     // Bail out: the original's Ctrl E; OpenIL2 binds no combinations, so F12.
     cmd!("misc", "ejectPilot", F12),
+    // Lights and air-show smoke: the original's are Ctrl combinations, so unbound.
+    cmd!("misc", "toggleNavLights", MediaSelect, []),
+    cmd!("misc", "toggleLandingLight", MediaTrackPrevious, []),
+    cmd!("misc", "toggleSmokes", AudioVolumeMute, []),
     cmd!("orders", "activate", LaunchApp1, [Tab]),
     // Time compression: the original's [ ] ' P are OpenIL2's trims and canopy, so the keypad.
     cmd!("timeCompression", "timeSpeedUp", NumpadAdd),

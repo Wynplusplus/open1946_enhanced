@@ -32,6 +32,9 @@ pub struct EffectSpec {
     pub angle_speed: f64,
     /// Smoke-trail ribbons (`TSmokeTrailParams`): metres of travel per segment; 0 otherwise.
     pub segment: f64,
+    /// Sprites: beyond `PerspCompensDist` metres they shrink more slowly than perspective,
+    /// growing by `PerspCompensScale` of the distance ratio (OpenIL2's reading of the keys).
+    pub persp: (f64, f64),
 }
 
 /// Normalises a game path: backslashes, `..` and `.` components.
@@ -101,6 +104,7 @@ fn parse(text: &[u8], path: &str, loader: &mut Loader, mesh: &mut MeshData) -> O
             radius_period: 0.0,
             angle_speed: 0.0,
             segment: 0.0,
+            persp: (0.0, 0.0),
         }),
         "TAnimatedSpriteParams" => Some(EffectSpec {
             sprite: true,
@@ -119,6 +123,7 @@ fn parse(text: &[u8], path: &str, loader: &mut Loader, mesh: &mut MeshData) -> O
             radius_period: n("RadiusPeriod", 1.0),
             angle_speed: n("AngleSpeed", 0.0),
             segment: 0.0,
+            persp: (n("PerspCompensDist", 0.0), n("PerspCompensScale", 0.0)),
         }),
         // A ribbon behind the emitter: a point every `SegmentLen` metres of travel, each living
         // `LiveTime`, widening `Size` and fading `Color0` to `Color1` with its age; the trail
@@ -140,6 +145,7 @@ fn parse(text: &[u8], path: &str, loader: &mut Loader, mesh: &mut MeshData) -> O
             radius_period: 0.0,
             angle_speed: 0.0,
             segment: n("SegmentLen", 5.0).max(0.5),
+            persp: (0.0, 0.0),
         }),
         _ => None,
     }
@@ -351,6 +357,12 @@ impl Effects {
                 }
             }
             e.prev = e.pos;
+            // An attached sprite stays on its hook.
+            if s.sprite && e.id != 0 {
+                for p in &mut e.particles {
+                    p.pos = e.pos;
+                }
+            }
             e.particles.retain_mut(|p| {
                 p.age += dt;
                 // Quadratic air resistance, dv/dt = −k·v².
@@ -422,9 +434,18 @@ impl Effects {
                 } else {
                     (p.age / s.live.max(1e-3)).min(1.0)
                 };
-                let size = (s.size.0 + (s.size.1 - s.size.0) * t) * e.scale;
+                let mut size = (s.size.0 + (s.size.1 - s.size.0) * t) * e.scale;
                 let c = |i: usize| s.color.0[i] + (s.color.1[i] - s.color.0[i]) * t as f32;
-                let rel = (p.pos - eye).as_vec3();
+                // An attached sprite is drawn where its hook is now.
+                let at = if s.sprite && e.id != 0 { e.pos } else { p.pos };
+                let rel = (at - eye).as_vec3();
+                let (pd, ps) = s.persp;
+                if pd > 0.0 && ps > 0.0 {
+                    let d = f64::from(rel.length());
+                    if d > pd {
+                        size *= 1.0 + ps * (d / pd - 1.0);
+                    }
+                }
                 let to_cam = (-rel).normalize_or(Vec3::Z);
                 let spin = (s.angle_speed * p.age).to_radians() as f32;
                 let rot = glam::Quat::from_rotation_arc(Vec3::X, to_cam)
