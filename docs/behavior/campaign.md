@@ -492,7 +492,9 @@ on). The install's `[DGen]` section has `HistoricalRanks=1` and `CampaignLength=
   at Low leaves the sides' statics out (see "Statics in the mission"); not read by OpenIL2.
 - Not ported: `PromotionRate`, `MissionDistance`, `SlowFire`, `CampaignDifficulty`, `CampaignAI`, `CampaignMissions`, `OperationVictory`,
   `OperationDefeat`, `WarVictory`, `WarDefeat`, `NoActiveFrontline`, `NoAirfieldHighlight`,
-  `UseParkedPlanes`, `HistoricalRanks` (DGen's rank counts for replacements) and `UseParachutes`.
+  `UseParkedPlanes` and `UseParachutes`.
+- `HistoricalRanks` (the key anywhere on a line, whatever its value): the ranks of replacements
+  ("Roster" below).
 
 ## Front (dynamic campaigns)
 DGen moves the front by the theater's `[Schedule]`. Each line is a date and the day's points
@@ -548,8 +550,8 @@ allows:
 - The player flies as roster pilot 0. The flight's other places go to the next pilots in roster
   order.
 - Each member gets a sortie and its kills. A pilot whose aircraft was lost without bailing out,
-  or who was killed, is killed in action: they move to `archive.dat`, and a new rank-0 pilot from
-    the lists joins. One who bailed out returns, unless DGen's rules below say otherwise.
+  or who was killed, is killed in action: they move to `archive.dat`, and a new pilot from
+    the lists joins (see "Replacements" below for the rank). One who bailed out returns, unless DGen's rules below say otherwise.
 - As in DGen, a survivor whose aircraft was lost over enemy ground is missing in action, and
   a wounded pilot goes to hospital. Both leave the squadron for `archive.dat`; the player
   keeps their place and only gets the event. DGen's extra rule, which sends every third
@@ -604,6 +606,19 @@ The rest is DGen's (`DGen.exe`):
   - none of ranks 4–6.
 - A due pilot without room is transferred out. OpenIL2 never transfers the player, who simply
   stays at the rank.
+- Replacements fill the squadron to 16 one at a time, the ranks counted again over all its
+  pilots (the player too) before each:
+  - Once, when the squadron lacks a senior pilot, a rank-5 commander. With `HistoricalRanks`,
+    or outside the Soviet and German ladders, it lacks one with nobody of ranks 3–6. Otherwise
+    with nobody of ranks 4–6, or when the player is the only one, at rank 5 of ranks 5–6 or at
+    rank 4 of ranks 4–6.
+  - Then rank 4 while there are fewer than three leaders: ranks 2–6 with `HistoricalRanks` or
+    outside the Soviet and German ladders, ranks 3–6 otherwise.
+  - Then rank 0.
+
+  DGen first looks for each of these in `archive.dat` among the pilots back from hospital
+  (rank 6, 5 or 4 for the commander), and after taking one, recruits new pilots only. OpenIL2's
+  hospital pilots do not come back, so all replacements are new.
 
 OpenIL2 keeps each theater-and-side roster in `$XDG_DATA_HOME/openil2/dgen/<theater>_<red|blue>/`.
 The Roster screen lists it, with rank names from the country's `rank.properties`, and the pilots

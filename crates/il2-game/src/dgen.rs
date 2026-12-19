@@ -62,6 +62,8 @@ pub struct Options {
     pub max_flak: u32,
     /// `AirIntensity=Low|Medium|High`: 0, 1 (default) or 2; the size of the flights.
     pub air_intensity: u8,
+    /// `HistoricalRanks` (the key anywhere on a line): the ranks of replacement pilots.
+    pub historical_ranks: bool,
 }
 
 impl Default for Options {
@@ -72,6 +74,7 @@ impl Default for Options {
             random_flights: 2,
             max_flak: 10,
             air_intensity: 1,
+            historical_ranks: false,
         }
     }
 }
@@ -95,6 +98,9 @@ impl Options {
             }
             if l.contains("NoBadWeather") {
                 o.no_bad_weather = true;
+            }
+            if l.contains("HistoricalRanks") {
+                o.historical_ranks = true;
             }
             // `sscanf(line, "Key=%ld")`: the number right after the key at the line's start.
             let num = |key: &str| -> Option<i64> {
@@ -2425,6 +2431,7 @@ mod tests {
         assert_eq!(split_flight(3, 2), [4]);
         assert_eq!(split_flight(6, 2), [3, 3, 3]);
         assert_eq!(Options::parse("AirIntensity=High").air_intensity, 2);
+        assert!(Options::parse("HistoricalRanks=1").historical_ranks);
         assert_eq!(Options::default().air_intensity, 1);
     }
 
@@ -2435,6 +2442,7 @@ mod tests {
             o,
             Options {
                 length: 2,
+                historical_ranks: true,
                 ..Options::default()
             }
         );

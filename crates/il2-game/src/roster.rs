@@ -357,7 +357,9 @@ pub fn stay_behind(p: &Pilot, r: i64, fighter: bool) -> (bool, bool, bool, bool)
 /// Applies a flight to the roster (`pilots[0]` is the player; the flight's other places are
 /// flown by the next pilots in roster order), then DGen's sorties of the pilots who stayed
 /// behind, its awards and promotions. `fighter`: a fighter campaign; `ru_de`: the Soviet or
-/// German rank ladder; `country`: the campaign's two-letter country. Returns the pilots gone, for `archive.dat`, and the events to show.
+/// German rank ladder; `country`: the campaign's two-letter country; `historical`: DGen's
+/// `HistoricalRanks` (the ranks of replacements). Returns the pilots gone, for `archive.dat`,
+/// and the events to show.
 #[allow(clippy::too_many_arguments)]
 pub fn apply(
     pilots: &mut Vec<Pilot>,
@@ -368,6 +370,7 @@ pub fn apply(
     fighter: bool,
     ru_de: bool,
     country: &str,
+    historical: bool,
 ) -> (Vec<Pilot>, Vec<String>, u32) {
     let mut gone = Vec::new();
     let mut hospital = false;
@@ -497,12 +500,47 @@ pub fn apply(
     for i in lost_idx.into_iter().rev() {
         gone.push(pilots.remove(i));
     }
+    // Replacements: a commander when the squadron has no senior pilot, flight leaders while
+    // it has fewer than three, then rank 0 (one at a time, counting again each time).
+    let mut commander = true;
     while pilots.len() < SIZE {
-        let p = recruiter.recruit(rng, pilots);
+        let rank = replacement_rank(pilots, commander, ru_de, historical);
+        commander = false;
+        let mut p = recruiter.recruit(rng, pilots);
+        p.rank = rank;
         news.push(format!("{} {} joins the squadron", p.first, p.last));
         pilots.push(p);
     }
     (gone, news, skipped)
+}
+
+/// The rank of the next replacement (`docs/behavior/campaign.md`, "Roster"): 5 when
+/// `commander` may still come and the squadron lacks a senior pilot, 4 while it has fewer than
+/// three leaders, else 0. `pilots[0]` is the player.
+pub fn replacement_rank(pilots: &[Pilot], commander: bool, ru_de: bool, historical: bool) -> i32 {
+    let mut c = [0u32; 7];
+    for p in pilots {
+        c[p.rank.clamp(0, 6) as usize] += 1;
+    }
+    let player = pilots.first().map_or(0, |p| p.rank);
+    let lacks_commander = if !ru_de || historical {
+        c[3] + c[4] + c[5] + c[6] == 0
+    } else {
+        let (top, senior) = (c[5] + c[6], c[4] + c[5] + c[6]);
+        senior == 0 || (player == 5 && top == 1) || (player == 4 && senior == 1)
+    };
+    let lacks_leaders = if !ru_de || historical {
+        c[2] + c[3] + c[4] + c[5] + c[6] < 3
+    } else {
+        c[3] + c[4] + c[5] + c[6] < 3
+    };
+    if commander && lacks_commander {
+        5
+    } else if lacks_leaders {
+        4
+    } else {
+        0
+    }
 }
 
 /// One DGen sortie of a pilot who stayed behind, with draw `r`; true when the pilot is lost.
@@ -575,6 +613,7 @@ mod tests {
             true,
             true,
             "ru",
+            true,
         );
         // The flight's dead pilot is gone (pilots who stayed behind may be lost too).
         assert!(gone
@@ -650,6 +689,40 @@ mod tests {
     }
 
     #[test]
+    fn replacement_ranks() {
+        let with = |ranks: &[i32]| -> Vec<Pilot> {
+            ranks
+                .iter()
+                .map(|&rank| Pilot {
+                    rank,
+                    ..Default::default()
+                })
+                .collect()
+        };
+        // No senior pilot: a commander, then leaders up to three.
+        let mut p = with(&[1, 0, 0, 2]);
+        assert_eq!(replacement_rank(&p, true, true, false), 5);
+        p.push(Pilot {
+            rank: 5,
+            ..Default::default()
+        });
+        assert_eq!(replacement_rank(&p, false, true, false), 4);
+        p.extend(with(&[4]));
+        assert_eq!(replacement_rank(&p, false, true, false), 4);
+        p.extend(with(&[4]));
+        assert_eq!(replacement_rank(&p, false, true, false), 0);
+        // Historical ranks (and other ladders) count ranks 2 up as leaders, 3 up as senior.
+        let p = with(&[2, 2, 2, 0]);
+        assert_eq!(replacement_rank(&p, true, true, true), 5);
+        assert_eq!(replacement_rank(&p, false, true, true), 0);
+        assert_eq!(replacement_rank(&p, false, true, false), 4);
+        // The player as the only rank-4 pilot does not count as the squadron's senior.
+        let p = with(&[4, 3, 3, 3]);
+        assert_eq!(replacement_rank(&p, true, true, false), 5);
+        assert_eq!(replacement_rank(&p, true, true, true), 0);
+    }
+
+    #[test]
     fn hospital_stay() {
         let r = Recruiter {
             names: vec![("A".into(), "B".into())],
@@ -668,6 +741,7 @@ mod tests {
             true,
             true,
             "ru",
+            true,
         );
         assert!((1..=30).contains(&skipped));
         assert!(pilots[0]

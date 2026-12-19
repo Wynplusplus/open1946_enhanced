@@ -6168,6 +6168,7 @@ impl Menu {
             fighter,
             ru_de,
             &cc[..cc.len().min(2)],
+            crate::dgen::Options::read(&self.root).historical_ranks,
         );
         save_roster(
             &roster_dir(&theater, self.dynamic.red),
