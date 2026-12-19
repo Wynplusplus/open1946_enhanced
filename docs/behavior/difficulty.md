@@ -92,8 +92,9 @@ What the runtime does with each flag, and what OpenIL2 does so far:
   torpedo breaks up when faster than its `impactSpeed` (m/s), or when its entry angle is above
   `impactAngleMax`, below `impactAngleMin` (degrees) or within 8° of vertical; each value from
   the nearest class in its chain, 1 without one. AI aircraft get 20 % more room (minimum ×0.8,
-  maximum and speed ×1.2). (The player's "broken"/"failed entry" messages are not shown yet.)
-  Done.
+  maximum and speed ×1.2). The player's control log says "TorpedoBrokenOnEntryIntoWater" (too
+  fast) or "TorpedoFailedEntryIntoWater" (the angle); always, a running torpedo that meets a
+  target before it armed logs "TorpedoDidNotArm", and one that strikes "TorpedoHit". Done.
 - Realistic Pilot Vulnerability (every aircraft, read by the aircraft classes' `hitPilot`
   and `AircraftState`): on, a crew hit can also start bleeding (a further point of injury
   every 120/n s) and wound the pilot's arms (roll and pitch authority × 0.6) or legs (yaw

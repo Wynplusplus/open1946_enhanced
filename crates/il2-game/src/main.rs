@@ -5443,6 +5443,21 @@ impl Game {
             self.call_news.1.append(&mut news.targets);
             news.send(self.net.as_mut());
             self.combat.count_impacts(self.ground.as_ref());
+            let msgs = std::mem::take(
+                &mut *weapons::PLAYER_LOG
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()),
+            );
+            if self.playback.is_none() && self.hud_log_on {
+                for key in msgs {
+                    let text = self
+                        .hud_log
+                        .get(key)
+                        .cloned()
+                        .unwrap_or_else(|| key.to_owned());
+                    self.hud.log(0, text);
+                }
+            }
             if let Some(g) = self.ground.as_mut() {
                 ground_hits(&mut self.combat, g, &mut self.view);
                 // Ships running into bridges.

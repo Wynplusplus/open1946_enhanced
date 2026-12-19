@@ -994,6 +994,17 @@ pub struct Ballistics {
 pub static PLAYER_IMPACTS: std::sync::Mutex<Vec<(bool, DVec3, bool)>> =
     std::sync::Mutex::new(Vec::new());
 
+/// The player's weapon messages for the control log (`HUD.log` keys of `i18n/hud_log`).
+pub static PLAYER_LOG: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+fn player_log(p: &Projectile, key: &'static str) {
+    if p.owner == 0 {
+        if let Ok(mut v) = PLAYER_LOG.lock() {
+            v.push(key);
+        }
+    }
+}
+
 fn player_impact(p: &Projectile, at: DVec3, struck: bool) {
     if p.owner == 0 {
         if let Ok(mut v) = PLAYER_IMPACTS.lock() {
@@ -1159,11 +1170,16 @@ pub fn fly(
                 };
                 let speed = p.vel.length();
                 if speed > vmax {
+                    player_log(p, "TorpedoBrokenOnEntryIntoWater");
                     return true;
                 }
                 let sin = if speed > 0.001 { p.vel.z / speed } else { -1.0 };
                 let angle = sin.asin().abs().to_degrees();
-                angle > hi || sin < -0.99 || angle < lo
+                let failed = angle > hi || sin < -0.99 || angle < lo;
+                if failed {
+                    player_log(p, "TorpedoFailedEntryIntoWater");
+                }
+                failed
             });
             if broken {
                 projectiles.swap_remove(i);
@@ -1301,6 +1317,7 @@ pub fn run_torpedoes(
         let at = match hit {
             Some(c) if armed => Some(c),
             Some(_) => {
+                player_log(p, "TorpedoDidNotArm");
                 projectiles.swap_remove(i);
                 continue;
             }
@@ -1310,6 +1327,7 @@ pub fn run_torpedoes(
         if let Some(at) = at {
             if hit.is_some() {
                 player_impact(p, at, true);
+                player_log(p, "TorpedoHit");
             }
             let sp = p.spec.clone();
             let killed = objects.explode(at, sp.power, sp.radius.max(1.0), rng);
