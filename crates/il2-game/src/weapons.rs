@@ -1191,9 +1191,61 @@ pub struct Projectile {
     start: DVec3,
     /// Its strike was counted for the player's statistics.
     counted: bool,
+    /// Sent to the other pilots of a network game, or came from one.
+    pub shared: bool,
 }
 
 impl Projectile {
+    /// What the other pilots of a network game are sent of it.
+    pub fn spawn(&self) -> crate::track::OrdnanceSpawn {
+        crate::track::OrdnanceSpawn {
+            gun: self.spec.name.clone(),
+            pos: self.pos,
+            vel: self.vel.as_vec3(),
+            dir: self.dir.as_vec3(),
+            delay: self.delay as f32,
+            life: self.life as f32,
+        }
+    }
+
+    /// Another pilot's bomb or rocket, from what was sent of it (its owner unknown).
+    pub fn remote(spec: Arc<OrdnanceSpec>, o: &crate::track::OrdnanceSpawn) -> Projectile {
+        let dm = if spec.time_fire <= 0.0 {
+            0.0
+        } else if spec.guided {
+            (spec.mass - spec.mass_end) / spec.time_fire
+        } else if spec.rocket {
+            (spec.mass - spec.mass_end) / (spec.time_fire / 0.03)
+        } else {
+            0.0
+        };
+        let pos = o.pos;
+        Projectile {
+            owner: usize::MAX,
+            counted: false,
+            shared: true,
+            mass: spec.mass,
+            spec,
+            pos,
+            prev: pos,
+            vel: o.vel.as_dvec3(),
+            dir: o.dir.as_dvec3().normalize_or(DVec3::X),
+            rot_axis: DVec3::ZERO,
+            dm,
+            t: 0.0,
+            running: None,
+            guide: None,
+            gyro_set: 0.0,
+            gyro: 0.0,
+            turn: 0.0,
+            life: f64::from(o.life),
+            delay: f64::from(o.delay),
+            parked: false,
+            fuze: None,
+            start: pos,
+        }
+    }
+
     /// Whether this is a guided rocket bomb steered by aircraft `owner`.
     pub fn guided_by(&self, owner: usize) -> bool {
         self.guide.as_ref().is_some_and(|g| g.owner == owner)
@@ -1446,6 +1498,7 @@ pub fn release(
             out.push(Projectile {
                 owner: usize::MAX,
                 counted: false,
+                shared: false,
                 spec: sp.clone(),
                 pos: at,
                 prev: at,
@@ -1483,6 +1536,7 @@ pub fn release(
             out.push(Projectile {
                 owner: usize::MAX,
                 counted: false,
+                shared: false,
                 spec: sp.clone(),
                 pos: at,
                 prev: at,
@@ -1528,6 +1582,7 @@ pub fn release(
             out.push(Projectile {
                 owner: usize::MAX,
                 counted: false,
+                shared: false,
                 spec: sp.clone(),
                 pos: at,
                 prev: at,

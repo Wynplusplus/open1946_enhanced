@@ -40,6 +40,18 @@ pub struct BulletSpawn {
     pub fuse: Option<f32>,
 }
 
+/// A bomb or rocket as it left its rack (network games): the rack's weapon class, where and
+/// how fast it goes, its nose, and its fuze delay and life (s).
+#[derive(Clone, Debug, Default)]
+pub struct OrdnanceSpawn {
+    pub gun: String,
+    pub pos: DVec3,
+    pub vel: Vec3,
+    pub dir: Vec3,
+    pub delay: f32,
+    pub life: f32,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Frame {
     pub t: f64,
@@ -183,6 +195,26 @@ pub(crate) fn put_bullet(w: &mut W, b: &BulletSpawn) {
     w.u8(b.tracer as u8);
     w.f32(b.life);
     w.f32(b.fuse.unwrap_or(-1.0));
+}
+
+pub(crate) fn put_ordnance(w: &mut W, o: &OrdnanceSpawn) {
+    w.str(&o.gun);
+    w.dvec3(o.pos);
+    w.vec3(o.vel);
+    w.vec3(o.dir);
+    w.f32(o.delay);
+    w.f32(o.life);
+}
+
+pub(crate) fn get_ordnance(r: &mut R) -> Option<OrdnanceSpawn> {
+    Some(OrdnanceSpawn {
+        gun: r.str()?,
+        pos: r.dvec3()?,
+        vel: r.vec3()?,
+        dir: r.vec3()?,
+        delay: r.f32()?,
+        life: r.f32()?,
+    })
 }
 
 pub(crate) fn get_bullet(r: &mut R) -> Option<BulletSpawn> {

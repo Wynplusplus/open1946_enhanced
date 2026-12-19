@@ -2,7 +2,7 @@
 //! the pilots' states, rounds and damage; every machine flies its own aircraft.
 
 use crate::airframe::Airframe;
-use crate::track::{self, AircraftState, BulletSpawn, R, W};
+use crate::track::{self, AircraftState, BulletSpawn, OrdnanceSpawn, R, W};
 use crate::world::{self, AircraftAssets};
 use glam::{DMat4, DVec3};
 use il2_fm::Sim;
@@ -39,6 +39,8 @@ const STAT: u8 = 15;
 /// A ping (sender's clock) and its echo: client → host → that client.
 const PING: u8 = 16;
 const PONG: u8 = 17;
+/// Bombs and rockets released: the releasing pilot, then each as it left its rack.
+const ORDNANCE: u8 = 18;
 
 /// The lobby question.
 pub fn lobby_request() -> Vec<u8> {
@@ -191,6 +193,8 @@ pub enum Event {
     State(u8, u8, u8),
     /// Rounds another pilot fired (for show).
     Fire(Vec<BulletSpawn>),
+    /// Bombs and rockets another pilot released.
+    Ordnance(Vec<OrdnanceSpawn>),
     Message(String),
     /// Co-op host: pilot `id` took place `slot` of flight `wing`.
     CoopJoined(u32, String, usize),
@@ -233,6 +237,8 @@ pub struct Net {
     send_step: f64,
     last_bullet: u64,
     pending_fire: Vec<BulletSpawn>,
+    /// Our bombs and rockets not yet sent.
+    pending_ordnance: Vec<OrdnanceSpawn>,
     peers_info: HashMap<u32, (String, String, u8)>,
     coop: Option<Coop>,
     /// Every pilot's score and ping (ms) as last told, ours included; when ours is next told.
@@ -288,6 +294,7 @@ impl Net {
             send_step: crate::setup::Setup::load(&crate::menu::data_dir()).net_send_step(),
             last_bullet: 0,
             pending_fire: Vec::new(),
+            pending_ordnance: Vec::new(),
             peers_info: HashMap::new(),
             coop: None,
             stats: HashMap::new(),
@@ -347,6 +354,7 @@ impl Net {
                             .net_send_step(),
                         last_bullet: 0,
                         pending_fire: Vec::new(),
+                        pending_ordnance: Vec::new(),
                         peers_info: HashMap::new(),
                         coop: None,
                         stats: HashMap::new(),
@@ -470,6 +478,7 @@ impl Net {
             send_step: crate::setup::Setup::load(&crate::menu::data_dir()).net_send_step(),
             last_bullet: 0,
             pending_fire: Vec::new(),
+            pending_ordnance: Vec::new(),
             peers_info: HashMap::new(),
             coop: None,
             stats: HashMap::new(),
@@ -772,6 +781,16 @@ impl Net {
                     let spawns: Vec<BulletSpawn> =
                         (0..k).filter_map(|_| track::get_bullet(&mut r)).collect();
                     events.push(Event::Fire(spawns));
+                    if matches!(self.role, Role::Host { .. }) {
+                        self.send(&data, Some(from));
+                    }
+                }
+                ORDNANCE => {
+                    let _shooter = r.u32();
+                    let k = r.u16().unwrap_or(0);
+                    let spawns: Vec<OrdnanceSpawn> =
+                        (0..k).filter_map(|_| track::get_ordnance(&mut r)).collect();
+                    events.push(Event::Ordnance(spawns));
                     if matches!(self.role, Role::Host { .. }) {
                         self.send(&data, Some(from));
                     }
@@ -1261,6 +1280,26 @@ impl Net {
                 });
                 self.send(&p, None);
             }
+        }
+        if !self.pending_ordnance.is_empty() {
+            let out = std::mem::take(&mut self.pending_ordnance);
+            for chunk in out.chunks(100) {
+                let p = packet(ORDNANCE, |w| {
+                    w.u32(self.id);
+                    w.u16(chunk.len());
+                    for o in chunk {
+                        track::put_ordnance(w, o);
+                    }
+                });
+                self.send(&p, None);
+            }
+        }
+    }
+
+    /// Our bombs and rockets just released, for the next update (our protocol only).
+    pub fn queue_ordnance(&mut self, spawns: impl IntoIterator<Item = OrdnanceSpawn>) {
+        if !matches!(self.role, Role::Original(_)) {
+            self.pending_ordnance.extend(spawns);
         }
     }
 

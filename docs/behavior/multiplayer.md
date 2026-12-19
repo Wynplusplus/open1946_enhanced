@@ -10,7 +10,8 @@ openil2 --join 192.168.1.10:27015 --name Ben --aircraft air.LAGG_3SERIES4
 ```
 
 The host's options (map or mission, position, time; not its aircraft) are sent to each joining
-pilot. That pilot starts 1.5 km from the host's start in a direction set by its number. Dogfight
+pilot. That pilot starts 1.5 km from the host's start in a direction set by its number, with its own
+loadout and fuel. Dogfight
 missions hosted on this protocol fly without their AI aircraft and ground columns: each machine
 would fly its own copy. Other missions are co-op (below).
 
@@ -123,6 +124,10 @@ weapons destroy units of its own copy and score them there; it tells the host, w
 unit (counted as that client's) and tells everyone of every unit lost, so that all copies agree.
 Not done: co-op over the original's protocol.
 
+Bombs and rockets (18) fly on every machine from where they left the rack, without their fuze
+type, and explode there as gun rounds from others hit: with their full effect, scored only by the
+pilot who released them.
+
 Messages (first byte the type, then fields as in the track format, `docs/formats/track.md`):
 
 | type | contents | direction |
@@ -138,6 +143,7 @@ Messages (first byte the type, then fields as in the track format, `docs/formats
 | 15 statistics | pilot number, score (f64), ping in ms (u16) | each → host → others, every 2 s |
 | 16 ping | the sender's clock (f64) | client → host |
 | 17 pong | the ping as received | host → that client |
+| 18 ordnance | pilot number, count (u16), then per bomb or rocket as it left its rack: the rack's weapon class, position, velocity, nose direction, fuze delay and life in s (f32) | each → host → others |
 
 - Remote aircraft are shown 0.1 s behind real time, interpolated between the states around then.
 - The shooter decides hits: rounds that hit a remote aircraft's chunks work out the damage

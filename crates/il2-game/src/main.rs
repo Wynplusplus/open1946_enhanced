@@ -1756,6 +1756,9 @@ struct Game {
     playback: Option<Playback>,
     /// Gun data by name, for rounds of played-back tracks.
     gun_specs: std::collections::HashMap<String, std::sync::Arc<weapons::GunSpec>>,
+    /// Bomb and rocket types other pilots of a network game have released.
+    ordnance_specs:
+        std::collections::HashMap<String, Option<std::sync::Arc<weapons::OrdnanceSpec>>>,
     clock: f64,
     /// Leave after this many seconds (automated runs).
     quit_after: Option<f64>,
@@ -4631,8 +4634,36 @@ impl Game {
                         });
                     }
                 }
+                net::Event::Ordnance(spawns) => {
+                    for o in spawns {
+                        let spec = self
+                            .ordnance_specs
+                            .entry(o.gun.clone())
+                            .or_insert_with(|| {
+                                let classes = il2_data::Classes::new(&self.vfs, &self.fms.keys);
+                                weapons::ordnance(&classes, &o.gun).map(std::sync::Arc::new)
+                            })
+                            .clone();
+                        if let Some(spec) = spec {
+                            self.combat
+                                .projectiles
+                                .push(weapons::Projectile::remote(spec, &o));
+                        }
+                    }
+                }
             }
         }
+        // Our bombs and rockets just released go to the others.
+        net.queue_ordnance(
+            self.combat
+                .projectiles
+                .iter_mut()
+                .filter(|p| p.owner == 0 && !p.shared)
+                .map(|p| {
+                    p.shared = true;
+                    p.spawn()
+                }),
+        );
         net.send_own(&self.sim, &self.combat.bullets);
         if let (true, Some(t)) = (net.is_coop(), self.traffic.as_mut()) {
             if t.puppet {
@@ -8790,15 +8821,14 @@ fn main() {
             Args::parse_from(std::iter::once("openil2".to_owned()).chain(options)),
         );
         args.root = old.root;
-        // Co-op pilots fly their place's aircraft, with their own loadout and fuel; others
-        // their own aircraft.
+        // Pilots keep their own loadout and fuel; co-op pilots fly their place's aircraft,
+        // others their own.
+        args.loadout = old.loadout.clone();
+        args.fuel = old.fuel;
         if args.coop_slot.is_none() {
             args.aircraft = old.aircraft.clone();
             args.force_aircraft = Some(old.aircraft);
             args.army = old.army;
-        } else {
-            args.loadout = old.loadout.clone();
-            args.fuel = old.fuel;
         }
         args.quit_after = old.quit_after;
         args.record = old.record;
@@ -10143,6 +10173,7 @@ fn main() {
             .then(|| Box::new((sim.clone(), guns.clone(), stores.clone()))),
         net: net_conn.take(),
         fms: il2_data::FlightModels::open(&vfs).unwrap_or_else(|e| fail(e)),
+        ordnance_specs: std::collections::HashMap::new(),
         gun_specs: {
             let mut m = std::collections::HashMap::new();
             for g in guns
