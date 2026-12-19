@@ -483,6 +483,8 @@ fn gui_art(vfs: &Vfs, root: &Path) -> Vec<(String, il2_render::Image)> {
         "beaconYG",
         "ILS",
         "RadioStation",
+        "born",
+        "player",
     ];
     for name in crate::briefing::ICONS.iter().chain(extra.iter()) {
         if let Some(img) = crate::briefing::icon_image(vfs, name) {
@@ -888,6 +890,10 @@ pub struct Menu {
     net_search: Option<net_screen::LanSearch>,
     /// Joining: the co-op lobby asked of the server, and its answer.
     net_lobby: Option<net_screen::Lobby>,
+    /// Join over the original protocol: the mission being fetched, then the dogfight's born
+    /// places and the pilot's choices (`GUINetClientDBrief`).
+    net_fetch: Option<net_screen::Fetch>,
+    net_df: Option<net_screen::NetDogfight>,
     net_server_name: String,
     net_players: usize,
     /// The Misc Settings page shown (0 General, 1 HUD).
@@ -1027,6 +1033,8 @@ impl Menu {
             net_password: String::new(),
             net_search: None,
             net_lobby: None,
+            net_fetch: None,
+            net_df: None,
             net_server_name: String::new(),
             net_players: 8,
             misc_page: 0,
@@ -1334,6 +1342,7 @@ impl Menu {
             return;
         }
         self.poll_lobby();
+        self.poll_fetch();
         match self.screen {
             Screen::Setup => return self.draw_setup(w, h),
             Screen::SetupVideo => return self.draw_setup_video(w, h),
@@ -2590,7 +2599,10 @@ impl Menu {
         } else {
             ("brief.Back", "Back", "brief.Difficulty", "Difficulty")
         };
-        let (x0, w0, k3, d3) = if net {
+        let dogfight = net && self.net_df.is_some();
+        let (x0, w0, k3, d3) = if dogfight {
+            (5.0, 160.0, "brief.Arming", "Arming")
+        } else if net {
             (5.0, 160.0, "brief.Aircraft", "Aircraft")
         } else {
             (0.0, 170.0, "brief.Arming", "Arming")
@@ -2842,6 +2854,36 @@ impl Menu {
                 }
             }
         }
+        // A dogfight's born places (`drawBornPlaces`): `born` in the side's colour, the one
+        // picked marked with `player`; a click on one of a side picks it (`findBornPlace`:
+        // within √2 × half the icon).
+        if let Some(df) = self.net_df.as_ref().filter(|_| b.net) {
+            let (born, sel) = (df.born.clone(), df.sel);
+            let mut pick = None;
+            for (i, p) in born.iter().enumerate() {
+                let q = to_screen(p.x, p.y);
+                if !in_box(q) {
+                    continue;
+                }
+                let col = crate::briefing::army_color(p.army);
+                self.hud.icon("i_born", q[0], q[1], isz, col);
+                if sel == Some(i) {
+                    self.hud.icon("i_player", q[0], q[1], isz, col);
+                }
+                let d2 = (cx - q[0]).powi(2) + (cy - q[1]).powi(2);
+                if self.clicked && p.army != 0 && d2 < 2.0 * (isz / 2.0).powi(2) {
+                    pick = Some(i);
+                }
+            }
+            if let Some(i) = pick {
+                let army = born[i].army;
+                if let Some(df) = self.net_df.as_mut() {
+                    df.sel = Some(i);
+                    b.text = crate::briefing::army_text(&df.raw, army);
+                }
+                b.army = army;
+            }
+        }
         // The objective under the mouse: a tooltip with primary or secondary, its kind and what
         // it names (`drawTargets`), above the icon, kept in the map.
         // The square labels (`SquareLabels`), over everything but the tooltip.
@@ -2956,6 +2998,25 @@ impl Menu {
                 .map_or(b.mission.clone(), |p| p.display().to_string()),
         );
         self.brief = Some(b);
+        if dogfight {
+            // `GUINetClientDBrief`: Disconnect; Arming (state 2) for the born place picked; Fly
+            // once one is picked and its aircraft chosen (else Arming).
+            let (sel, chosen) = self.net_df.as_ref().map_or((None, false), |d| {
+                (d.sel, d.air.as_ref().is_some_and(|a| Some(a.0) == d.sel))
+            });
+            if back || self.keys.contains(&KeyCode::Escape) {
+                self.net_df = None;
+                self.brief = None;
+                self.screen = Screen::NetJoin;
+            } else if (arming || fly) && sel.is_none() {
+                self.status = self.s("brief.BornPlaceSelect", "Select a home base");
+            } else if arming || (fly && !chosen) {
+                self.open_arming_df();
+            } else if fly {
+                self.net_join_go(None);
+            }
+            return;
+        }
         if net {
             // `GUINetClientCBrief`: Disconnect, Aircraft (the lobby), Fly with the place picked
             // (else the lobby).
@@ -6156,7 +6217,30 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
         }
         return;
     }
+    if let Some(addr) = screen.strip_prefix("net-fetch:") {
+        // Fetches a server's mission as the menu's Join does and shows what follows.
+        menu.net_fetch = Some(net_screen::Fetch::start(
+            menu.vfs.clone(),
+            addr.to_owned(),
+            "Tester".into(),
+            String::new(),
+        ));
+        let t0 = std::time::Instant::now();
+        while menu.net_fetch.is_some() && t0.elapsed().as_secs() < 40 {
+            menu.poll_fetch();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        eprintln!(
+            "net-fetch: briefing {}, status {:?}",
+            menu.screen == Screen::Briefing,
+            menu.status
+        );
+        if let Some(d) = &menu.net_df {
+            eprintln!("net-fetch: {} born places", d.born.len());
+        }
+    }
     menu.screen = match screen {
+        _ if screen.starts_with("net-fetch:") => menu.screen,
         "single" => Screen::Single,
         "single-open" => {
             // The country drop-down open, for checking the list's look.
@@ -6240,6 +6324,51 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
                 Screen::Briefing
             } else {
                 Screen::NetLobby
+            }
+        }
+        "net-df" | "net-df-arm" => {
+            // A dogfight joined over the original protocol: the first shipped dogfight
+            // mission's briefing with its second born place picked; `net-df-arm` its arming.
+            let dir = menu.root.join("Missions/Net/dogfight/1");
+            let mis = std::fs::read_dir(&dir)
+                .ok()
+                .and_then(|r| {
+                    let mut v: Vec<_> = r
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| p.extension().is_some_and(|x| x == "mis"))
+                        .collect();
+                    v.sort();
+                    v.into_iter().next()
+                })
+                .expect("a dogfight mission");
+            let text = std::fs::read_to_string(&mis).unwrap_or_default();
+            let file = il2_net::mission::SectFile::parse(&text);
+            let born = crate::net_server::born_places(&file);
+            let lists = (0..born.len())
+                .map(|n| crate::net_server::born_aircraft(&file, n))
+                .collect();
+            let props = properties_file(&mis.with_extension(""), &language());
+            let raw = props.get("Description").cloned().unwrap_or_default();
+            let army = born.get(1).map_or(0, |b| b.army);
+            menu.net_df = Some(net_screen::NetDogfight {
+                raw: raw.clone(),
+                born,
+                lists,
+                sel: Some(1),
+                air: None,
+            });
+            let path = mis.display().to_string();
+            menu.open_briefing(&path, crate::briefing::army_text(&raw, army), false);
+            if let Some(b) = menu.brief.as_mut() {
+                b.net = true;
+                b.army = army;
+            }
+            if screen == "net-df-arm" {
+                menu.open_arming_df();
+                Screen::Arming
+            } else {
+                Screen::Briefing
             }
         }
         "arming-looks" => {

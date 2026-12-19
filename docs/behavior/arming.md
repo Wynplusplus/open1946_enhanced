@@ -3,8 +3,17 @@
 The briefing's Arming lamp (`GUISingleBriefing`, right of Fly, lamp at 768,689) opens
 `GUIAirArming`. Single missions use its state 0 and careers (and dynamic campaign sorties) its
 state 1; the Quick Mission Builder's flight buttons use state 4 and the co-op lobby's Arming
-state 3 (below). The dogfight state (2) is not ported: OpenIL2's dogfight pilots pick their
-aircraft and loadout on the Multiplay screens.
+state 3 and a dogfight's briefing state 2 (below).
+
+## Dogfight born place (state 2)
+The dogfight briefing's Arming (docs/behavior/multiplayer.md) opens the screen for the born place
+picked. The Aircraft list (32,431, 368 wide) holds the aircraft its `[BornPlace<n>]` lists, in
+order (those the install knows), or, with no list, every aircraft the player may fly
+(`zutiCreateCompleteACList`); with none, "no planes left" and the screen does not open. Picking
+one loads its loadouts. Loadout and fuel are the pilot's own (`netarm.ini`, as state 3), the skin,
+face and nose art the pilot's choices per type. Not ported: the original's Country, Regiment,
+Squadron and tactical number choices of this state (OpenIL2's client sends no regiment to the
+server); their fields stay empty.
 
 ## Co-op place (state 3)
 The lobby's Arming lamp (lit once a free place is picked) opens the screen for that place:

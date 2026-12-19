@@ -65,6 +65,20 @@ The menu's Join first asks the server for its lobby (13, each second). An OpenIL
 answers within 1.2 s and the server's briefing opens; any other server (the original's, an OpenIL2
 dogfight) does not, and the pilot joins as before.
 
+Any other server's mission is fetched over the original protocol, as the original's client
+gets it on connecting: the menu joins on a thread, takes the mission and leaves at once (the
+server sees the pilot join and leave). A dogfight (born places) then opens its briefing
+(`GUINetClientDBrief`): the briefing screen with the born places drawn on the map (`born` in
+the side's colour, `Army.color`; the one picked marked with `player`), a click on one of a side
+picking it (within √2 × half the icon) and the text turning to its side's part (the sides'
+names `None`, `Red`, `Blue`, `Green`, `Gold`, `Purple`, `Aqua`, `Maroon`, `Navy`, `Emerald`,
+`Olive`, `Magenta`, `Teal`, `Orange`, `Turquoise`, `Brown`, `Salad`). The description is the
+install's own for the mission's name, if it has it. Buttons: Disconnect, Difficulty (dark),
+Fly and Arming (680,633; lamp at 768,689). Arming, or Fly before an aircraft is chosen, opens
+arming state 2 for the born place picked (`arming.md`); without one picked, "select a home base".
+Fly then joins with `--born <n> --aircraft <class>` and the pilot's loadout and fuel. A mission
+without born places joins straight away as before.
+
 The server's briefing (`GUINetClientCBrief`) is the briefing screen (menus.md) of the mission the
 lobby names, found as given or, from another machine, from its `Missions/` part on under our own
 install (without it, the lobby opens straight away). Its text is the side's part of the mission's

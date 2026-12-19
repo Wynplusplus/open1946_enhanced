@@ -88,6 +88,48 @@ pub(super) struct Lobby {
     pub mission: String,
 }
 
+/// The mission of an original-protocol server, fetched by joining and leaving at once on a
+/// thread (the original's client gets it on connecting, before its briefing).
+pub(super) struct Fetch {
+    rx: std::sync::mpsc::Receiver<Result<(String, String), String>>,
+}
+
+impl Fetch {
+    pub fn start(
+        vfs: std::sync::Arc<il2_vfs::Vfs>,
+        addr: String,
+        name: String,
+        password: String,
+    ) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let r = (|| {
+                let fms = il2_data::FlightModels::open(&vfs).map_err(|e| e.to_string())?;
+                let pw = (!password.is_empty()).then_some(password.as_str());
+                let mut c = crate::net_client::Client::join(&vfs, &fms, &addr, &name, pw, false)?;
+                let got = (c.mission_name.clone(), c.mission_text().to_owned());
+                crate::net_server::Link::leave(&mut c);
+                Ok(got)
+            })();
+            let _ = tx.send(r);
+        });
+        Fetch { rx }
+    }
+}
+
+/// A dogfight joined over the original protocol (`GUINetClientDBrief`, arming state 2): the
+/// mission's born places, the one picked, and the aircraft chosen for it.
+pub(super) struct NetDogfight {
+    /// The description, all sides.
+    pub raw: String,
+    pub born: Vec<crate::net_server::BornPlace>,
+    /// Per born place, its `air.ini` keys (empty: all).
+    pub lists: Vec<Vec<String>>,
+    pub sel: Option<usize>,
+    /// The aircraft chosen (`air.ini` key) for the born place picked.
+    pub air: Option<(usize, String)>,
+}
+
 impl Lobby {
     pub fn ask(addr: &str) -> Option<Self> {
         let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
@@ -220,6 +262,17 @@ impl Menu {
             .iter()
             .find(|a| &a.key == key)
             .map(|a| a.class.clone())
+    }
+
+    /// The class (`air.X`) of `air.ini` key `key`.
+    pub(super) fn air_class(&self, key: &str) -> Option<String> {
+        self.vfs
+            .read("com/maddox/il2/objects/air.ini")
+            .map(|d| crate::quick::air_list(&il2_formats::SectFile::parse(&d)))
+            .unwrap_or_default()
+            .into_iter()
+            .find(|a| a.key == key)
+            .map(|a| a.class)
     }
 
     pub(super) fn open_net(&mut self) {
@@ -482,8 +535,71 @@ impl Menu {
                 self.screen = Screen::NetLobby;
             }
         } else if l.age() > 1.2 {
+            // Not an OpenIL2 co-op host: fetch the mission over the original protocol.
             self.net_lobby = None;
+            let addr = self.net_join_addr();
+            let name = self.roster.pilot().callsign.clone();
+            self.net_fetch = Some(Fetch::start(
+                self.vfs.clone(),
+                addr,
+                name,
+                self.net_password.clone(),
+            ));
+            self.status = self.s("netc.Connecting", "Connecting...");
+        }
+    }
+
+    /// The fetched mission: a dogfight opens its briefing to pick a born place; any other
+    /// joins as before.
+    pub(super) fn poll_fetch(&mut self) {
+        let Some(f) = self.net_fetch.as_ref() else {
+            return;
+        };
+        let r = match f.rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(_) => Err("connection lost".into()),
+        };
+        self.net_fetch = None;
+        self.status.clear();
+        let (name, text) = match r {
+            Ok(x) => x,
+            Err(e) => {
+                self.status = e;
+                return;
+            }
+        };
+        let file = il2_net::mission::SectFile::parse(&text);
+        let born = crate::net_server::born_places(&file);
+        if born.is_empty() {
             self.net_join_go(None);
+            return;
+        }
+        let lists = (0..born.len())
+            .map(|n| crate::net_server::born_aircraft(&file, n))
+            .collect();
+        let dir = std::env::temp_dir().join("openil2-net");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("briefing.mis");
+        if std::fs::write(&path, &text).is_err() {
+            self.net_join_go(None);
+            return;
+        }
+        // The description, when the install has the mission too.
+        let stem = name.trim_end_matches(".mis");
+        let props = properties_file(&self.root.join("Missions").join(stem), &language());
+        let raw = props.get("Description").cloned().unwrap_or_default();
+        self.net_df = Some(NetDogfight {
+            raw: raw.clone(),
+            born,
+            lists,
+            sel: None,
+            air: None,
+        });
+        let path = path.display().to_string();
+        self.open_briefing(&path, crate::briefing::army_text(&raw, 0), false);
+        if let Some(b) = self.brief.as_mut() {
+            b.net = true;
         }
     }
 
@@ -539,7 +655,25 @@ impl Menu {
         if !self.net_password.is_empty() {
             args.extend(["--password".into(), self.net_password.clone()]);
         }
-        if let Some(c) = self.net_aircraft() {
+        // A dogfight's born place and the aircraft chosen for it, with the pilot's loadout and
+        // fuel; else the builder's aircraft.
+        let df = self
+            .net_df
+            .as_ref()
+            .and_then(|d| Some((d.sel?, d.air.clone()?)))
+            .filter(|(s, (n, _))| s == n);
+        if let Some((born, (_, key))) = df {
+            let class = self.air_class(&key);
+            let dir = crate::pilots::pilot_dir();
+            args.extend(["--born".into(), born.to_string()]);
+            if let Some(c) = class {
+                args.extend(["--aircraft".into(), c]);
+            }
+            if let Some(l) = crate::arming::net::loadout(&dir, &key) {
+                args.extend(["--loadout".into(), l]);
+            }
+            args.extend(["--fuel".into(), crate::arming::net::fuel(&dir).to_string()]);
+        } else if let Some(c) = self.net_aircraft() {
             args.extend(["--aircraft".into(), c]);
         }
         if let Some((w, k)) = place {
@@ -571,6 +705,7 @@ impl Menu {
         self.net_focus = None;
         self.net_search = None;
         self.net_lobby = None;
+        self.net_df = None;
         self.launch(&args);
     }
 

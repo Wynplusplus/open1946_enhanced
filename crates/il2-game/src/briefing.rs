@@ -253,17 +253,71 @@ pub fn targets(m: &Mission) -> Vec<Target> {
 
 /// Reads the mission at `path` (as `--mission` takes it, relative to the install or absolute)
 /// for the briefing; `fit` is the atlas place's size.
+/// The sides (`Army.name`): 0 none, 1 red, 2 blue, and in multiplayer up to 16.
+pub const ARMY_NAMES: [&str; 17] = [
+    "None",
+    "Red",
+    "Blue",
+    "Green",
+    "Gold",
+    "Purple",
+    "Aqua",
+    "Maroon",
+    "Navy",
+    "Emerald",
+    "Olive",
+    "Magenta",
+    "Teal",
+    "Orange",
+    "Turquoise",
+    "Brown",
+    "Salad",
+];
+
+/// A side's colour (`Army.color`).
+pub fn army_color(army: u8) -> [f32; 4] {
+    const C: [[u8; 3]; 17] = [
+        [255, 255, 255],
+        [192, 0, 0],
+        [0, 0, 192],
+        [0, 192, 0],
+        [192, 192, 0],
+        [192, 0, 192],
+        [0, 192, 192],
+        [128, 0, 0],
+        [0, 0, 128],
+        [0, 64, 0],
+        [89, 128, 12],
+        [128, 0, 128],
+        [0, 128, 128],
+        [231, 101, 26],
+        [0, 164, 158],
+        [140, 102, 54],
+        [64, 128, 64],
+    ];
+    let c = C[(army as usize).min(16)];
+    [
+        c[0] as f32 / 255.0,
+        c[1] as f32 / 255.0,
+        c[2] as f32 / 255.0,
+        1.0,
+    ]
+}
+
 /// The description as side `army` (0 none, 1 red, 2 blue) reads it
 /// (`prepareTextDescriptionArmy`): text outside `<ARMY …>…</ARMY>` blocks is kept; of the blocks,
 /// only the one whose tag names the side (`<ARMY RED>`, after any spaces, in capitals) is kept,
 /// without the line break straight after the tag; a line break straight after `</ARMY>` goes too.
 /// A block without its end runs to the end of the text.
 pub fn army_text(text: &str, army: u8) -> String {
-    let name = match army {
-        1 => "RED>",
-        2 => "BLUE>",
-        _ => "NONE>",
-    };
+    let name = format!(
+        "{}>",
+        ARMY_NAMES
+            .get(army as usize)
+            .unwrap_or(&ARMY_NAMES[0])
+            .to_ascii_uppercase()
+    );
+    let name = name.as_str();
     let mut out = String::new();
     let mut rest = text;
     while let Some(k) = rest.find("<ARMY") {
@@ -498,6 +552,7 @@ mod tests {
         assert_eq!(army_text("No tags", 1), "No tags");
         assert_eq!(army_text("A<ARMY RED>open", 1), "Aopen");
         assert_eq!(army_text("A<ARMY RED>open", 2), "A");
+        assert_eq!(army_text("<ARMY GOLD>g</ARMY><ARMY RED>r</ARMY>", 4), "g");
     }
 
     #[test]

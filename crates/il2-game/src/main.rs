@@ -6266,6 +6266,10 @@ fn main() {
             heading.to_degrees()
         );
         start = Start::Takeoff { x, y, heading };
+        // The pilot's fuel (the dogfight arming screen, `--fuel`).
+        if let Some(f) = args.fuel {
+            fuel = (f / 100.0).clamp(0.0, 1.0);
+        }
     } else if let (Some(path), Some(m)) = (&args.mission, &mission) {
         let wing = m
             .player()

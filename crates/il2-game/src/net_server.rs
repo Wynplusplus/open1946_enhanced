@@ -171,6 +171,20 @@ pub fn born_places(file: &SectFile) -> Vec<BornPlace> {
         .collect()
 }
 
+/// The aircraft offered at born place `n` (`[BornPlace<n>]`): each line's first word, an
+/// `air.ini` key (then a count and loadouts, which may go on over lines starting `+ `). Empty
+/// when the section is missing or empty: then every aircraft is offered
+/// (`zutiCreateCompleteACList`).
+pub fn born_aircraft(file: &SectFile, n: usize) -> Vec<String> {
+    let Some(s) = file.section(&format!("BornPlace{n}")) else {
+        return Vec::new();
+    };
+    s.iter()
+        .filter(|(k, _)| k != "+")
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
 /// The parking spot for a pilot at born place `b`: the nearest spot (by its last point) within
 /// the born place's radius that nobody holds (`taken`); a later spot wins a tie. `-1` if none.
 pub fn pick_stay(b: &BornPlace, spots: &[[f32; 2]], taken: &[i32]) -> i32 {
@@ -1151,6 +1165,16 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn born_place_aircraft() {
+        let f = SectFile::parse(
+            "[BornPlace]\n  1 1000 10 20\n  2 1500 30 40\n[BornPlace1]\n  Bf-109E-4 2 default\n  + SC250\n  Bf-109F-2\n",
+        );
+        assert_eq!(born_places(&f).len(), 2);
+        assert!(born_aircraft(&f, 0).is_empty());
+        assert_eq!(born_aircraft(&f, 1), ["Bf-109E-4", "Bf-109F-2"]);
+    }
 
     #[test]
     fn message_tables_parse() {

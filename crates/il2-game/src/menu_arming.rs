@@ -44,6 +44,16 @@ pub(super) struct ArmScreen {
     /// The faces and nose art offered, worked out when first drawn (again after the aircraft
     /// or regiment changes).
     looks: Option<Looks>,
+    /// A dogfight's born place (state 2): the aircraft it offers and the one shown.
+    df: Option<DfArm>,
+}
+
+/// State 2: the aircraft of the born place picked in a dogfight's briefing.
+pub(super) struct DfArm {
+    born: usize,
+    /// `air.ini` key, class and name.
+    planes: Vec<(String, String, String)>,
+    plane: usize,
 }
 
 /// The Pilot and Noseart lists (`fillPilots`, `fillNoseart`) and the choices (0: Default /
@@ -251,6 +261,7 @@ impl Menu {
             qmb: None,
             net: false,
             looks: None,
+            df: None,
         });
         self.combo_open = None;
         self.screen = Screen::Arming;
@@ -258,6 +269,89 @@ impl Menu {
 
     /// Opens the screen for a co-op place chosen in the lobby (`stateId` 3): its aircraft,
     /// country and regiment as they are, the pilot's own loadout for the type and fuel.
+    /// State 2 (`GUINetClientDBrief` Arming): the aircraft the born place picked offers (all
+    /// the player may fly when its list is empty), the pilot's loadout per type and fuel.
+    pub(super) fn open_arming_df(&mut self) {
+        self.ensure_qmb();
+        let Some((born, list, prev)) = self.net_df.as_ref().and_then(|d| {
+            let s = d.sel?;
+            Some((
+                s,
+                d.lists.get(s).cloned().unwrap_or_default(),
+                d.air.clone(),
+            ))
+        }) else {
+            return;
+        };
+        let name = |a: &crate::quick::Air| {
+            (
+                a.key.clone(),
+                a.class.clone(),
+                self.qmb.names.get(&a.key).cloned().unwrap_or(a.key.clone()),
+            )
+        };
+        let planes: Vec<(String, String, String)> = if list.is_empty() {
+            self.qmb_planes(true)
+                .into_iter()
+                .map(|i| name(&self.qmb.air[i]))
+                .collect()
+        } else {
+            list.iter()
+                .filter_map(|k| self.qmb.air.iter().find(|a| &a.key == k).map(name))
+                .collect()
+        };
+        if planes.is_empty() {
+            self.status = self.s("brief.NoPlanesLeft", "No planes left");
+            return;
+        }
+        let plane = prev
+            .filter(|p| p.0 == born)
+            .and_then(|p| planes.iter().position(|x| x.0 == p.1))
+            .unwrap_or(0);
+        let (key, class, shown) = planes[plane].clone();
+        let (loadouts, names, contents, skins) = self.arm_plane(&key, &class);
+        let dir = crate::pilots::pilot_dir();
+        let weapon = crate::arming::net::loadout(&dir, &key)
+            .and_then(|l| loadouts.iter().position(|x| *x == l))
+            .unwrap_or(0);
+        let skin = crate::skins::chosen(&dir, &key)
+            .and_then(|c| skins.iter().position(|s| *s == c))
+            .map_or(0, |i| i + 1);
+        if let Some(d) = self.net_df.as_mut() {
+            d.air = Some((born, key.clone()));
+        }
+        self.arm = Some(ArmScreen {
+            back: Screen::Briefing,
+            changed: false,
+            wing: String::new(),
+            plane: shown,
+            country: String::new(),
+            regiment: String::new(),
+            weapon,
+            skins,
+            skin,
+            air: key,
+            fuel: fuel_index(crate::arming::net::fuel(&dir) as i32),
+            loadouts,
+            shown: names,
+            contents,
+            can_change: true,
+            text: String::new(),
+            focus: None,
+            buf: String::new(),
+            qmb: None,
+            net: true,
+            looks: None,
+            df: Some(DfArm {
+                born,
+                planes,
+                plane,
+            }),
+        });
+        self.combo_open = None;
+        self.screen = Screen::Arming;
+    }
+
     pub(super) fn open_arming_net(&mut self, place: &crate::net::Place) {
         let class = place.class.clone();
         let lang = super::language();
@@ -313,6 +407,7 @@ impl Menu {
             qmb: None,
             net: true,
             looks: None,
+            df: None,
         });
         self.combo_open = None;
         self.screen = Screen::Arming;
@@ -489,6 +584,7 @@ impl Menu {
             }),
             net: false,
             looks: None,
+            df: None,
         });
         self.screen = Screen::Arming;
     }
@@ -727,11 +823,11 @@ impl Menu {
         self.label(lx, ly, x1024(562.0), 2.0 * lh, 1, &t, gray);
         let (fx, fy) = at(32.0, 431.0);
         let (nx, ny) = at(340.0, 431.0);
-        let q_planes: Vec<String> = st
-            .qmb
-            .as_ref()
-            .map(|q| q.planes.iter().map(|p| p.2.clone()).collect())
-            .unwrap_or_default();
+        let q_planes: Vec<String> = match (&st.qmb, &st.df) {
+            (Some(q), _) => q.planes.iter().map(|p| p.2.clone()).collect(),
+            (None, Some(d)) => d.planes.iter().map(|p| p.2.clone()).collect(),
+            _ => Vec::new(),
+        };
         let q_nums: Vec<String> = st
             .qmb
             .as_ref()
@@ -749,6 +845,9 @@ impl Menu {
                 fh,
                 &q_nums[cur.min(q_nums.len() - 1)],
             );
+        } else if st.df.is_some() {
+            // State 2: the born place's aircraft.
+            self.combo(5, fx, fy, x1024(368.0), fh, &st.plane);
         } else {
             self.bevel("combo_down", fx, fy, x1024(368.0), fh);
             self.hud
@@ -874,9 +973,9 @@ impl Menu {
                 5 => (
                     fx,
                     fy,
-                    x1024(298.0),
+                    x1024(if st.df.is_some() { 368.0 } else { 298.0 }),
                     q_planes.clone(),
-                    q.map_or(0, |q| q.plane),
+                    q.map_or(st.df.as_ref().map_or(0, |d| d.plane), |q| q.plane),
                 ),
                 6 => (nx, ny, x1024(60.0), q_nums.clone(), q.map_or(0, |q| q.cur)),
                 _ => (ffx, ffy, x1024(200.0), fuels.clone(), st.fuel),
@@ -914,6 +1013,33 @@ impl Menu {
                         crate::skins::choose(&crate::pilots::pilot_dir(), &st.air, file.as_deref());
                     }
                     self.combo_open = None;
+                }
+                Some(i) if slot == 5 && st.df.is_some() => {
+                    // State 2: another of the born place's aircraft, with the pilot's loadout
+                    // for it.
+                    self.combo_open = None;
+                    let d = st.df.as_mut().unwrap();
+                    d.plane = i;
+                    let born = d.born;
+                    let (key, class, shown) = d.planes[i].clone();
+                    let (loadouts, names, contents, skins) = self.arm_plane(&key, &class);
+                    let dir = crate::pilots::pilot_dir();
+                    st.weapon = crate::arming::net::loadout(&dir, &key)
+                        .and_then(|l| loadouts.iter().position(|x| *x == l))
+                        .unwrap_or(0);
+                    st.skin = crate::skins::chosen(&dir, &key)
+                        .and_then(|c| skins.iter().position(|s| *s == c))
+                        .map_or(0, |k| k + 1);
+                    st.plane = shown;
+                    st.air = key.clone();
+                    st.loadouts = loadouts;
+                    st.shown = names;
+                    st.contents = contents;
+                    st.skins = skins;
+                    st.looks = None;
+                    if let Some(df) = self.net_df.as_mut() {
+                        df.air = Some((born, key));
+                    }
                 }
                 Some(i) if (3..=6).contains(&slot) => {
                     self.combo_open = None;
