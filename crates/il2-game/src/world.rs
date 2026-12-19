@@ -84,6 +84,8 @@ pub fn load_hulls(vfs: &Vfs, him: &str) -> Vec<Vec<Hull>> {
 }
 
 pub struct AircraftAssets {
+    /// The aircraft's class (`air.IL_2_1940Early`).
+    pub class: String,
     /// The model's hierarchy file.
     pub him: String,
     /// Hook frames in body coordinates (rest pose): gun muzzles, wheel and airframe points, …
@@ -385,6 +387,7 @@ pub fn load_aircraft_look(
         .collect();
     // Wheel hooks are taken with the gear extended (the meshes are modelled retracted).
     let mut assets_for_pose = AircraftAssets {
+        class: class.to_owned(),
         him: him.clone(),
         hook_frames: Vec::new(),
         cockpit: None,
@@ -580,6 +583,7 @@ pub fn load_aircraft_look(
     toughness[43] = f64::INFINITY;
     let hulls = std::sync::Arc::new(load_hulls(vfs, &him));
     Ok(AircraftAssets {
+        class: class.to_owned(),
         him,
         hook_frames,
         cockpit,

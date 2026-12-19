@@ -330,6 +330,8 @@ pub struct Maneuver {
     pub check_six: Option<(usize, String)>,
     /// An attack pass on the ground just ended (`speakEndGattack`'s call sites).
     pub end_gattack: bool,
+    /// The player lags behind this leader: route speed at 0.7 throttle at most (`bSlowDown`).
+    pub slow_down: bool,
     be_near_phase: i32,
     /// The class's kind (`TypeFighter`, `TypeStormovik`, `TypeDiveBomber`).
     pub fighter: bool,
@@ -487,6 +489,7 @@ impl Maneuver {
             air_client: None,
             check_six: None,
             end_gattack: false,
+            slow_down: false,
             be_near_phase: 0,
             fighter: false,
             stormovik: false,
@@ -1334,6 +1337,9 @@ impl Maneuver {
                 };
                 let mut p = 0.2 + 0.8 * (ws / fm.s.ac.vmax_h.max(1.0)).powf(1.5);
                 p += 0.1 * (ws - ias) - 3.0 * self.forw_accel;
+                if self.slow_down && p > 0.7 {
+                    p = 0.7;
+                }
                 if fm.s.pos.z < world.way_z - 70.0 {
                     p += world.way_z - 70.0 - fm.s.pos.z;
                 }

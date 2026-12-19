@@ -171,6 +171,8 @@ pub struct Traffic {
     /// indices) and the answer: 0 unable, 1 coming, 2 all clear (`speakHelpFromAir`), 3 cover
     /// provided (`speakCoverProvided`).
     pub cover_calls: Vec<(usize, usize, u8)>,
+    /// AI aircraft that just started pulling up low (`Maneuver` 2, `speakPullUp`).
+    pub pull_ups: Vec<usize>,
     /// AI aircraft shot at this step that call out: index, shooter (0 the player, 1 + m) and
     /// what they say.
     pub shouts: Vec<(usize, usize, Shout)>,
@@ -337,6 +339,7 @@ impl Traffic {
             out_of_ammo: Vec::new(),
             ground_calls: Vec::new(),
             cover_calls: Vec::new(),
+            pull_ups: Vec::new(),
             shouts: Vec::new(),
             check_six: Vec::new(),
             love: None,
@@ -655,6 +658,7 @@ impl Traffic {
             out_of_ammo: Vec::new(),
             ground_calls: Vec::new(),
             cover_calls: Vec::new(),
+            pull_ups: Vec::new(),
             shouts: Vec::new(),
             check_six: Vec::new(),
             love: None,
@@ -1695,6 +1699,27 @@ impl Traffic {
             None => true,
             Some(m) => self.planes.get(m).is_some_and(|p| p.man.fighter),
         }
+    }
+
+    /// The player flying as a wingman of an AI leader too far off (`RealFlightModel`): the
+    /// leader (an AI index) and whether beyond 3 km (else beyond 1.7 km); the leader then
+    /// holds its throttle down for the rest of the flight (`bSlowDown`). The leader is the
+    /// place before an odd place, else the flight's first.
+    pub fn player_straggles(&mut self, pos: DVec3) -> Option<(usize, bool)> {
+        let (w, slot) = (self.player_wing.clone()?, self.player_slot?);
+        if slot == 0 {
+            return None;
+        }
+        let want = if slot % 2 == 1 { slot - 1 } else { 0 };
+        let lead = self.planes.iter().position(|q| {
+            q.wing == w && q.slot == want && !q.removed && !q.sim.structure.destroyed
+        })?;
+        let d = (self.planes[lead].sim.pos - pos).length();
+        if d <= 1700.0 {
+            return None;
+        }
+        self.planes[lead].man.slow_down = true;
+        Some((lead, d > 3000.0))
     }
 
     /// Whether speaker `who` (1 + AI aircraft) flies a bomber (`TypeBomber`).
@@ -2951,6 +2976,7 @@ impl Traffic {
                 }
                 let mut ct = p.pilot.ct;
                 let bombs_were_out = p.man.bombs_out;
+                let man_before = p.man.get_maneuver();
                 messages.extend(p.man.update(&mut p.sim, &mut ct, &world, dt));
                 // Radio calls on the ground attack (`Voice.speakAttackByBombs`, `…Rockets`,
                 // `…EndGattack`).
@@ -2963,6 +2989,14 @@ impl Traffic {
                 }
                 if p.man.triggers[2] {
                     self.ground_calls.push(LeaderCall::Rockets(n));
+                }
+                // `Maneuver` 2 (pull up), on entering it: one time in ten below 80 m.
+                if man_before != crate::maneuver::PULL_UP
+                    && p.man.get_maneuver() == crate::maneuver::PULL_UP
+                    && p.sim.pos.z - g < 80.0
+                    && p.man.rnd.int(0, 99) < 10
+                {
+                    self.pull_ups.push(n);
                 }
                 if std::mem::take(&mut p.man.end_gattack) {
                     let destroyed = p.ground_unit.and_then(|id| ships?.target(id)).is_none();

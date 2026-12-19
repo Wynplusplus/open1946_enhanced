@@ -141,4 +141,18 @@ wounded and at least two aircraft of its squadron about.
   right with you" or "Copy, I'll cover you" (half of those after the asking pilot's place word)
   when it goes; "You're all clear" or "Your six is clear" when the attacker is gone or far. One
   clock per pilot: 45 s after the first kinds, 30 s after the cover-provided words.
-The original's other calls (the bombardier's corrections, the rear gunners…) are not ported.
+- the player straggling (`RealFlightModel`, `speakDeviateSmall`/`Big`, see `ai.md`): the squadron's
+  first voice says "What the hell" or "Stay on leader's course" beyond 1.7 km (at most once in
+  4 minutes per side) or "Damn"/"What the hell" (either recording) and "Where are you" or
+  "Stay on course" beyond 3 km (once in 10 minutes), then "Vector" + the leader's track word
+  (turned through 180° as `speakHeading` does) and "Height" + its height word (each at most every
+  20 s), and after the first "Over";
+- pulling up (`speakPullUp`): an AI aircraft entering the pull-up maneuver (2) below 80 m, one
+  time in ten: the nearest friend (not the player) says its place word and "Pull up, pull up",
+  "You're getting too close, pull up" or "Watch the ground, pull up", at most every 30 s;
+- the player's gunner (actor 5), when it is fit: in the IL-2 family (`IL_2` and subclasses)
+  above 7 g or below −0.7 g, "Damn, what are you doing" or "Look out! Stop that! Or no!" at most
+  every 20 s (`speakRearGunShake`); 5.5 s after the player destroys a ground unit, "Target
+  destroyed", "Direct hit, target destroyed" or "Target in fire, direct hit" and "Good job" or
+  "Well done", at most once a minute (`speakRearGunTargetDestroyed`).
+The original's other calls (the bombardier's corrections…) are not ported.

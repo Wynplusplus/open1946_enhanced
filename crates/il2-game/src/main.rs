@@ -1480,6 +1480,10 @@ struct Game {
     player_reg: Option<(String, String)>,
     /// Ground control's replies waiting to be said: when, speech country, actor and words.
     radio_later: Vec<(f64, &'static str, usize, Vec<String>)>,
+    /// When the player's distance from an AI leader is next looked at (`speakDeviate…`).
+    deviate_next: f64,
+    /// The player flies an IL-2 (`IL_2` or a subclass): its gunner complains of high g.
+    il2_family: bool,
     /// Kills and ground units destroyed since the radio last looked (`kill_calls`).
     call_news: (Vec<(usize, u8, usize)>, Vec<(usize, u8)>),
     /// Radio chatter of the player's flight.
@@ -2229,7 +2233,24 @@ impl Game {
             let Some((side, branch)) = t.side_of(killer) else {
                 continue;
             };
-            if side == unit || side != army || killer == 0 {
+            if side == unit || side != army {
+                continue;
+            }
+            // The player's AI gunner, 5.5 s later: one of the target words and "Good job" or
+            // "Well done" (`speakTargetDestroyed`, `speakRearGunTargetDestroyed`).
+            if killer == 0 {
+                if self.gunner_fit() && self.radio.ready("targetdestroyed", 0, now, 60.0) {
+                    let r = &mut self.combat.rng;
+                    let w = [
+                        "Target_destroyed",
+                        "Direct_hit_Target_destroyed",
+                        "Target_in_fire_Direct_hit",
+                    ][(r.uniform() * 3.0) as usize % 3];
+                    let g = ["Good_job", "Well_done"][(r.uniform() * 2.0) as usize % 2];
+                    let (c, _) = self.player_voice();
+                    self.radio_later
+                        .push((now + 5.5, c, 5, vec![w.into(), g.into()]));
+                }
                 continue;
             }
             let (Some((_, _, v)), Some(ti)) = (
@@ -2432,6 +2453,130 @@ impl Game {
     /// The AI flight leaders of the player's regiment on their way (`Traffic::leader_calls`):
     /// time to target, and mission accomplished with the way home, the height and a bomber's
     /// thanks to its escort. Spoken by the squadron's first voice (`actorVoice` 3).
+    /// The player's AI gunner can speak: the aircraft has turrets and the gunner is fit
+    /// (`astatePilotStates[1] < 90`).
+    fn gunner_fit(&self) -> bool {
+        self.assets
+            .turret_arcs
+            .as_ref()
+            .is_some_and(|a| !a.is_empty())
+            && self.sim.systems.crew.get(1).is_some_and(|&c| c < 90)
+    }
+
+    /// Calls about the player's own flying: the AI leader's when the player straggles
+    /// (`RealFlightModel`, every 128 ticks: `speakDeviateSmall`/`Big`), a friend's when an AI
+    /// aircraft pulls up low (`speakPullUp`), and an IL-2 gunner's under high g
+    /// (`IL_2.update`: `speakRearGunShake`).
+    fn player_calls(&mut self) {
+        let now = self.clock;
+        let army = self.player_army;
+        let alive = !self.sim.structure.destroyed;
+        // The IL-2 family (`IL_2` and its subclasses).
+        if alive
+            && self.il2_family
+            && self.gunner_fit()
+            && (self.sim.overload > 7.0 || self.sim.overload < -0.7)
+            && self.radio.ready("reargunshake", 0, now, 20.0)
+        {
+            let w = if self.combat.rng.uniform() < 0.5 {
+                "Damn_what_are_you_doing"
+            } else {
+                "Look_out_Stop_that_Or_NO"
+            };
+            let (c, _) = self.player_voice();
+            self.radio.say(now, "reargun", 0.0, c, 5, &[&[w]]);
+        }
+        let Some(t) = self.traffic.as_mut() else {
+            return;
+        };
+        let pulls = std::mem::take(&mut t.pull_ups);
+        let deviate = if alive && now >= self.deviate_next && !self.sim.on_ground {
+            self.deviate_next = now + 128.0 * TICK;
+            t.player_straggles(self.sim.pos)
+        } else {
+            None
+        };
+        let t = self.traffic.as_ref().unwrap();
+        let me = alive.then_some(self.sim.pos);
+        let mut said: Vec<(String, usize, Vec<String>)> = Vec::new();
+        for n in pulls {
+            // The nearest friend (not the player) names the pilot: "Pull up!" and the like,
+            // at most every 30 s.
+            let who = 1 + n;
+            let (Some((side, branch)), Some(o)) = (
+                t.side_of(who),
+                t.squadron_place(who)
+                    .and_then(|k| orders::place_word(k / 4, k % 4)),
+            ) else {
+                continue;
+            };
+            let Some(v) = t
+                .nearest_friend(who, me)
+                .filter(|&f| f != 0)
+                .and_then(|f| t.voice_of_pilot(f))
+            else {
+                continue;
+            };
+            if side != army || !self.radio.ready("pullup", 0, now, 30.0) {
+                continue;
+            }
+            let w = [
+                "Pull_up_Pull_up",
+                "You_re_getting_too_close_Pull_up",
+                "Watch_the_ground_Pull_up",
+            ][(self.combat.rng.uniform() * 3.0) as usize % 3];
+            let c = radio::speech_country(&branch, side).to_owned();
+            said.push((c, v, vec![o.to_owned(), w.to_owned()]));
+        }
+        if let Some((lead, big)) = deviate {
+            // The squadron's first voice: "What the hell, stay on leader's course" (beyond
+            // 1.7 km, once in 4 minutes per side) or an oath and "Where are you, stay on
+            // course" (beyond 3 km, once in 10 minutes), then the leader's heading and height.
+            let side = army as usize;
+            let (c, _) = self.player_voice();
+            let mut first = Vec::new();
+            if big {
+                if self.radio.ready("deviatebig", side, now, 600.0) {
+                    let r = &mut self.combat.rng;
+                    let oath = if r.uniform() < 0.5 {
+                        ["Damn", "Damn1"][(r.uniform() * 2.0) as usize % 2]
+                    } else {
+                        ["What_the_Hell", "What_the_Hell1"][(r.uniform() * 2.0) as usize % 2]
+                    };
+                    let w = ["Where_are_you", "Stay_on_course"][(r.uniform() * 2.0) as usize % 2];
+                    first = vec![oath.to_owned(), w.to_owned()];
+                }
+            } else if self.radio.ready("deviatesmall", side, now, 240.0) {
+                let w = ["What_the_Hell", "Stay_on_leader_s_course"]
+                    [(self.combat.rng.uniform() * 2.0) as usize % 2];
+                first = vec![w.to_owned()];
+            }
+            if !first.is_empty() {
+                said.push((c.to_owned(), 1, first));
+                if let Some((track, z)) = t.track(lead) {
+                    if self.radio.ready("heading", side, now, 20.0) {
+                        let h = orders::heading_word(track.trunc() + 180.0);
+                        said.push((c.to_owned(), 1, vec!["Vector".into(), h.into()]));
+                    }
+                    if self.radio.ready("height", side, now, 20.0) {
+                        said.push((
+                            c.to_owned(),
+                            1,
+                            vec!["Height".into(), radio::height_word(z)],
+                        ));
+                    }
+                }
+                if !big {
+                    said.push((c.to_owned(), 1, vec!["Over".into()]));
+                }
+            }
+        }
+        for (c, v, words) in said {
+            let w: Vec<&str> = words.iter().map(|s| s.as_str()).collect();
+            self.radio.say(now, "flight", 0.0, &c, v, &[&w]);
+        }
+    }
+
     fn leader_calls(&mut self) {
         use traffic::LeaderCall as L;
         let alive = !self.sim.structure.destroyed;
@@ -4375,6 +4520,7 @@ impl Game {
         let (kills, targets) = std::mem::take(&mut self.call_news);
         self.kill_calls(&kills, &targets);
         self.leader_calls();
+        self.player_calls();
         // Drop Bombs On My Command: the flight drops with the player, once.
         if std::mem::take(&mut self.combat.bombs_away) && self.drop_with_me {
             self.drop_with_me = false;
@@ -6457,7 +6603,19 @@ fn main() {
                 }
             } else if w0.kind.starts_with("TAKEOFF") {
                 match world::takeoff_spot(&ends, w0.x, w0.y) {
-                    Some((x, y, heading)) => Start::Takeoff { x, y, heading },
+                    // The player's place in the flight lines up as the AI's would (`spawn`):
+                    // 40 m back per place, odd places 12 m aside.
+                    Some((x, y, heading)) => {
+                        let k = m.player_num as f64;
+                        let back = 40.0 * k;
+                        let side = if m.player_num % 2 == 1 { 12.0 } else { 0.0 };
+                        let (fx, fy) = (heading.cos(), heading.sin());
+                        Start::Takeoff {
+                            x: x - fx * back - fy * side,
+                            y: y - fy * back + fx * side,
+                            heading,
+                        }
+                    }
                     None => Start::Air {
                         pos: DVec3::new(w0.x, w0.y, 500.0),
                         toward: DVec3::new(w0.x, w0.y + 1.0, 500.0),
@@ -6466,9 +6624,18 @@ fn main() {
                 }
             } else {
                 let next = wing.waypoints.get(1).unwrap_or(w0);
+                // The player's place in the formation, as the AI's (`traffic::spawn`): 40 m
+                // back and 30 m right per place.
+                let p0 = DVec3::new(w0.x, w0.y, w0.z.max(100.0));
+                let dir = (DVec3::new(next.x, next.y, p0.z) - p0).normalize_or(DVec3::Y);
+                let right = DVec3::new(dir.y, -dir.x, 0.0);
+                let k = m.player_num as f64;
+                let pos = p0 - dir * (40.0 * k) + right * (30.0 * k);
                 Start::Air {
-                    pos: DVec3::new(w0.x, w0.y, w0.z.max(100.0)),
-                    toward: DVec3::new(next.x, next.y, next.z) + DVec3::new(0.0, 1e-3, 0.0),
+                    pos,
+                    toward: pos
+                        + (DVec3::new(next.x, next.y, next.z) - p0)
+                        + DVec3::new(0.0, 1e-3, 0.0),
                     speed: (w0.speed / 3.6).max(60.0),
                 }
             };
@@ -7351,6 +7518,11 @@ fn main() {
         drop_with_me: false,
         player_reg: None,
         radio_later: Vec::new(),
+        deviate_next: 0.0,
+        il2_family: il2_data::Classes::new(&vfs, &fms.keys)
+            .lineage(&assets.class)
+            .iter()
+            .any(|c| c == "IL_2"),
         call_news: Default::default(),
         radio: radio::Radio::new(video_setup.misc[0]),
         hud_order: menu::properties_vfs(&vfs, "i18n/hud_order", &menu::language()),

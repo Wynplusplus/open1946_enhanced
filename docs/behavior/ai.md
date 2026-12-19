@@ -97,7 +97,13 @@ clearance and run are as above, except:
   gear would fold).
 
 Flights starting in the air begin at their first waypoint in echelon (40 m back, 30 m to the
-side per aircraft).
+side per aircraft). The player starts in its own place (`playerNum`) of that echelon, or of the
+take-off line (40 m back per place, odd places 12 m aside), like the AI aircraft would.
+
+A leader the player straggles behind (the player not leading, farther than 1.7 km from the place
+before its own when odd, else the flight's first; looked at every 128 ticks in the air) flies
+its route at 0.7 throttle at most from then on (`bSlowDown`, never cleared) and calls the
+player back (`sound.md`).
 
 ## Landing
 **Land runways** (the runtime's `Airport.makeLandWay`, `AirportStatic.landWay`, `AutopilotAI`
