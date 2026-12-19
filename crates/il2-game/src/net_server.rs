@@ -1,6 +1,7 @@
 //! A server for the original game's network protocol (`docs/network/*.md`): original clients
 //! join it, load its mission and fly. `openil2 --serve <port> --mission <file>` runs it alone.
 
+use il2_formats::ntrk_play::UnitKind;
 use il2_net::channel::{Channel, Incoming, Msg, OBJ_DESTROY, OBJ_SPAWN};
 use il2_net::control::{class_id, ServerControl, ServerEvent, Spawn};
 use il2_net::mission::{FingerTables, MissionEvent, MissionServer, SectFile};
@@ -99,6 +100,11 @@ pub enum GameEvent {
     },
     /// A line for the player: chat or a notice.
     Message(String),
+    /// A mission actor (static or gun) was destroyed, by aircraft `by` (0: none or unknown).
+    GroundDead {
+        id: u16,
+        by: u16,
+    },
 }
 
 /// The owner of the game's own objects in the relay.
@@ -223,6 +229,10 @@ pub struct Server {
     /// The parking spot our own pilot holds.
     own_stay: i32,
     own_flying: bool,
+    /// Mission actors that are statics or guns, and those destroyed (with the gun's death
+    /// seed).
+    ground_kinds: HashMap<u16, UnitKind>,
+    dead_ground: HashMap<u16, i16>,
     /// Our own statistics (the host's user).
     own_stat: UserStat,
     own_cur: UserStat,
@@ -282,7 +292,19 @@ impl Server {
             .and_then(|l| l.iter().find(|(k, _)| k == "TIME"))
             .and_then(|(_, v)| v.parse().ok())
             .unwrap_or(12.0);
-        let actor_ids = actor_ids(vfs, fms, &text);
+        let (actor_ids, plan) = actor_ids(vfs, fms, &text);
+        // The ground objects whose deaths we replicate (`docs/network/relay.md`, "Ground
+        // objects"): statics (stationary objects, parked aircraft) and guns.
+        let ground_kinds: HashMap<u16, UnitKind> = plan
+            .iter()
+            .zip(&actor_ids)
+            .filter_map(|(e, &id)| match e {
+                crate::net_actors::Entry::Unit(k @ (UnitKind::Static | UnitKind::Gun)) => {
+                    Some((id, *k))
+                }
+                _ => None,
+            })
+            .collect();
         let born = born_places(&file);
         let m = il2_formats::mission::Mission::parse(text.as_bytes());
         let spots = crate::net_actors::first_static(vfs, &format!("maps/{}", m.map))
@@ -310,6 +332,8 @@ impl Server {
             events: Vec::new(),
             known: Vec::new(),
             own_stay: -1,
+            ground_kinds,
+            dead_ground: HashMap::new(),
             own_stat: UserStat::default(),
             own_cur: UserStat::default(),
             own_flying: false,
@@ -624,6 +648,14 @@ impl Server {
                 }
             }
             Incoming::Filtered(f) => {
+                // A death request for a parked aircraft or a gun (`68`, the killer, untimed).
+                if f.obj & 0x8000 == 0 && self.ground_kinds.contains_key(&f.obj) {
+                    if f.body.first() == Some(&68) {
+                        let by = ref_at_end(&f.body).map_or(0, |r| self.relay.global(cid, r));
+                        self.ground_death(f.obj, by);
+                    }
+                    return;
+                }
                 if f.obj & 0x8000 != 0 {
                     if let Some(o) = self.relay.find(cid, f.obj & 0x7fff) {
                         if o.kind == Kind::Aircraft {
@@ -731,6 +763,14 @@ impl Server {
             }
             return;
         }
+        // A death request for a static (`100`, the killer referenced; StationaryGeneric).
+        if self.ground_kinds.contains_key(&m.obj) {
+            if m.body.first() == Some(&100) {
+                let by = ref_at_end(&m.body).map_or(0, |r| self.relay.global(cid, r));
+                self.ground_death(m.obj, by);
+            }
+            return;
+        }
         if m.obj == self.mission.id {
             let c = &mut self.clients[i];
             let e = self.mission.on_message(&mut c.ch, m);
@@ -740,6 +780,13 @@ impl Server {
                     self.clients[i].loaded = true;
                     let out = self.relay.catch_up(self.clients[i].peer());
                     self.send(out);
+                    // The ground objects already destroyed (`netFirstUpdate`: `73`).
+                    let dead: Vec<(u16, i16)> =
+                        self.dead_ground.iter().map(|(&k, &v)| (k, v)).collect();
+                    for (id, seed) in dead {
+                        let body = ground_body(73, self.ground_kinds[&id], seed, None);
+                        self.clients[i].ch.send_guaranteed(id | 0x8000, body);
+                    }
                 }
                 MissionEvent::Other(m) => say!(self, "  unhandled {}", hex(&m.body)),
                 _ => {}
@@ -866,7 +913,64 @@ impl Server {
     }
 }
 
+/// The trailing reference of a message.
+fn ref_at_end(b: &[u8]) -> Option<u16> {
+    let n = b.len();
+    (n >= 3).then(|| u16::from_be_bytes([b[n - 2], b[n - 1]]))
+}
+
+/// A ground object's death message (`68`, the killer referenced) or state (`73`): statics
+/// carry a short (1: dead), guns their death seed and the first gun's yaw and pitch (left 0).
+fn ground_body(kind_byte: u8, kind: UnitKind, seed: i16, by: Option<u16>) -> Vec<u8> {
+    let mut b = vec![kind_byte];
+    match kind {
+        UnitKind::Gun => {
+            b.extend_from_slice(&seed.to_be_bytes());
+            b.extend_from_slice(&0f32.to_be_bytes());
+            b.extend_from_slice(&0f32.to_be_bytes());
+        }
+        _ if kind_byte == 73 => b.extend_from_slice(&1i16.to_be_bytes()),
+        _ => {}
+    }
+    if let Some(r) = by {
+        b.extend_from_slice(&r.to_be_bytes());
+    }
+    b
+}
+
 impl Server {
+    /// A static or gun destroyed (by the aircraft `by`, global id, 0 for none): we are its
+    /// master; everyone is told (`send_DeathCommand`) and the game hears of it.
+    fn ground_death(&mut self, id: u16, by: u16) {
+        let Some(&kind) = self.ground_kinds.get(&id) else {
+            return;
+        };
+        if self.dead_ground.contains_key(&id) {
+            return;
+        }
+        // A gun's death seed: 1…30000 (`Die`).
+        let seed =
+            1 + ((self.ms() as u32 ^ (id as u32).wrapping_mul(2_654_435_761)) % 30_000) as i16;
+        self.dead_ground.insert(id, seed);
+        say!(self, "ground object {id} destroyed by {by}");
+        let to: Vec<ClientId> = self
+            .clients
+            .iter()
+            .filter(|c| c.loaded)
+            .map(|c| c.id)
+            .collect();
+        let out = to
+            .into_iter()
+            .map(|to| Out::Guaranteed {
+                to,
+                obj: id | 0x8000,
+                body: ground_body(68, kind, seed, Some(self.relay.local(to, by))),
+            })
+            .collect();
+        self.send(out);
+        self.events.push(GameEvent::GroundDead { id, by });
+    }
+
     /// A user's record from our user to every approved client (`replicateStat`): kind, the
     /// record, the user (global id; ours is `ID_USER`).
     fn tell_stat(&mut self, kind: u8, rec: &UserStat, g: u16) {
@@ -981,6 +1085,10 @@ pub trait Link {
     fn scores(&self) -> Vec<(String, f32)>;
     /// Our running score, every 20 s (`7` to the server; a host tells everyone itself).
     fn report_score(&mut self, score: f32);
+    /// The mission's actor ids, in the actor list's order.
+    fn actor_ids(&self) -> Vec<u16>;
+    /// We destroyed mission actor `id` (a static or a gun).
+    fn ground_death(&mut self, id: u16, kind: UnitKind);
 }
 
 impl Link for Server {
@@ -989,6 +1097,13 @@ impl Link for Server {
     }
     fn report_score(&mut self, score: f32) {
         Server::report_score(self, score, 0);
+    }
+    fn actor_ids(&self) -> Vec<u16> {
+        self.mission.actor_ids.clone()
+    }
+    fn ground_death(&mut self, id: u16, _kind: UnitKind) {
+        let by = if self.own_flying { self.own_gid() } else { 0 };
+        Server::ground_death(self, id, by);
     }
     fn poll(&mut self) {
         Server::poll(self)
@@ -1210,11 +1325,15 @@ impl Server {
 }
 
 /// The actor id list for a mission (`net_actors`).
-fn actor_ids(vfs: &il2_vfs::Vfs, fms: &il2_data::FlightModels, text: &str) -> Vec<u16> {
+fn actor_ids(
+    vfs: &il2_vfs::Vfs,
+    fms: &il2_data::FlightModels,
+    text: &str,
+) -> (Vec<u16>, Vec<crate::net_actors::Entry>) {
     let m = il2_formats::mission::Mission::parse(text.as_bytes());
     let map = format!("maps/{}", m.map);
     let Ok(mut field) = crate::world::load_heights(vfs, &map) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let mut loader = il2_render::scene::Loader::new(vfs);
     if let Ok(t) = loader.load_terrain(&map) {
@@ -1231,7 +1350,7 @@ fn actor_ids(vfs: &il2_vfs::Vfs, fms: &il2_data::FlightModels, text: &str) -> Ve
         count(crate::net_actors::Entry::Airport)
     );
     eprintln!("mission actors: {}", ids.len());
-    ids
+    (ids, plan)
 }
 
 /// `--serve`: runs the server until interrupted.

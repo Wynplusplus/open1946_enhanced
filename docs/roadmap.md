@@ -73,7 +73,8 @@ What works today through OpenIL2's own designs, and would be replaced by ports o
   bombs, damage, smoke and fire, bail-outs, kills, ships and columns on their routes, the
   ground units the recording destroyed) and `*.TRK` batches play their tracks in turn
   (`formats/ntrk.md`). Dogfight multiplayer over the protocol is done (M7 below); not yet:
-  cooperative missions, the statistics messages and scoreboard, damage to ground objects
+  cooperative missions, damage to moving columns, ships, bridges and houses (statics and
+  guns are shared, `network/relay.md`)
   in multiplayer, and following a server to its next mission without rejoining;
 - AI: `Maneuver` (with the Hs 293, Fritz X and ToKG attacks), `AirGroup`, `ChiefGround`
   formations, bridges and making way, armed vehicles and ships, and the ships' damage model

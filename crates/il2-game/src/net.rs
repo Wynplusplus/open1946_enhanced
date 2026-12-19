@@ -176,6 +176,11 @@ struct Original {
     systems: Option<[Vec<u8>; 4]>,
     /// Tests (`IL2_NET_HIT=part`): client aircraft and when to hit them.
     test_hits: Vec<(u16, f64)>,
+    /// We host: the master of the mission's actors.
+    master: bool,
+    /// The mission's statics and guns: ground unit (column, unit) ↔ actor id.
+    ground: HashMap<(usize, usize), (u16, il2_formats::ntrk_play::UnitKind)>,
+    ground_rev: HashMap<u16, (usize, usize)>,
 }
 
 /// The type bit for messages to an aircraft's owner (`docs/network/relay.md`).
@@ -407,7 +412,11 @@ impl Net {
         server.set_password(password.map(str::to_owned));
         server.set_server(server_name.map(str::to_owned), max_players, true);
         eprintln!("net: hosting {mission} on port {port} (original protocol)");
-        Ok(Net::original(Box::new(server), name, army, key, loadout))
+        let mut n = Net::original(Box::new(server), name, army, key, loadout);
+        if let Role::Original(o) = &mut n.role {
+            o.master = true;
+        }
+        Ok(n)
     }
 
     /// Joins an original-protocol game at `addr` (an original game's server, or OpenIL2
@@ -487,6 +496,9 @@ impl Net {
                 ops: None,
                 dead: false,
                 test_hits: Vec::new(),
+                master: false,
+                ground: HashMap::new(),
+                ground_rev: HashMap::new(),
                 systems: None,
             })),
             id: 0,
@@ -1054,6 +1066,15 @@ impl Net {
                     }
                 }
                 GameEvent::Message(m) => events.push(Event::Message(m)),
+                GameEvent::GroundDead { id, by } => {
+                    let cu = match &self.role {
+                        Role::Original(o) => o.ground_rev.get(&id).copied(),
+                        _ => None,
+                    };
+                    if let Some((c, u)) = cu {
+                        events.push(Event::GroundDead(u32::from(by), c, u));
+                    }
+                }
             }
         }
     }
@@ -1400,6 +1421,66 @@ impl Net {
         self.coop.is_some()
     }
 
+    /// Over the original protocol: whether we host (the master of the mission's actors).
+    pub fn original_role(&self) -> Option<bool> {
+        match &self.role {
+            Role::Original(o) => Some(o.master),
+            _ => None,
+        }
+    }
+
+    /// The statics and guns shared over the original protocol (column, unit), in id order.
+    pub fn shared_ground(&self) -> Vec<(usize, usize)> {
+        match &self.role {
+            Role::Original(o) => {
+                let mut v: Vec<(u16, (usize, usize))> =
+                    o.ground_rev.iter().map(|(&k, &v)| (k, v)).collect();
+                v.sort();
+                v.into_iter().map(|x| x.1).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Over the original protocol: pairs the mission's statics and guns with their actor ids
+    /// (`net_actors::plan` against the ids the actor list gave).
+    pub fn bind_ground(
+        &mut self,
+        vfs: &Vfs,
+        text: &str,
+        ground: &crate::ground::Ground,
+        field: &il2_formats::map::HeightField,
+    ) {
+        let Role::Original(o) = &mut self.role else {
+            return;
+        };
+        use il2_formats::ntrk_play::UnitKind;
+        let kinds: Vec<UnitKind> = ground.actors.iter().map(|a| a.0).collect();
+        let plan = crate::net_actors::plan(vfs, text, &kinds, &|x, y| field.is_water(x, y));
+        let ids = o.server.actor_ids();
+        if ids.len() != plan.len() {
+            eprintln!(
+                "net: {} actor ids for {} actors; ground objects not shared",
+                ids.len(),
+                plan.len()
+            );
+            return;
+        }
+        let mut k = 0;
+        for (e, &id) in plan.iter().zip(&ids) {
+            if let crate::net_actors::Entry::Unit(kind) = e {
+                if let Some((_, Some(cu))) = ground.actors.get(k) {
+                    if matches!(kind, UnitKind::Static | UnitKind::Gun) {
+                        o.ground.insert(*cu, (id, *kind));
+                        o.ground_rev.insert(id, *cu);
+                    }
+                }
+                k += 1;
+            }
+        }
+        eprintln!("net: {} ground objects shared", o.ground.len());
+    }
+
     /// Hosting co-op (the host decides kills and ground units).
     pub fn is_coop_host(&self) -> bool {
         self.coop.is_some() && matches!(self.role, Role::Host { .. })
@@ -1497,6 +1578,12 @@ impl Net {
     /// Co-op: ground unit (column, unit) was destroyed: a client tells the host, the host
     /// everyone (sent twice; destroying it again does nothing).
     pub fn ground_dead(&mut self, col: usize, unit: usize) {
+        if let Role::Original(o) = &mut self.role {
+            if let Some(&(id, kind)) = o.ground.get(&(col, unit)) {
+                o.server.ground_death(id, kind);
+            }
+            return;
+        }
         if self.coop.is_none() {
             return;
         }

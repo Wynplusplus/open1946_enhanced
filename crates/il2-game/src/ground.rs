@@ -1750,6 +1750,22 @@ impl Ground {
         out
     }
 
+    /// Multiplayer over the original protocol: only the `[NStationary]` objects stay; the
+    /// moving columns are emptied (each machine would move its own; their units keep their
+    /// places in `actors`, which then name nothing).
+    pub fn statics_only(&mut self) {
+        for c in &mut self.columns {
+            if !c.fixed {
+                c.units.clear();
+            }
+        }
+        for a in &mut self.actors {
+            if a.1.is_some_and(|(c, _)| !self.columns[c].fixed) {
+                a.1 = None;
+            }
+        }
+    }
+
     /// No static comes back (track playback).
     pub fn no_respawn(&mut self) {
         for c in &mut self.columns {

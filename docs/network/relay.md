@@ -96,6 +96,30 @@ late joiners. `9` (ping report) is answered with `8` from the server's user to e
 ping (int), the user (reference). `43` and `45` (mod requests that need no answer when
 nothing is restricted) are taken without reply. Statistics are below.
 
+## Ground objects (`StationaryGeneric`, `PlaneGeneric`, `ArtilleryGeneric`)
+The mission's actors (`mission.md`, "Actor ids") are the server's objects; each machine holds
+a mirror. Their deaths:
+- **A mirror that would die** asks the master instead and stays alive until told:
+  stationary objects send a guaranteed `100`, parked aircraft and guns an untimed filtered
+  `68`; both carry the killer (one reference, none for no killer). The master ignores the
+  other kind of request.
+- **The master** kills the object and tells every mirror (guaranteed `68`): stationary
+  objects and parked aircraft with the killer only; guns with their death seed (2, short,
+  1…30000, which picks the wreck's pose), the first gun's yaw and pitch (4 + 4, floats), the
+  killer, then the other guns' yaw and pitch.
+- **A machine that joins** gets each object's state (guaranteed `73`): a short, positive when
+  dead (statics 1, guns the seed), guns followed by their yaw and pitch pairs. A parked
+  aircraft that is hidden also gets `72`.
+- **A gun coming back** (dogfight respawn) is announced with `82`; its fire goes out as
+  filtered `70` (target, time, gun) and `84` (tracking).
+- OpenIL2 shares the deaths of statics and guns both ways, joining or hosting. Its server sends
+  the gun angles as 0. It keeps a multiplayer mission's `[NStationary]` objects as ground
+  units (destructible) but not the moving columns, whose movement it doesn't replicate, and no
+  gun fires (the master's `70`/`84` are not ported). A unit it destroys dies at once instead
+  of waiting for the master. Respawns (`82`) are left to each machine's own respawn timer.
+  Columns, ships, bridges and houses are not shared yet. Test hook:
+  `IL2_NET_KILL_GROUND=k,t` destroys the k-th shared object at t s as if we had.
+
 ## Statistics (`NetUser`, `NetUserStat`)
 A record (big-endian): eight ints (missions, sorties, take-offs, landings, ditchings,
 bail-outs, deaths, captures), nine floats (flying times: total, single, multiplayer, gunner,

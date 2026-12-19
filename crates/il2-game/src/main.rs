@@ -1124,7 +1124,17 @@ struct CoopNews {
 impl CoopNews {
     /// Sends it: the host credits its clients and tells everyone of every ground unit lost; a
     /// client tells the host of the units it destroyed.
-    fn send(self, net: Option<&mut net::Net>) {
+    fn send(self, mut net: Option<&mut net::Net>) {
+        // Over the original protocol: the statics and guns we destroyed (the host: all).
+        if let Some(net) = net.as_deref_mut().filter(|n| n.original_role().is_some()) {
+            let host = net.original_role() == Some(true);
+            for (col, unit, ours) in self.ground {
+                if host || ours {
+                    net.ground_dead(col, unit);
+                }
+            }
+            return;
+        }
         let Some(net) = net.filter(|n| n.is_coop()) else {
             return;
         };
@@ -4896,6 +4906,20 @@ impl Game {
     /// Multiplayer: messages in (damage to us, others' rounds, news), our state out.
     fn net_step(&mut self) {
         let Some(net) = self.net.as_mut() else { return };
+        // Tests (`IL2_NET_KILL_GROUND=k,t`): at t s we destroy the k-th shared ground object.
+        if let Some((k, t)) = std::env::var("IL2_NET_KILL_GROUND").ok().and_then(|v| {
+            let (k, t) = v.split_once(',')?;
+            Some((k.parse::<usize>().ok()?, t.parse::<f64>().ok()?))
+        }) {
+            static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if self.clock >= t && !DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                if let (Some(&(c, u)), Some(g)) = (net.shared_ground().get(k), self.ground.as_mut())
+                {
+                    eprintln!("test: destroying shared ground object {k} (column {c}, unit {u})");
+                    g.destroy_remote(c, u, Some(0));
+                }
+            }
+        }
         // Our score for everyone's statistics (`NetUserStat.score`): kills, less friends.
         net.send_stat(self.combat.tally.score(&[], false, false) as f64);
         for e in net.poll(&self.vfs, &self.fms, &self.field) {
@@ -9740,11 +9764,29 @@ fn main() {
                 |w| traffic::wing_army(&armies, w),
             )
     };
+    // Over the original protocol the mission's statics stay (their deaths are shared), the
+    // moving columns and the guns' fire do not.
+    let original_mp = net_conn
+        .as_ref()
+        .is_some_and(|n| n.original_role().is_some());
     let mut columns = mission
         .as_ref()
-        .filter(|m| !args.no_ai && (!m.chiefs.is_empty() || ground::has_stationary_units(m)))
+        .filter(|m| {
+            (!args.no_ai && !m.chiefs.is_empty())
+                || ((!args.no_ai || original_mp) && ground::has_stationary_units(m))
+        })
         .map(|m| {
-            ground::Ground::from_mission(&vfs, &fms, m, &field, &objects::season(&vfs, &args.map))
+            let mut g = ground::Ground::from_mission(
+                &vfs,
+                &fms,
+                m,
+                &field,
+                &objects::season(&vfs, &args.map),
+            );
+            if original_mp {
+                g.statics_only();
+            }
+            g
         });
     if args.play.is_some() {
         // Tracks bring their own deaths and respawns.
@@ -9752,10 +9794,23 @@ fn main() {
             g.no_respawn();
         }
     }
+    // Over the original protocol: the statics and guns shared with the other machines.
+    if let (Some(n), Some(g), Some(path)) =
+        (net_conn.as_mut(), columns.as_ref(), args.mission.as_ref())
+    {
+        if n.original_role().is_some() {
+            if let Some(d) = vfs.read(path).ok().or_else(|| std::fs::read(path).ok()) {
+                n.bind_ground(&vfs, &String::from_utf8_lossy(&d), g, &field);
+            }
+        }
+    }
     let units_in_ground = columns.is_some();
     let mut batteries = Vec::new();
     // Co-op clients: the host's guns do the shooting.
-    if let Some(g) = columns.as_ref().filter(|_| args.coop_slot.is_none()) {
+    if let Some(g) = columns
+        .as_ref()
+        .filter(|_| args.coop_slot.is_none() && !original_mp)
+    {
         batteries = flak::batteries(&vfs, &fms, g);
         let n = batteries.len();
         batteries.extend(flak::ship_batteries(&vfs, &fms, g, n));

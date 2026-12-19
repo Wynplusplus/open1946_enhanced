@@ -71,6 +71,9 @@ pub struct Client {
     fingers: Option<FingerTables>,
     /// The users' scores as the server last told them (`4`, `6` from its user), by name.
     scores: HashMap<String, f32>,
+    /// The mission's actor ids as the server gave them (`3` messages).
+    actor_ids: Vec<u16>,
+    actor_set: HashSet<u16>,
 }
 
 impl Client {
@@ -177,6 +180,8 @@ impl Client {
             password: password.map(str::to_owned),
             fingers,
             scores: HashMap::new(),
+            actor_ids: Vec::new(),
+            actor_set: HashSet::new(),
         };
         say!(
             c,
@@ -292,6 +297,30 @@ impl Client {
                         gid: id,
                         body: m.body,
                     });
+                } else if self.actor_set.contains(&id) {
+                    // A mission actor's death (`68`, the killer referenced) or state on
+                    // joining (`73`, a short: dead when positive).
+                    match m.body.first() {
+                        Some(68) => {
+                            let r = if m.body.len() >= 3 {
+                                let n = m.body.len();
+                                u16::from_be_bytes([m.body[n - 2], m.body[n - 1]])
+                            } else {
+                                0
+                            };
+                            let by = if r & 0x8000 != 0 { r & 0x7fff } else { 0 };
+                            say!(self, "ground object {id} destroyed by {by}");
+                            self.events.push(GameEvent::GroundDead { id, by });
+                        }
+                        Some(73)
+                            if m.body.len() >= 3
+                                && i16::from_be_bytes([m.body[1], m.body[2]]) > 0 =>
+                        {
+                            say!(self, "ground object {id} already destroyed");
+                            self.events.push(GameEvent::GroundDead { id, by: 0 });
+                        }
+                        _ => {}
+                    }
                 } else if self.users.contains_key(&id)
                     && matches!(
                         m.body.first(),
@@ -437,6 +466,13 @@ impl Client {
                 self.ch.send_guaranteed(obj, vec![M_SEND]);
             }
             Some(M_SEND) => self.mission_parts.push(body.to_vec()),
+            Some(M_ACTORS) => {
+                for c in body[1..].chunks_exact(2) {
+                    let id = u16::from_be_bytes([c[0], c[1]]);
+                    self.actor_ids.push(id);
+                    self.actor_set.insert(id);
+                }
+            }
             Some(M_SENT) => {
                 self.mission = SectFile::from_stream(&self.mission_parts);
                 self.ch.send_guaranteed(obj, vec![M_ACTORS]);
@@ -496,6 +532,23 @@ impl Client {
 }
 
 impl Link for Client {
+    fn actor_ids(&self) -> Vec<u16> {
+        self.actor_ids.clone()
+    }
+    fn ground_death(&mut self, id: u16, kind: il2_formats::ntrk_play::UnitKind) {
+        // Our aircraft as the killer (our own objects carry bit 15), or none.
+        let by = self.own.map_or(0, |o| o | 0x8000);
+        let mut req = vec![68];
+        req.extend_from_slice(&by.to_be_bytes());
+        // Parked aircraft and guns take an untimed filtered `68`; stationary objects a
+        // guaranteed `100`. A static can be either: both go, each ignored by the other kind.
+        self.ch.send_filtered(id, None, req);
+        if kind == il2_formats::ntrk_play::UnitKind::Static {
+            let mut g = vec![100];
+            g.extend_from_slice(&by.to_be_bytes());
+            self.ch.send_guaranteed(id, g);
+        }
+    }
     fn scores(&self) -> Vec<(String, f32)> {
         self.scores.iter().map(|(k, v)| (k.clone(), *v)).collect()
     }
