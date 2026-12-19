@@ -6603,6 +6603,11 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
                 .and_then(|c| c.items.first())
                 .and_then(|p| p.missions.first())
                 .map(|m| (m.path.clone(), m.briefing.clone()));
+            // Tests: another mission (`IL2_SHOT_MISSION`).
+            let first = match std::env::var("IL2_SHOT_MISSION") {
+                Ok(p) => Some((p, String::new())),
+                Err(_) => first,
+            };
             if let Some((path, text)) = first {
                 menu.open_briefing(&path, text, false);
                 menu.open_arming(Screen::Briefing);

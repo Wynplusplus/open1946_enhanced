@@ -84,10 +84,9 @@ What the runtime does with each flag, and what OpenIL2 does so far:
   falling bomb; on together with Wind & Turbulence, a bomb faster than 35 m/s meets the air
   relative to the steady wind. Done.
 - Bomb Fuzes (the world's setting, every bomb): a bomb striking before its fuze armed is a dud
-  (`Bomb.isArmed`). The fuze (`Fuze.selectFuze` with the default fuze type): SC 50s carry the
-  El.AZ 25 (armed 1 s after release), Parafrag 8s the M120 (2.5 s), every other bomb a generic
-  fuze armed after 1 s below 75 kg, 2 s from 75 kg. Torpedoes and rockets have none. (The
-  fuze-type choice and the El.AZ mode switch of the arming screen are not ported.) Done.
+  (`Bomb.isArmed`). Bombs that list fuzes (SC 50, Parafrag 8) arm as their fuze does
+  (docs/behavior/weapons.md, "Fuzes"); every other bomb has a generic fuze armed after 1 s
+  below 75 kg, 2 s from 75 kg. Torpedoes and rockets have none. Done.
 - Fragile Torpedoes (aircraft's torpedoes, not parachute torpedoes): on entering the water a
   torpedo breaks up when faster than its `impactSpeed` (m/s), or when its entry angle is above
   `impactAngleMax`, below `impactAngleMin` (degrees) or within 8° of vertical; each value from

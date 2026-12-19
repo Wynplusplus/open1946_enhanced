@@ -133,6 +133,8 @@ pub const CMDS: &[Cmd] = &[
     cmd!("pilot", "AIRCRAFT_CARRIERHOOK", KeyY),
     cmd!("pilot", "COCKPITDOOR", KeyP),
     cmd!("pilot", "AUX_E", KeyD),
+    // `AUX_B`: the electric fuzes' mode switch (unbound in the original's defaults).
+    cmd!("pilot", "AUX_B", Abort, []),
     // Level stabilizer: the original's N is OpenIL2's air brake, so unbound.
     cmd!("pilot", "AIRCRAFT_STABILIZER", LaunchMail, []),
     // Bomb sight (`5advanced`): unbound in the original's defaults; OpenIL2 binds the

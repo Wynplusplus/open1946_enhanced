@@ -16,6 +16,8 @@ pub struct Arming {
     pub bomb_delay: f32,
     /// The tactical number on the aircraft.
     pub number_on: bool,
+    /// The bomb fuze type chosen with Bomb Fuzes on (`UserCfg.fuzeType`, `Fuze.type`).
+    pub fuze_type: i32,
 }
 
 impl Default for Arming {
@@ -27,6 +29,7 @@ impl Default for Arming {
             rocket_delay: 10.0,
             bomb_delay: 0.0,
             number_on: true,
+            fuze_type: 0,
         }
     }
 }
@@ -51,6 +54,7 @@ impl Arming {
                 "rocketdelay" => a.rocket_delay = v.clamp(1.0, 60.0),
                 "bombdelay" => a.bomb_delay = v.clamp(0.0, 128.0),
                 "numberOn" => a.number_on = v != 0.0,
+                "fuzeType" => a.fuze_type = v.clamp(0.0, 8.0) as i32,
                 _ => {}
             }
         }
@@ -62,12 +66,13 @@ impl Arming {
         let _ = std::fs::write(
             dir.join("arming.ini"),
             format!(
-                "[cover]\nmashinegun {}\ncannon {}\nrocket {}\nrocketdelay {}\nbombdelay {}\n[net]\nnumberOn {}\n",
+                "[cover]\nmashinegun {}\ncannon {}\nrocket {}\nrocketdelay {}\nbombdelay {}\nfuzeType {}\n[net]\nnumberOn {}\n",
                 self.mg,
                 self.cannon,
                 self.rocket,
                 self.rocket_delay,
                 self.bomb_delay,
+                self.fuze_type,
                 self.number_on as u8
             ),
         );
@@ -76,13 +81,14 @@ impl Arming {
     /// The `--arming` value.
     pub fn arg(&self) -> String {
         format!(
-            "{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{}",
             self.mg,
             self.cannon,
             self.rocket,
             self.rocket_delay,
             self.bomb_delay,
-            self.number_on as u8
+            self.number_on as u8,
+            self.fuze_type
         )
     }
 
@@ -91,7 +97,8 @@ impl Arming {
             .split(',')
             .map(|x| x.trim().parse().ok())
             .collect::<Option<_>>()?;
-        (v.len() == 6).then(|| Arming {
+        (v.len() == 6 || v.len() == 7).then(|| Arming {
+            fuze_type: v.get(6).map_or(0, |t| t.clamp(0.0, 8.0) as i32),
             mg: v[0].clamp(100.0, 1000.0),
             cannon: v[1].clamp(100.0, 1000.0),
             rocket: v[2].clamp(100.0, 1000.0),
@@ -156,6 +163,7 @@ mod tests {
             rocket_delay: 5.0,
             bomb_delay: 2.0,
             number_on: false,
+            fuze_type: 5,
         };
         a.save(&dir);
         assert_eq!(Arming::load(&dir), a);

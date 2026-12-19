@@ -1,6 +1,6 @@
 # Weapons
 
-Status: **specified from the runtime** for guns, bombs and rockets; turrets, torpedoes, fuzes: TODO.
+Status: **specified from the runtime** for guns, bombs, rockets and fuzes; turrets, torpedoes: TODO.
 
 ## Data
 - **Loadouts.** An aircraft class's static initializer calls `Aircraft.weaponTriggersRegister(cls, int[])`
@@ -195,3 +195,38 @@ distance (`fSightCurDistance`, m ahead along the ground) and automation (`bSight
   automation switches off. The log shows `BombsightAutomationON`/`OFF`. The original's
   Lotfe needs 850 m of altitude for automation; OpenIL2 has no such floor.
 - The sight's keys work from the bombardier's station and from the pilot's seat.
+
+## Fuzes (`Fuze`, `Fuze_EL_AZ`, Bomb Fuzes on)
+A bomb class may list fuze classes (`fuze`). Each fuze class gives `type` (0 instant, 1 delay,
+2 low level, 3 long delay, 4 electric, 5 electric (sea), 6 electric long delay, 7 electric air
+burst, 8 barometric), `armingTime` (ms, 2000 without it), `airTravelToArm` (m), its delays
+(`fixedDelay`, or `minDelay`…`maxDelay`), `dateStart`/`dateEnd` (yyyymmdd) and
+`fuzeSelectionMode`. OpenIL2 reads them from the installed classes.
+- **Choice (`Fuze.selectFuze`):**
+  - The bomb takes the last of its fuzes of the chosen type that is in service on the mission's
+    date and accepts the bomb delay.
+  - Failing that, it takes the first fuze, or, when type 1 or 2 was asked for, the last fuze of
+    the other of those two. The delay is then brought into that fuze's range, or to the nearest
+    of its fixed delays.
+  - The player's type is the arming screen's choice (`UserCfg.fuzeType`, kept as `fuzeType`
+    in `arming.ini`); AI bombs ask for type 0.
+- **Arming screen:** with Bomb Fuzes on and a loadout whose bombs list fuzes, it shows "Bomb
+  Fuze Type" (`neta.BombFuze`, at 659/484 with the box at 822/484). The box offers the types of
+  the fuzes in service on the mission's date (`arming.FuzeType_<n>`), or the first fuze's type
+  if none is. The original also swaps the Bomb Delay field for a list of the fuze's delays
+  (`addDelayValues`); OpenIL2 keeps the Bomb Delay field.
+- **Armed or not, at impact (`isFuzeArmed`):** with `airTravelToArm` 0 the fuze is always
+  armed; with it set, once the bomb has travelled that far; without it, once `armingTime` has
+  passed since release.
+- **Electric fuzes (`Fuze_EL_AZ`):**
+  - **Modes:** instant, short delay and long delay. Each fuze class's code gives, per mode, a
+    window in which its capacitor charges (`getProbableArmingMin`/`Max`, ms) and a detonation
+    delay (`getDetonationDelay`). OpenIL2 runs that code from the installed classes.
+  - **Arming:** before the window the fuze isn't armed; after it, it is; inside, it is armed
+    with probability `(t − (max − min))/(max − min) + 0.1`. Not armed in the instant or short
+    mode, it tries again in the long-delay mode (`switchToBackupMode`), whose delay then holds;
+    not armed in that mode either, the bomb is a dud.
+  - **Mode switch:** `AUX_B` (`AircraftLH.auxPressed(2)`; unbound) cycles instant → short →
+    long for the player's bombs, with "EL_AZ_Mode_Short", "EL_AZ_Mode_Long" or
+    "EL_AZ_Mode_Instant" in the control log. Each bomb keeps the mode it was released in. The
+    mode's delay becomes the bomb delay.

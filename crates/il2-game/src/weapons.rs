@@ -515,12 +515,231 @@ fn ground_normal(field: &HeightField, x: f64, y: f64) -> DVec3 {
     .normalize()
 }
 
+/// A bomb fuze's delays (`fixedDelay`, `minDelay`…`maxDelay`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Delays {
+    None,
+    Fixed(Vec<f64>),
+    Range(f64, f64),
+}
+
+/// A bomb fuze class (`Fuze`, docs/behavior/weapons.md, "Fuzes").
+#[derive(Clone, Debug)]
+pub struct FuzeSpec {
+    /// The class's short name (`Fuze_EL_AZ25`).
+    pub class: String,
+    /// `type`: 0 instant, 1 delay, 2 low level, 3 long delay, 4 electric, 5 electric (sea),
+    /// 6 electric long delay, 7 electric air burst, 8 barometric.
+    pub kind: i32,
+    /// `armingTime`, seconds (2 without it).
+    pub arming: f64,
+    /// `airTravelToArm`, metres (−1 without it: armed by time).
+    pub air_travel: f64,
+    pub delays: Delays,
+    /// `dateStart`, `dateEnd` (yyyymmdd).
+    pub dates: (u32, u32),
+    /// `fuzeSelectionMode`: the fuze has a mode switch in the cockpit.
+    pub selection_mode: i32,
+    /// Electric fuzes (`Fuze_EL_AZ`): for the instant, short-delay and long-delay modes, the
+    /// window in which the capacitor charges (ms after release, `getProbableArmingMin`/`Max`)
+    /// and the detonation delay (s, `getDetonationDelay`).
+    pub el_az: Option<[(f64, f64, f64); 3]>,
+}
+
+impl FuzeSpec {
+    fn load(classes: &il2_data::Classes, full: &str) -> Option<FuzeSpec> {
+        let p = classes.class_properties(full);
+        if p.is_empty() {
+            return None;
+        }
+        let num = |k: &str| match p.get(k) {
+            Some(Value::Num(v)) => Some(*v),
+            _ => None,
+        };
+        let delays = match (num("minDelay"), num("maxDelay"), p.get("fixedDelay")) {
+            (Some(a), Some(b), _) if a != -1.0 || b != -1.0 => Delays::Range(a, b),
+            (_, _, Some(Value::List(l))) => Delays::Fixed(
+                l.iter()
+                    .filter_map(|v| match v {
+                        Value::Num(n) => Some(*n),
+                        _ => None,
+                    })
+                    .collect(),
+            ),
+            _ => Delays::None,
+        };
+        let el_az = classes
+            .lineage(full)
+            .iter()
+            .any(|c| c.ends_with("Fuze_EL_AZ"))
+            .then(|| {
+                std::array::from_fn(|m| {
+                    let f = [("releasedBombMode", m as i32 + 1)];
+                    let get = |name: &str, desc: &str| {
+                        classes.method_number(full, name, desc, &f).unwrap_or(0.0)
+                    };
+                    (
+                        get("getProbableArmingMin", "()I"),
+                        get("getProbableArmingMax", "()I"),
+                        get("getDetonationDelay", "()F"),
+                    )
+                })
+            });
+        Some(FuzeSpec {
+            class: full.rsplit('.').next().unwrap_or(full).to_owned(),
+            kind: num("type").unwrap_or(0.0) as i32,
+            arming: num("armingTime").unwrap_or(2000.0) / 1000.0,
+            air_travel: num("airTravelToArm").unwrap_or(-1.0),
+            delays,
+            dates: (
+                num("dateStart").unwrap_or(0.0) as u32,
+                num("dateEnd").unwrap_or(19_999_999.0) as u32,
+            ),
+            selection_mode: num("fuzeSelectionMode").unwrap_or(0.0) as i32,
+            el_az,
+        })
+    }
+
+    /// Whether `delay` is one this fuze can be set to.
+    fn takes(&self, delay: f64) -> bool {
+        match &self.delays {
+            Delays::Range(a, b) => delay >= *a && delay <= *b,
+            Delays::Fixed(v) => {
+                v.first().is_none_or(|f| delay >= *f) && v.last().is_none_or(|l| delay <= *l)
+            }
+            Delays::None => true,
+        }
+    }
+
+    /// The nearest delay this fuze can be set to.
+    fn clamp_delay(&self, delay: f64) -> f64 {
+        match &self.delays {
+            Delays::Range(a, b) => delay.clamp(*a, *b),
+            Delays::Fixed(v) if v.is_empty() => 0.0,
+            Delays::Fixed(v) => *v
+                .iter()
+                .min_by(|a, b| (*a - delay).abs().total_cmp(&(*b - delay).abs()))
+                .expect("not empty"),
+            Delays::None => 0.0,
+        }
+    }
+
+    /// The delays the arming screen offers (`addDelayValues`): the fixed ones, or the range in
+    /// steps of 0.5 s (0.1 s under half a second, 5 s over 30 s) and its end.
+    pub fn delay_choices(&self) -> Vec<f64> {
+        match &self.delays {
+            Delays::Fixed(v) => v.clone(),
+            Delays::Range(a, b) => {
+                let step = if b - a < 0.5 {
+                    0.1
+                } else if b - a > 30.0 {
+                    5.0
+                } else {
+                    0.5
+                };
+                let mut out = Vec::new();
+                let mut x = *a;
+                while x < *b {
+                    out.push(x);
+                    x += step;
+                }
+                out.push(*b);
+                out
+            }
+            Delays::None => Vec::new(),
+        }
+    }
+
+    /// `isFuzeArmed` at impact, `t` seconds and `travelled` metres after release. An electric
+    /// fuze whose capacitor hasn't charged in its mode falls back to the long delay
+    /// (`switchToBackupMode`), which `mode` then holds.
+    fn armed(&self, mode: &mut u8, t: f64, travelled: f64, rng: &mut Rng) -> bool {
+        if let Some(tab) = &self.el_az {
+            let ms = t * 1000.0;
+            loop {
+                let (lo, hi, _) = tab[(*mode as usize).clamp(1, 3) - 1];
+                let armed = if ms < lo {
+                    false
+                } else if ms > hi {
+                    true
+                } else {
+                    let span = hi - lo;
+                    rng.uniform() < (ms - span) / span + 0.1
+                };
+                if armed {
+                    return true;
+                }
+                if *mode == 3 {
+                    return false;
+                }
+                *mode = 3;
+            }
+        }
+        if self.air_travel == 0.0 {
+            true
+        } else if self.air_travel < 0.0 {
+            t >= self.arming
+        } else {
+            travelled >= self.air_travel
+        }
+    }
+}
+
+/// `Fuze.selectFuze`: of a bomb's fuzes, the last of type `kind` that takes `delay` and is in
+/// service on `date`; else the first fuze (or, asked for type 1 or 2, the last of the other),
+/// with the delay brought into its range. Returns the fuze and its delay.
+pub fn select_fuze(
+    fuzes: &[Arc<FuzeSpec>],
+    kind: i32,
+    delay: f64,
+    date: u32,
+) -> Option<(Arc<FuzeSpec>, f64)> {
+    let mut chosen = None;
+    let mut fallback = 0;
+    for (i, f) in fuzes.iter().enumerate() {
+        if f.kind != kind {
+            if (kind == 2 && f.kind == 1) || (kind == 1 && f.kind == 2) {
+                fallback = i;
+            }
+        } else if f.takes(delay) && date >= f.dates.0 && date <= f.dates.1 {
+            chosen = Some(f.clone());
+        }
+    }
+    match chosen {
+        Some(f) => Some((f, delay)),
+        None => {
+            let f = fuzes.get(fallback)?.clone();
+            let d = f.clamp_delay(delay);
+            Some((f, d))
+        }
+    }
+}
+
+/// The fuze types the arming screen offers for a bomb (`populateFuzes`): those of its fuzes in
+/// service on `date`, or the first fuze's type when none is.
+pub fn fuze_types(fuzes: &[Arc<FuzeSpec>], date: u32) -> Vec<i32> {
+    let mut out: Vec<i32> = fuzes
+        .iter()
+        .filter(|f| date >= f.dates.0 && date <= f.dates.1)
+        .map(|f| f.kind)
+        .collect();
+    if out.is_empty() {
+        out.extend(fuzes.first().map(|f| f.kind));
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// A bomb or rocket type (`docs/behavior/weapons.md`, "Bombs and rockets").
 #[derive(Clone, Debug)]
 pub struct OrdnanceSpec {
     pub name: String,
-    /// Seconds after release before the fuze is armed (Bomb Fuzes).
+    /// Seconds after release before the fuze is armed (Bomb Fuzes), for bombs without a fuze
+    /// list of their own.
     pub arm_time: f64,
+    /// The bomb's own fuzes (`fuze`), if it lists any.
+    pub fuzes: Vec<Arc<FuzeSpec>>,
     pub rocket: bool,
     pub mesh: Option<String>,
     pub mass: f64,
@@ -606,6 +825,10 @@ pub struct Store {
     pub life: Option<f64>,
     /// The player's bomb fuze delay (`setBombDelay`), seconds.
     pub delay: f64,
+    /// The fuze the bombs carry (Bomb Fuzes), and an electric fuze's mode switch (1 instant,
+    /// 2 short delay, 3 long delay; `Fuze_EL_AZ.selectedFuzeMode`).
+    pub fuze: Option<Arc<FuzeSpec>>,
+    pub el_mode: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -636,6 +859,9 @@ pub struct Projectile {
     /// A delayed fuze: seconds from impact to explosion, and whether it lies there waiting.
     delay: f64,
     parked: bool,
+    /// The bomb's fuze and its mode, and where it was released.
+    fuze: Option<(Arc<FuzeSpec>, u8)>,
+    start: DVec3,
     /// Its strike was counted for the player's statistics.
     counted: bool,
 }
@@ -738,10 +964,21 @@ pub fn ordnance(classes: &il2_data::Classes, gun: &str) -> Option<OrdnanceSpec> 
     } else {
         2.0
     };
+    let fuzes: Vec<Arc<FuzeSpec>> = match p.get("fuze") {
+        Some(Value::List(l)) => l
+            .iter()
+            .filter_map(|v| match v {
+                Value::Str(c) => FuzeSpec::load(classes, c).map(Arc::new),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
     let guided = classes.lineage(round).iter().any(|c| c == "RocketBomb");
     let fritz = classes.lineage(round).iter().any(|c| c == "RocketFritzX");
     Some(OrdnanceSpec {
         arm_time,
+        fuzes,
         guided,
         fritz,
         name: gun.to_owned(),
@@ -800,7 +1037,6 @@ pub fn mount_stores(
             .find(|(n, _)| n.eq_ignore_ascii_case(&hook))
             .map_or(Mat4::IDENTITY, |(_, f)| *f);
         out.push(Store {
-            spec,
             frame,
             trigger: weapons.triggers.get(i).copied().unwrap_or(3),
             count: (*count).max(1),
@@ -808,6 +1044,10 @@ pub fn mount_stores(
             in_bay: hook.to_ascii_lowercase().starts_with("_bombspawn"),
             life: None,
             delay: 0.0,
+            // `selectFuzeAutomatically` with the default type.
+            fuze: select_fuze(&spec.fuzes, 0, 0.0, 0).map(|f| f.0),
+            el_mode: 1,
+            spec,
         });
     }
     out
@@ -887,6 +1127,8 @@ pub fn release(
                 life,
                 delay,
                 parked: false,
+                fuze: None,
+                start: at,
             });
         } else if sp.rocket {
             // Launch along the aircraft axis at 200 m/s more, a third of the vertical speed kept.
@@ -918,6 +1160,8 @@ pub fn release(
                 life,
                 delay,
                 parked: false,
+                fuze: None,
+                start: at,
             });
         } else {
             let k = 0.04;
@@ -961,6 +1205,8 @@ pub fn release(
                 life,
                 delay,
                 parked: false,
+                fuze: s.fuze.clone().map(|f| (f, s.el_mode)),
+                start: at,
             });
         }
     }
@@ -1207,9 +1453,23 @@ pub fn fly(
             player_impact(p, at, hit_obj.is_some());
         }
         // A bomb whose fuze had not armed is a dud (`Bomb.isArmed`).
-        if at.is_some() && fuzes && !sp.rocket && sp.torpedo.is_none() && p.t < sp.arm_time {
-            projectiles.swap_remove(i);
-            continue;
+        if let (Some(hit), true) = (at, fuzes && !sp.rocket && sp.torpedo.is_none()) {
+            let (t, start) = (p.t, p.start);
+            let armed = match p.fuze.as_mut() {
+                Some((f, mode)) => {
+                    let ok = f.armed(mode, t, start.distance(hit), rng);
+                    // An electric fuze goes off after its mode's delay.
+                    if let (true, Some(tab)) = (ok, &f.el_az) {
+                        p.delay = tab[(*mode as usize).clamp(1, 3) - 1].2;
+                    }
+                    ok
+                }
+                None => t >= sp.arm_time,
+            };
+            if !armed {
+                projectiles.swap_remove(i);
+                continue;
+            }
         }
         if let (Some(at), true) = (at, p.delay > 0.0) {
             p.pos = at;
@@ -1525,5 +1785,91 @@ mod convergence_tests {
         }
         assert!((p.z - 0.75).abs() < 0.1, "{p:?}");
         assert!(p.y.abs() < 0.1, "{p:?}");
+    }
+}
+
+#[cfg(test)]
+mod fuze_tests {
+    use super::*;
+
+    fn el(kind: i32, dates: (u32, u32)) -> Arc<FuzeSpec> {
+        Arc::new(FuzeSpec {
+            class: format!("EL{kind}"),
+            kind,
+            arming: 1.0,
+            air_travel: -1.0,
+            delays: Delays::None,
+            dates,
+            selection_mode: 1,
+            el_az: Some([
+                (1000.0, 2000.0, 0.0),
+                (1500.0, 2500.0, 0.1),
+                (500.0, 900.0, 10.0),
+            ]),
+        })
+    }
+
+    #[test]
+    fn selection_by_type_date_and_delay() {
+        let a = el(4, (19410101, 19990101));
+        let b = el(5, (0, 19999999));
+        let c = el(4, (0, 19410101));
+        let all = [a.clone(), b.clone(), c.clone()];
+        // Type 4 in 1942: the one in service (the last match wins, here the first).
+        assert_eq!(select_fuze(&all, 4, 0.0, 19420615).unwrap().0.class, "EL4");
+        assert!(Arc::ptr_eq(
+            &select_fuze(&all, 4, 0.0, 19420615).unwrap().0,
+            &a
+        ));
+        // In 1940 the older fuze of the type.
+        assert!(Arc::ptr_eq(
+            &select_fuze(&all, 4, 0.0, 19400615).unwrap().0,
+            &c
+        ));
+        // A type it doesn't carry: the first.
+        assert!(Arc::ptr_eq(
+            &select_fuze(&all, 0, 0.0, 19420615).unwrap().0,
+            &a
+        ));
+        assert_eq!(fuze_types(&all, 19420615), vec![4, 5]);
+        // A fixed-delay fuze: the delay goes to the nearest it has.
+        let f = Arc::new(FuzeSpec {
+            delays: Delays::Fixed(vec![0.0, 0.5, 2.0]),
+            el_az: None,
+            kind: 1,
+            ..(*a).clone()
+        });
+        assert_eq!(select_fuze(&[f.clone()], 0, 0.7, 0).unwrap().1, 0.5);
+        assert_eq!(f.delay_choices(), vec![0.0, 0.5, 2.0]);
+        let r = FuzeSpec {
+            delays: Delays::Range(0.0, 2.0),
+            ..(*f).clone()
+        };
+        assert_eq!(r.delay_choices().len(), 5);
+    }
+
+    #[test]
+    fn electric_fuze_falls_back_to_long_delay() {
+        let f = el(4, (0, 19999999));
+        let mut rng = Rng::new(7);
+        // Too soon for instant mode, but past the long delay's window: armed, long delay.
+        let mut mode = 1;
+        assert!(f.armed(&mut mode, 0.95, 0.0, &mut rng));
+        assert_eq!(mode, 3);
+        // Too soon for every mode: a dud.
+        let mut mode = 1;
+        assert!(!f.armed(&mut mode, 0.3, 0.0, &mut rng));
+        // Well past the window: armed in its own mode.
+        let mut mode = 2;
+        assert!(f.armed(&mut mode, 3.0, 0.0, &mut rng));
+        assert_eq!(mode, 2);
+        // A plain fuze arms by time.
+        let g = FuzeSpec {
+            el_az: None,
+            ..(*f).clone()
+        };
+        let mut m = 1;
+        assert!(!g.armed(&mut m, 0.5, 0.0, &mut rng));
+        assert!(g.armed(&mut m, 1.0, 0.0, &mut rng));
     }
 }

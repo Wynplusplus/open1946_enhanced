@@ -1760,6 +1760,17 @@ pub fn call_value(
     desc: &str,
     args: &[Arg],
 ) -> Result<Value, String> {
+    call_value_fields(classes, name, desc, args, &[])
+}
+
+/// `call_value` on an object whose integer fields `fields` are set first.
+pub fn call_value_fields(
+    classes: &[ClassFile],
+    name: &str,
+    desc: &str,
+    args: &[Arg],
+    fields: &[(&str, i32)],
+) -> Result<Value, String> {
     let mut m = Machine {
         chain: classes,
         arrays: vec![vec![0.0; 3], vec![0.0; 3]],
@@ -1768,7 +1779,10 @@ pub fn call_value(
         out: BTreeMap::new(),
         budget: 100_000,
         statics: HashMap::new(),
-        fields: HashMap::new(),
+        fields: fields
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), V::I(*v)))
+            .collect(),
         clinit_done: HashSet::new(),
         lenient: true,
         record: &[],

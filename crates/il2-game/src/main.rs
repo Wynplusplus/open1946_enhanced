@@ -3876,6 +3876,33 @@ impl Game {
                 let at_airfield = s.on_ground && s.vel.length() < 1.0;
                 self.sim.toggle_engines(at_airfield);
             }
+            // `AUX_B` (`AircraftLH.auxPressed(2)`): with Bomb Fuzes, an electric fuze's mode
+            // switch, instant → short delay → long delay (`toggleELAZFuzeMode`).
+            KeyCode::Abort => {
+                let has = self
+                    .combat
+                    .stores
+                    .iter()
+                    .any(|s| s.fuze.as_ref().is_some_and(|f| f.selection_mode != 0));
+                if has && self.difficulty.has(difficulty::Flag::BombFuzes) {
+                    let next = match self.combat.stores.first().map_or(1, |s| s.el_mode) {
+                        1 => 2,
+                        2 => 3,
+                        _ => 1,
+                    };
+                    for s in &mut self.combat.stores {
+                        s.el_mode = next;
+                        if let Some(tab) = s.fuze.as_ref().and_then(|f| f.el_az) {
+                            s.delay = tab[next as usize - 1].2;
+                        }
+                    }
+                    self.log(match next {
+                        2 => "EL_AZ_Mode_Short",
+                        3 => "EL_AZ_Mode_Long",
+                        _ => "EL_AZ_Mode_Instant",
+                    });
+                }
+            }
             // `PadlockViewPrev`: the previous target of the same kind.
             KeyCode::Hiragana => {
                 if let Some((t, _)) = self.padlock {
@@ -8292,10 +8319,27 @@ fn main() {
             _ => 0.75,
         };
         weapons::converge(&mut guns, arming.mg as f64, arming.cannon as f64, los);
+        // The mission's date (`Mission.getMissionDate`) for the fuzes in service.
+        let mis_date = mission.as_ref().map_or(19_400_615, |m| {
+            let (mo, d) = m.date.unwrap_or((6, 15));
+            m.year * 10_000 + mo * 100 + d
+        });
         for s in &mut stores {
             match s.trigger {
                 2 => s.life = Some(arming.rocket_delay as f64),
-                3 => s.delay = arming.bomb_delay as f64,
+                3 => {
+                    s.delay = arming.bomb_delay as f64;
+                    // The pilot's fuze (`selectFuzeAutomatically` with `UserCfg.fuzeType`).
+                    if let Some((f, d)) =
+                        weapons::select_fuze(&s.spec.fuzes, arming.fuze_type, s.delay, mis_date)
+                    {
+                        s.delay = match &f.el_az {
+                            Some(tab) => tab[0].2,
+                            None => d,
+                        };
+                        s.fuze = Some(f);
+                    }
+                }
                 _ => {}
             }
         }

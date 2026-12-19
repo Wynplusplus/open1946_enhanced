@@ -197,6 +197,25 @@ impl<'a> Classes<'a> {
 
     /// `Property.set(cls, key, value)` calls of a class's static initializer, for that class
     /// (e.g. bomb `mass`, `power`, `mesh`; bomb gun `bulletClass`, `bullets`, `shotFreq`).
+    /// The number an instance method of class `full` (no arguments) returns with the given
+    /// integer fields set, run leniently from the installed code.
+    pub fn method_number(
+        &self,
+        full: &str,
+        name: &str,
+        desc: &str,
+        fields: &[(&str, i32)],
+    ) -> Option<f64> {
+        let pool = self.pool(&full.replace('/', "."));
+        if pool.is_empty() {
+            return None;
+        }
+        match anim::call_value_fields(&pool, name, desc, &[], fields).ok()? {
+            anim::Value::Num(n) => Some(n),
+            _ => None,
+        }
+    }
+
     pub fn class_properties(&self, full: &str) -> HashMap<String, anim::Value> {
         let full = full.replace('/', ".");
         let pool = self.pool(&full);

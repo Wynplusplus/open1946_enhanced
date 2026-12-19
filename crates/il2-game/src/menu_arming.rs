@@ -46,6 +46,9 @@ pub(super) struct ArmScreen {
     looks: Option<Looks>,
     /// A dogfight's born place (state 2): the aircraft it offers and the one shown.
     df: Option<DfArm>,
+    /// The fuze types the chosen loadout's bombs offer with Bomb Fuzes (`populateFuzes`), for
+    /// the aircraft and loadout they were worked out for.
+    fuzes: Option<(String, usize, Vec<i32>)>,
 }
 
 /// State 2: the aircraft of the born place picked in a dogfight's briefing.
@@ -272,6 +275,7 @@ impl Menu {
             qmb: None,
             net: false,
             looks: None,
+            fuzes: None,
             df: None,
         });
         self.combo_open = None;
@@ -389,6 +393,7 @@ impl Menu {
             qmb: None,
             net: true,
             looks: None,
+            fuzes: None,
             df: Some(DfArm {
                 born,
                 planes,
@@ -460,6 +465,7 @@ impl Menu {
             qmb: None,
             net: true,
             looks: None,
+            fuzes: None,
             df: None,
         });
         self.combo_open = None;
@@ -521,6 +527,41 @@ impl Menu {
             art,
             art_ok,
         }
+    }
+
+    /// The fuze types offered for the loadout shown (`populateFuzes`): of its bombs' fuzes,
+    /// those in service on the mission's date.
+    fn fuze_types(&mut self, st: &ArmScreen) -> Vec<i32> {
+        if self.fms.is_none() {
+            self.fms = il2_data::FlightModels::open(&self.vfs).ok();
+        }
+        let (Some(fms), Some(class), Some(loadout)) = (
+            self.fms.as_ref(),
+            self.air_class(&st.air),
+            st.loadouts.get(st.weapon),
+        ) else {
+            return Vec::new();
+        };
+        let classes = il2_data::Classes::new(&self.vfs, &fms.keys);
+        let Some(w) = classes.aircraft_weapons(&class) else {
+            return Vec::new();
+        };
+        let mis = SectFile::parse(st.text.as_bytes());
+        let season = |k: &str, d: u32| {
+            mis.section_ci("SEASON")
+                .and_then(|s| s.get_ci(k))
+                .and_then(il2_formats::sectfile::atof)
+                .map_or(d, |v| v as u32)
+        };
+        let date = season("Year", 1940) * 10_000 + season("Month", 6) * 100 + season("Day", 15);
+        let mut out: Vec<i32> = crate::weapons::mount_stores(&classes, &w, loadout, &[])
+            .iter()
+            .filter(|s| s.trigger == 3)
+            .flat_map(|s| crate::weapons::fuze_types(&s.spec.fuzes, date))
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// An aircraft's loadouts (registered sets), their shown names and contents, and its skins.
@@ -630,6 +671,7 @@ impl Menu {
             }),
             net: false,
             looks: None,
+            fuzes: None,
             df: None,
         });
         self.screen = Screen::Arming;
@@ -1032,6 +1074,35 @@ impl Menu {
             commit(&mut st, &mut a);
         }
 
+        // Bomb fuze type (`cFuzeType`), with Bomb Fuzes and a loadout whose bombs list fuzes.
+        let fresh = st
+            .fuzes
+            .as_ref()
+            .is_some_and(|(air, w, _)| *air == st.air && *w == st.weapon);
+        if !fresh {
+            let types = self.fuze_types(&st);
+            st.fuzes = Some((st.air.clone(), st.weapon, types));
+        }
+        let fuze_types = st.fuzes.as_ref().map(|f| f.2.clone()).unwrap_or_default();
+        let fuzes_on = show_conv
+            && !fuze_types.is_empty()
+            && self.difficulty.has(crate::difficulty::Flag::BombFuzes);
+        let fuze_items: Vec<String> = fuze_types
+            .iter()
+            .map(|t| self.s(&format!("arming.FuzeType_{t}"), &format!("Fuze type {t}")))
+            .collect();
+        let fuze_sel = fuze_types
+            .iter()
+            .position(|&t| t == a.fuze_type)
+            .unwrap_or(0);
+        let (fzx, fzy) = at(822.0, 484.0);
+        if fuzes_on {
+            let t = self.s("neta.BombFuze", "Bomb Fuze");
+            let (lx, ly) = at(659.0, 484.0);
+            self.label(lx, ly, x1024(160.0), 2.0 * lh, 2, &format!("{t} "), gray);
+            self.combo(10, fzx, fzy, x1024(170.0), fh, &fuze_items[fuze_sel]);
+        }
+
         // Fuel.
         let t = self.s("neta.FuelQuantity", "Fuel Quantity");
         let (lx, ly) = at(607.0, 590.0);
@@ -1079,9 +1150,16 @@ impl Menu {
                     q.map_or(st.df.as_ref().map_or(0, |d| d.plane), |q| q.plane),
                 ),
                 6 => (nx, ny, x1024(60.0), q_nums.clone(), q.map_or(0, |q| q.cur)),
+                10 => (fzx, fzy, x1024(170.0), fuze_items.clone(), fuze_sel),
                 _ => (ffx, ffy, x1024(200.0), fuels.clone(), st.fuel),
             };
             match self.combo_list(x, y, fh, wd, &items, &[], sel, click, 14, h) {
+                Some(i) if slot == 10 => {
+                    if let Some(&t) = fuze_types.get(i) {
+                        a.fuze_type = t;
+                    }
+                    self.combo_open = None;
+                }
                 Some(i) if slot == 7 || slot == 8 => {
                     // The pilot's own choices (`UserCfg.netPilot`, `setNoseart`).
                     let dir = crate::pilots::pilot_dir();
