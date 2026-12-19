@@ -185,6 +185,9 @@ pub struct Traffic {
     light_t: f64,
     /// What the player's aircraft shows: smoke or fire, fire or gunfire, gunfire.
     pub player_look: (bool, bool, bool),
+    /// The player's own danger: the attacker felt most (an `Other` id), the danger felt
+    /// (0..1) and the last coefficient (`RealFlightModel` keeps them as any `Pilot`).
+    player_danger: (Option<usize>, f64, f64),
     /// Enemies the player's gunners have picked up (`visCheckTurret`), and when they look
     /// again.
     player_gun_seen: Vec<usize>,
@@ -343,6 +346,7 @@ impl Traffic {
             air_attack: Default::default(),
             hold: HashMap::new(),
             player_look: (false, false, false),
+            player_danger: (None, 0.0, 0.0),
             player_gun_seen: Vec::new(),
             player_gun_look: 0.0,
             gtarg: HashMap::new(),
@@ -658,6 +662,7 @@ impl Traffic {
             air_attack: Default::default(),
             hold: HashMap::new(),
             player_look: (false, false, false),
+            player_danger: (None, 0.0, 0.0),
             player_gun_seen: Vec::new(),
             player_gun_look: 0.0,
             gtarg: HashMap::new(),
@@ -2298,6 +2303,9 @@ impl Traffic {
             .collect();
         // What the maneuvers see of everyone (the player's attitude from its velocity; OpenIL2).
         let mut others: Vec<crate::maneuver::Other> = Vec::new();
+        // `decDangerAggressiveness`, every tick of the player's flight model.
+        self.player_danger.1 = (self.player_danger.1 - 0.01).max(0.0);
+        self.player_danger.2 = (self.player_danger.2 - 0.005).max(0.0);
         if player.3 {
             others.push(crate::maneuver::Other {
                 id: 0,
@@ -2320,8 +2328,8 @@ impl Traffic {
                 stormovik: false,
                 bomber: false,
                 bombs_out: false,
-                danger: None,
-                danger_aggr: 0.0,
+                danger: self.player_danger.0,
+                danger_aggr: self.player_danger.1,
                 half_span: 5.5,
                 conspicuous: self.player_look.0,
                 bright: self.player_look.1,
@@ -3222,6 +3230,41 @@ impl Traffic {
                     }
                     self.planes[k].man.inc_danger(a, dist, from, de);
                 }
+                crate::maneuver::Message::Danger {
+                    target: 0,
+                    a,
+                    dist,
+                    from,
+                    de,
+                } => {
+                    // The player's flight model feels danger as any pilot's
+                    // (`incDangerAggressiveness`), a fighter out of the sun unnoticed unless
+                    // escorted. (The check of the player's own airframe hiding it is not made.)
+                    let k = crate::maneuver::danger_coeff(de, a, dist);
+                    let pd = &mut self.player_danger;
+                    if pd.0.is_none() || k > pd.2 {
+                        let att = others.iter().find(|o| o.id == from && o.fighter);
+                        let escorted = self.planes.iter().any(|e| {
+                            Some(&e.wing) == self.player_wing.as_ref()
+                                && !e.removed
+                                && e.man.air_client == Some(0)
+                        });
+                        let hidden = att.is_some_and(|att| {
+                            pd.0 != Some(from)
+                                && !escorted
+                                && self.light.glare((att.pos - player.0).normalize_or_zero())
+                        });
+                        if hidden {
+                            continue;
+                        }
+                        if pd.0 != Some(from) && std::env::var_os("IL2_TRACE").is_some() {
+                            eprintln!("player danger: Actor{from} at {dist:.0} m");
+                        }
+                        pd.0 = Some(from);
+                    }
+                    pd.2 = k;
+                    pd.1 = (pd.1 + k).min(1.0);
+                }
                 crate::maneuver::Message::ConvPoint { me, target, pos } if me >= 1 => {
                     if let Some(w) = self.planes.get(me - 1).map(|p| p.wing.clone()) {
                         let now = (self.clock * 1000.0) as u64;
@@ -3432,7 +3475,13 @@ fn decide(
         p.man.target = None;
         return;
     }
-    if p.man.get_maneuver() != NONE && !p.man.delegate() {
+    // A flight the player leads switches to the attack as any once it knows enemies
+    // (`AirGroup.somebodyAttacks` counts the player leading): its wingmen leave formation.
+    let player_led = p.man.leader == Some(0)
+        && !known.is_empty()
+        && matches!(p.man.get_maneuver(), FOLLOW | 53)
+        && p.radio != Some(RadioOrder::Rejoin);
+    if p.man.get_maneuver() != NONE && !p.man.delegate() && !player_led {
         // A maneuver under way finishes before the next task.
         return;
     }
@@ -3525,7 +3574,10 @@ fn decide(
                     .is_some_and(|l| others.iter().any(|o| o.id == l && o.ok))
                 && ctx.enemy_fighters =>
         {
-            if !matches!(p.man.get_maneuver(), 65 | 74 | 76 | 53) {
+            // Already covering (53 is also its catch-up, but formation flying's too).
+            let covering = matches!(p.man.get_maneuver(), 65 | 74 | 76)
+                || (p.man.get_maneuver() == 53 && p.man.task == TASK_DEFENDING);
+            if !covering {
                 p.man.set_task(TASK_DEFENDING);
                 p.man.clear_stack();
                 p.man.wingman_attacks();

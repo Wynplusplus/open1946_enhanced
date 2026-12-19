@@ -802,6 +802,19 @@ argument `AirGroup` always passes):
 - skills 2–3: `COVER_DRAG_AND_BAG` (74) with a spread of ±350 m, level with the leader, 100–300
   m behind it, or 10–100 m behind and 20 m below (by flying − skill = 0, 1, 2).
 
+A wingman already covering is left to it (`COVER`, 74, 76, or the catch-up 53 while its task
+is defending); 53 met in formation flying does not count.
+
+A flight the player leads fights as any once it knows enemy flights: the runtime's
+`AirGroup.somebodyAttacks` counts the player leading as attacking, so the group's task turns to
+the attack and its AI aircraft leave formation (`FOLLOW`/53) for their places in it (the
+wingman covering the player as above), unless told to rejoin. The player's own flight model
+feels danger as any pilot's (`RealFlightModel` is a `Pilot`): an attacker's
+`incDangerAggressiveness` sets the player's danger (a fighter out of the sun goes unnoticed
+unless the player is escorted) and raises the danger felt, which loses 0.01 every tick; the
+covering wingmen and "check your six" read it. Not done: the test of the player's own airframe
+hiding the attacker (`VisCheck.checkDefense`'s other half).
+
 The other modes of `wingmanAttacks`, used by the opening attack's cover orders below:
 - mode 0 (free): skill 0 covers as in mode 1; skill 1 at courage 3 picks at random `ATTACK`,
   `ATTACK` on the flight's object (81) or 74 with a ±350 m spread, otherwise covers as in
