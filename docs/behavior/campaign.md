@@ -194,11 +194,14 @@ In the European theaters (operations `oRu…` and `oDe…`) DGen first chooses a
 operation there.
 
 **The place.**
-1. Distances are measured from the player's home airfield. The preferred distance is 60 km.
-2. DGen takes the places nearer than 60 km. While there are fewer than 7, it widens this by
-   1 km at a time, up to 120 km.
-3. If there are still none, it starts again from 60 km and widens up to 400 km. This time it
-   stops at 7 places, or as soon as there is one and the distance passes 120 km.
+1. Distances are measured from the player's home airfield. The preferred distance D is 60 km
+   ("Any", 60 001 m), or `MissionDistance` (below).
+2. DGen takes the places nearer than D and farther than D − V, where V is D for "Any" (so no
+   lower limit) and 0.3 D otherwise. While there are fewer than 7, it widens the outer limit by
+   1 km at a time, up to D + V.
+3. If there are still none, it starts again from D, without the lower limit, and widens up to
+   400 km. This time it stops at 7 places, or as soon as there is one and the distance passes
+   2 D.
 4. A place counts when one of these holds:
    - the aircraft has role bit 2 and a draw allows any place (two times in three);
    - the enemy holds the place, and either the aircraft has role bit 2 or the holder has
@@ -493,7 +496,12 @@ on). The install's `[DGen]` section has `HistoricalRanks=1` and `CampaignLength=
 - `UseParachutes` (the key anywhere on a line): without it DGen writes `Parachute 0` into the
   blue side's wings in missions dated before 1 July 1942 (date number 20701), so those crews
   cannot bail out (docs/behavior/damage.md, "Bailing out").
-- Not ported: `PromotionRate`, `MissionDistance`, `SlowFire`, `CampaignDifficulty`, `CampaignAI`, `CampaignMissions`, `OperationVictory`,
+- `CampaignDifficulty` and `CampaignAI` (`Easy`, `Normal`, `Hard` on the key's line, `Hard`
+  looked for first; the later line wins): DGen's AI part. Easy gives each aircraft of the
+  player's side one skill level more and the enemy's one less, hard the reverse, within 0–3.
+  DGen reads the mission part (`CampaignDifficulty`, `CampaignMissions`) but nothing uses it.
+- `MissionDistance=<km>`: the preferred distance D of European places (above, "The place").
+- Not ported: `PromotionRate`, `SlowFire`, `CampaignMissions` (unused by DGen), `OperationVictory`,
   `OperationDefeat`, `WarVictory`, `WarDefeat`, `NoActiveFrontline`, `NoAirfieldHighlight` and
   `UseParkedPlanes`.
 - `HistoricalRanks` (the key anywhere on a line, whatever its value): the ranks of replacements

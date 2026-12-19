@@ -67,6 +67,13 @@ pub struct Options {
     /// `UseParachutes` (the key anywhere on a line): blue crews keep their parachutes before
     /// July 1942 too.
     pub use_parachutes: bool,
+    /// `CampaignDifficulty=` / `CampaignAI=` `Easy|Normal|Hard`: 0, 1 (default) or 2; the AI's
+    /// skill, one level up for the player's side and down for the enemy's when easy, the other
+    /// way when hard (`CampaignAI` sets only this; DGen's mission part does nothing).
+    pub campaign_ai: u8,
+    /// `MissionDistance=<km>`: the preferred distance of European places from the home
+    /// airfield, in metres; 60 001 ("Any") by default.
+    pub mission_distance: f64,
 }
 
 impl Default for Options {
@@ -79,6 +86,8 @@ impl Default for Options {
             air_intensity: 1,
             historical_ranks: false,
             use_parachutes: false,
+            campaign_ai: 1,
+            mission_distance: ANY_DISTANCE,
         }
     }
 }
@@ -109,6 +118,16 @@ impl Options {
             if l.contains("UseParachutes") {
                 o.use_parachutes = true;
             }
+            for key in ["CampaignDifficulty", "CampaignAI"] {
+                if l.contains(key) {
+                    for (word, v) in [("Hard", 2), ("Normal", 1), ("Easy", 0)] {
+                        if l.contains(word) {
+                            o.campaign_ai = v;
+                            break;
+                        }
+                    }
+                }
+            }
             // `sscanf(line, "Key=%ld")`: the number right after the key at the line's start.
             let num = |key: &str| -> Option<i64> {
                 let rest = l.strip_prefix(key)?;
@@ -120,6 +139,13 @@ impl Options {
             };
             if let Some(v) = num("RandomFlights=") {
                 o.random_flights = if v < 0 { 1 } else { v.min(5) as usize };
+            }
+            if let Some(v) = num("MissionDistance=") {
+                o.mission_distance = if v > 0 {
+                    v as f64 * 1000.0
+                } else {
+                    ANY_DISTANCE
+                };
             }
             if let Some(v) = num("MaxFLAK=") {
                 o.max_flak = v.clamp(0, 100) as u32;
@@ -661,6 +687,7 @@ fn euro_slots(germans_act: bool) -> Vec<Option<Slot>> {
 fn euro_place(
     roles: u8,
     me: u8,
+    pref: f64,
     home: (f64, f64),
     places: &[((f64, f64), u8)],
     targets: &[PacTarget],
@@ -678,17 +705,22 @@ fn euro_place(
         (any_place && escort) || (holder != me && (escort || has_targets))
     };
     let fit: Vec<_> = places.iter().filter(|p| ok(p)).collect();
-    let pref = 60_001.0;
-    let within = |r: f64| -> Vec<((f64, f64), u8)> {
+    // "Any" spreads from 0 to twice the distance; a set distance ±30 %.
+    let var = if pref == ANY_DISTANCE {
+        pref
+    } else {
+        0.3 * pref
+    };
+    let within = |r: f64, low: f64| -> Vec<((f64, f64), u8)> {
         fit.iter()
-            .filter(|p| dist(p.0, home) < r)
+            .filter(|p| dist(p.0, home) < r && dist(p.0, home) > low)
             .map(|p| **p)
             .collect()
     };
     let mut cands = Vec::new();
     let mut r = pref;
-    while r <= 2.0 * pref {
-        cands = within(r);
+    while r <= pref + var {
+        cands = within(r, pref - var);
         if cands.len() >= 7 {
             break;
         }
@@ -697,7 +729,7 @@ fn euro_place(
     if cands.is_empty() {
         let mut r = pref;
         while r <= 400_000.0 && !(!cands.is_empty() && r > 2.0 * pref) {
-            cands = within(r);
+            cands = within(r, f64::NEG_INFINITY);
             if cands.len() >= 7 {
                 break;
             }
@@ -1068,10 +1100,26 @@ struct RandomCtx<'a> {
     count: usize,
     /// The blue side flies without parachutes (`parachute_line`).
     blue_no_chutes: bool,
+    /// `CampaignAI`.
+    ai: u8,
 }
 
 /// DGen's wings of the blue side have no parachutes (`Parachute 0`) in missions before 1 July
 /// 1942, unless `UseParachutes` is set.
+/// DGen's "Any" mission distance.
+const ANY_DISTANCE: f64 = 60_001.0;
+
+/// A plane's skill under `CampaignAI` (0 easy, 1 normal, 2 hard): one level up on the player's
+/// side and down on the enemy's when easy, the reverse when hard, within 0…3.
+fn ai_skill(skill: i32, own_side: bool, ai: u8) -> i32 {
+    let d = match (ai, own_side) {
+        (0, true) | (2, false) => 1,
+        (0, false) | (2, true) => -1,
+        _ => 0,
+    };
+    (skill + d).clamp(0, 3)
+}
+
 fn no_chutes(side: usize, date: u32, opts: &Options) -> bool {
     side == 1 && date < 20701 && !opts.use_parachutes
 }
@@ -1231,7 +1279,7 @@ fn random_flights(wings: &mut Vec<(String, String)>, rng: &mut Rng, c: &RandomCt
                 format!(
                     "[{name}]\n  Planes {n}\n{}  Skill {}\n  Class {class}\n  Fuel 100\n  weapons {weapons}\n[{name}_Way]\n{}\n",
                     parachute_line(side == 1 && c.blue_no_chutes),
-                    1 + rng.below(2),
+                    ai_skill(1 + rng.below(2) as i32, side == me, c.ai),
                     way.iter().map(|w| format!("  {w}")).collect::<Vec<_>>().join("\n")
                 ),
             ));
@@ -1849,6 +1897,7 @@ pub fn generate(
         euro_place(
             roles,
             me as u8 + 1,
+            opts.mission_distance,
             (h.0, h.1),
             &places,
             &pac_targets,
@@ -2055,7 +2104,11 @@ pub fn generate(
                     hy + uy * 4000.0
                 ));
                 way.push(format!("LANDING {hx:.2} {hy:.2} 0 0{deck_ref}"));
-                let skill = if player { 2 } else { 1 + rng.below(2) };
+                let skill = if player {
+                    2
+                } else {
+                    ai_skill(1 + rng.below(2) as i32, side == me, opts.campaign_ai)
+                };
                 let body = format!(
                     "  Planes {n}\n{}  Skill {skill}\n  Class {plane}\n  Fuel 100\n  weapons {}\n",
                     parachute_line(no_chutes(side, date, &opts)),
@@ -2090,6 +2143,7 @@ pub fn generate(
             target,
             count: opts.random_flights,
             blue_no_chutes: no_chutes(1, date, &opts),
+            ai: opts.campaign_ai,
         },
     );
     let night = {
@@ -2476,6 +2530,19 @@ mod tests {
         let d = Options::default();
         assert!(no_chutes(1, 20630, &d) && !no_chutes(1, 20701, &d) && !no_chutes(0, 10622, &d));
         assert!(!no_chutes(1, 10622, &Options::parse("UseParachutes=1")));
+        // CampaignAI: easy lifts the player's side and lowers the enemy's, hard the reverse.
+        let o = Options::parse("CampaignDifficulty=Hard\nCampaignAI=Easy\nMissionDistance=100");
+        assert_eq!((o.campaign_ai, o.mission_distance), (0, 100_000.0));
+        assert_eq!(Options::parse("CampaignDifficulty=Hard").campaign_ai, 2);
+        assert_eq!((ai_skill(1, true, 0), ai_skill(0, false, 0)), (2, 0));
+        assert_eq!(
+            (
+                ai_skill(3, false, 2),
+                ai_skill(2, true, 2),
+                ai_skill(2, true, 1)
+            ),
+            (3, 1, 2)
+        );
         assert_eq!(Options::default().air_intensity, 1);
     }
 
@@ -2581,6 +2648,7 @@ mod tests {
             target: (50_000.0, 0.0),
             count: 2,
             blue_no_chutes: false,
+            ai: 1,
         };
         let mut added = 0;
         for seed in 1..40 {
