@@ -30,6 +30,8 @@ struct Class {
 
 struct Object {
     class: u32,
+    /// The class it shows alive.
+    live: u32,
     pos: DVec3,
     rot: glam::Quat,
     /// Index into `profiles` (0: cannot be destroyed).
@@ -91,6 +93,8 @@ pub struct MapObjects {
     bridge_of: HashMap<usize, (u32, u32)>,
     /// Bridge parts that collapsed since the last drain: deck line and width (effects).
     pub collapses: Vec<(DVec3, DVec3, f64)>,
+    /// The map's house blocks: key -> the object of each house in order.
+    blocks: HashMap<u32, Vec<Option<usize>>>,
 }
 
 /// Per-class placement rules from `static.ini`.
@@ -343,6 +347,8 @@ pub struct Builder<'a> {
     objects: Vec<Object>,
     profiles: Vec<Profile>,
     bridges: Vec<Bridge>,
+    /// The map's house blocks: key -> the object of each house in order (`None`: not placed).
+    blocks: HashMap<u32, Vec<Option<usize>>>,
     pub skipped: Vec<String>,
     pub season: String,
 }
@@ -360,6 +366,7 @@ impl<'a> Builder<'a> {
             objects: Vec::new(),
             profiles: Vec::new(),
             bridges: Vec::new(),
+            blocks: HashMap::new(),
             skipped: Vec::new(),
             season: season.to_owned(),
         }
@@ -444,6 +451,7 @@ impl<'a> Builder<'a> {
         };
         self.objects.push(Object {
             class,
+            live: class,
             pos: DVec3::new(x, y, z),
             rot: rot.as_quat(),
             profile,
@@ -488,9 +496,12 @@ impl<'a> Builder<'a> {
                 })
                 .collect();
             for h in &st.houses {
+                let slots = self.blocks.entry(h.block).or_default();
                 let Some((class, stand, profile)) = local[h.class as usize] else {
+                    slots.push(None);
                     continue;
                 };
+                slots.push(Some(self.objects.len()));
                 self.place_destructible(class, h.x, h.y, h.yaw as f64, stand, profile);
             }
             for b in &st.bridges {
@@ -672,6 +683,12 @@ impl<'a> Builder<'a> {
                 *o = new_index[*o];
             }
         }
+        let mut blocks = self.blocks;
+        for slots in blocks.values_mut() {
+            for o in slots.iter_mut().flatten() {
+                *o = new_index[*o];
+            }
+        }
         let mut bridge_of = HashMap::new();
         for (bi, b) in bridges.iter().enumerate() {
             for (si, &o) in b.objects.iter().enumerate() {
@@ -707,6 +724,59 @@ impl<'a> Builder<'a> {
             bridges,
             bridge_of,
             collapses: Vec::new(),
+            blocks,
+        }
+    }
+}
+
+/// The runtime's packing of a house block's destruction into bytes and bits
+/// (`docs/formats/mission.md`, "Saved damage"): house `i` goes to byte `i >> 8`, bit `i & 31`. A
+/// bit past 7 does not fit in the byte and is not stored; reading it, the byte's sign gives its
+/// value, so it reads bit 7.
+mod block_bits {
+    fn write(bytes: &mut [u8], i: usize, v: bool) {
+        let k = i & 31;
+        if k < 8 {
+            let b = &mut bytes[i >> 8];
+            *b = if v { *b | 1 << k } else { *b & !(1 << k) };
+        }
+    }
+
+    fn read(bytes: &[u8], i: usize) -> bool {
+        bytes[i >> 8] >> (i & 31).min(7) & 1 != 0
+    }
+
+    /// The saved bits of houses `dead` (`Block.getDestruction`, `AsciiBitSet.save`).
+    pub fn save(dead: &[bool]) -> Vec<bool> {
+        let mut bytes = vec![0u8; dead.len() / 256 + 1];
+        for (i, &d) in dead.iter().enumerate() {
+            write(&mut bytes, i, d);
+        }
+        (0..dead.len()).map(|i| read(&bytes, i)).collect()
+    }
+
+    /// Which of `n` houses the saved `bits` put down (`AsciiBitSet.load`, `Block.setDestruction`).
+    pub fn load(bits: &[bool], n: usize) -> Vec<bool> {
+        let mut bytes = vec![0u8; n / 256 + 1];
+        for i in 0..n {
+            write(&mut bytes, i, bits.get(i).copied().unwrap_or(false));
+        }
+        (0..n).map(|i| read(&bytes, i)).collect()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn packing() {
+            // In a block of up to 8 houses each keeps its own bit.
+            let dead = [false, true, false, false, true, false, false, true];
+            assert_eq!(super::load(&super::save(&dead), 8), dead);
+            // House 35 shares house 3's bit, and the later one wins; houses 8..32 read bit 7.
+            let mut dead = vec![false; 38];
+            dead[3] = true;
+            dead[7] = true;
+            let back = super::load(&super::save(&dead), 38);
+            assert!(!back[3] && back[7] && back[20] && !back[33] && !back[35]);
         }
     }
 }
@@ -867,6 +937,76 @@ impl MapObjects {
         }
         for s in 0..n {
             self.bridge_mesh(i, s);
+        }
+    }
+
+    /// Whether house `i` of a block stands; houses not placed count as standing.
+    fn house_dead(&self, slot: Option<usize>) -> bool {
+        slot.is_some_and(|o| !self.objects[o].alive)
+    }
+
+    /// Sets object `o` dead or alive without effects or kills.
+    fn set_dead(&mut self, o: usize, dead: bool) {
+        let obj = &mut self.objects[o];
+        if obj.profile == 0 || obj.profile == BRIDGE || obj.alive != dead {
+            return;
+        }
+        let p = self.profiles[obj.profile as usize - 1];
+        obj.alive = !dead;
+        if dead {
+            obj.class = p.dead.unwrap_or(u32::MAX);
+            obj.pos.z += p.dz as f64;
+        } else {
+            obj.class = obj.live;
+            obj.pos.z -= p.dz as f64;
+        }
+    }
+
+    /// The house blocks with a house down: key and the block's saved bits
+    /// (`Statics.saveStateHouses`, `docs/formats/mission.md`, "Saved damage").
+    pub fn house_states(&self) -> Vec<(u32, Vec<bool>)> {
+        let mut keys: Vec<u32> = self
+            .blocks
+            .iter()
+            .filter(|(_, s)| s.iter().any(|&o| self.house_dead(o)))
+            .map(|(&k, _)| k)
+            .collect();
+        keys.sort_unstable();
+        keys.into_iter()
+            .map(|k| {
+                let dead: Vec<bool> = self.blocks[&k]
+                    .iter()
+                    .map(|&o| self.house_dead(o))
+                    .collect();
+                (k, block_bits::save(&dead))
+            })
+            .collect()
+    }
+
+    /// Puts house block `key` in a saved state (`Block.setDestruction`, or `addDestruction`
+    /// when `add`), without effects or kills.
+    pub fn set_house_state(&mut self, key: u32, bits: &[bool], add: bool) {
+        let Some(slots) = self.blocks.get(&key).cloned() else {
+            return;
+        };
+        let dead = block_bits::load(bits, slots.len());
+        for (o, d) in slots.into_iter().zip(dead) {
+            if let Some(o) = o {
+                if d || !add {
+                    self.set_dead(o, d);
+                }
+            }
+        }
+    }
+
+    /// Makes the houses within `r` m of `(x, y)` whole again (`Statics.restoreAllHouses`).
+    pub fn restore_houses(&mut self, x: f64, y: f64, r: f64) {
+        let all: Vec<usize> = self.blocks.values().flatten().flatten().copied().collect();
+        for o in all {
+            let p = self.objects[o].pos;
+            if !self.objects[o].alive && (p.x - x).powi(2) + (p.y - y).powi(2) <= r * r {
+                self.set_dead(o, false);
+            }
         }
     }
 
@@ -1325,6 +1465,49 @@ mod tests {
             objects.objects[objects.bridges[bi].objects[2]].class,
             class0
         );
+    }
+
+    /// A saved block state puts its houses down and reads back; restoring the area stands them up.
+    #[test]
+    #[ignore]
+    fn house_saved_state() {
+        let vfs = il2_vfs::Vfs::open_install(std::env::var("IL2_ROOT").unwrap()).unwrap();
+        let ini = "maps/Smolensk/load.ini";
+        let field = crate::world::load_heights(&vfs, ini).unwrap();
+        let mut objects = super::MapObjects::load(&vfs, ini, &field).unwrap();
+        let (&key, slots) = objects
+            .blocks
+            .iter()
+            .find(|(_, s)| {
+                s.len() >= 4
+                    && s.iter().take(4).all(|o| {
+                        o.is_some_and(|o| {
+                            let p = objects.objects[o].profile;
+                            p != 0 && p != super::BRIDGE
+                        })
+                    })
+            })
+            .expect("a block of houses");
+        let slots = slots.clone();
+        assert!(objects.house_states().is_empty());
+        let mut bits = vec![false; slots.len()];
+        bits[1] = true;
+        objects.set_house_state(key, &bits, false);
+        let o1 = slots[1].unwrap();
+        assert!(!objects.objects[o1].alive && objects.killed.is_empty());
+        assert_eq!(
+            objects.house_states(),
+            vec![(key, super::block_bits::save(&bits))]
+        );
+        let mut more = vec![false; slots.len()];
+        more[2] = true;
+        objects.set_house_state(key, &more, true);
+        assert!(!objects.objects[o1].alive && !objects.objects[slots[2].unwrap()].alive);
+        let p = objects.objects[o1].pos;
+        let class = objects.objects[o1].live;
+        objects.restore_houses(p.x, p.y, 1.0);
+        assert!(objects.objects[o1].alive && objects.objects[o1].class == class);
+        assert!(!objects.objects[slots[2].unwrap()].alive);
     }
 
     /// A ship under a standing segment rams it: the half facing it takes at least

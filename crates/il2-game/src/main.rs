@@ -7919,7 +7919,8 @@ fn main() {
 }
 
 /// Puts the bridges in the state the mission's `[Bridge]` and `[AddBridge]` sections, and the
-/// `[AddBridge]` of `saved`, give (`Statics.loadStateBridges`), then makes whole again the bridges
+/// `[AddBridge]` of `saved`, give, and the houses so by `[House]`/`[AddHouse]`
+/// (`Statics.loadStateBridges`, `loadStateHouses`), then makes whole again the bridges
 /// the mission is about: ground attack targets, bridges on columns' roads and bridge objectives
 /// (`Mission.checkBridgesAndHouses`).
 fn load_saved_damage(
@@ -7940,6 +7941,19 @@ fn load_saved_damage(
     apply(mis, "AddBridge", true);
     if let Some(s) = saved {
         apply(s, "AddBridge", true);
+    }
+    let mut houses = |f: &il2_formats::SectFile, name: &str, add: bool| {
+        if let Some(s) = f.section(name) {
+            for (k, v) in &s.entries {
+                let key = ascii_bits::decode_int(k);
+                o.set_house_state(key, &ascii_bits::decode(v, 6 * v.len()), add);
+            }
+        }
+    };
+    houses(mis, "House", false);
+    houses(mis, "AddHouse", true);
+    if let Some(s) = saved {
+        houses(s, "AddHouse", true);
     }
     let named = |n: &str| {
         n.strip_prefix("Bridge")
@@ -7974,6 +7988,14 @@ fn load_saved_damage(
             if matches!(line.first(), Some(&"2" | &"7")) {
                 whole.extend(line.get(9).copied().and_then(named));
             }
+            // Destroy and defend ground: the houses in the area stand again.
+            if matches!(line.first(), Some(&"1" | &"6")) {
+                let num = |i: usize| line.get(i).and_then(|v| v.parse::<f64>().ok());
+                if let (Some(x), Some(y)) = (num(5), num(6)) {
+                    let r = num(7).unwrap_or(1000.0).clamp(50.0, 3000.0);
+                    o.restore_houses(x, y, r);
+                }
+            }
         }
     }
     for i in whole {
@@ -7981,20 +8003,26 @@ fn load_saved_damage(
     }
 }
 
-/// The bridges with a part down, for the result: `bridge <index> <segments>` in the original's
-/// saved form (`Statics.saveStateBridges`).
+/// The bridges with a part down and the house blocks with a house down, for the result:
+/// `bridge <index> <segments>` and `house <block> <houses>` in the original's saved form
+/// (`Statics.saveStateBridges`, `saveStateHouses`).
 fn bridges_report(o: &objects::MapObjects) -> String {
     use il2_formats::ascii_bits;
-    o.bridge_states()
-        .into_iter()
-        .map(|(i, bits)| {
-            format!(
-                "bridge {} {}\n",
-                ascii_bits::encode_int(i as u32),
-                ascii_bits::encode(&bits)
-            )
-        })
-        .collect()
+    let bridges = o.bridge_states().into_iter().map(|(i, bits)| {
+        format!(
+            "bridge {} {}\n",
+            ascii_bits::encode_int(i as u32),
+            ascii_bits::encode(&bits)
+        )
+    });
+    let houses = o.house_states().into_iter().map(|(k, bits)| {
+        format!(
+            "house {} {}\n",
+            ascii_bits::encode_int(k),
+            ascii_bits::encode(&bits)
+        )
+    });
+    bridges.chain(houses).collect()
 }
 
 /// The player's shooting and fate for the Quick Mission Builder's statistics:

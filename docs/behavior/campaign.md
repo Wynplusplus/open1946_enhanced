@@ -595,12 +595,14 @@ gone (`archive.dat`).
 **Verified** from the runtime (`Campaign.saveStatics`, `copySavedStatics`, `GUIDGenDeBriefing`,
 `GUICampaignStat`). After a completed sortie (the debriefing offers Next: the player neither
 dead nor captured, and the objectives met, or 20 minutes flown, or No Instant Success off) of a
-campaign or the dynamic campaign, the bridges with a part down are saved with the map's name;
+campaign or the dynamic campaign, the bridges with a part down and the house blocks with a house down are saved with the map's
+name;
 a completed campaign clears them, as does starting a new one. The next sortie whose mission
-is on the same map gets them as `[AddBridge]` (`formats/mission.md`, "Saved damage"). The
-original also saves damaged houses; OpenIL2 keeps bridges only.
+is on the same map gets them as `[AddBridge]` and `[AddHouse]` (`formats/mission.md`, "Saved
+damage").
 
-OpenIL2 writes the bridges into the flight's result (`bridge <index> <state>`), keeps them in
+OpenIL2 writes them into the flight's result (`bridge <index> <state>`, `house <block>
+<state>`), keeps them in
 the pilot's folder as `damage_<campaign>.ini` (`damage_dgen.ini` for the dynamic campaign), and
 hands that file to the flight with `--statics`. It saves on the result's success, which is
 OpenIL2's form of the same test.

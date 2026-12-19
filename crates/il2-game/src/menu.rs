@@ -517,13 +517,16 @@ fn damage_path(key: &str) -> PathBuf {
     crate::pilots::pilot_dir().join(format!("damage_{key}.ini"))
 }
 
-/// Keeps the bridges the report lists as down for the campaign's next sortie on the same map
-/// (`Campaign.saveStatics`).
+/// Keeps the bridges and houses the report lists as down for the campaign's next sortie on the
+/// same map (`Campaign.saveStatics`).
 fn save_damage(key: &str, map: &str, report: &str) {
-    let mut s = format!("[MAIN]\n  MAP {map}\n[AddBridge]\n");
-    for l in report.lines() {
-        if let Some(b) = l.strip_prefix("bridge ") {
-            s += &format!("  {b}\n");
+    let mut s = format!("[MAIN]\n  MAP {map}\n");
+    for (section, prefix) in [("AddBridge", "bridge "), ("AddHouse", "house ")] {
+        s += &format!("[{section}]\n");
+        for l in report.lines() {
+            if let Some(b) = l.strip_prefix(prefix) {
+                s += &format!("  {b}\n");
+            }
         }
     }
     let _ = std::fs::create_dir_all(crate::pilots::pilot_dir());

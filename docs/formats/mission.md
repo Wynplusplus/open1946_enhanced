@@ -127,5 +127,13 @@ dogfight missions alike).
   waypoint names, those a column's road crosses (`_Road` points with a negative width), and those
   of destroy- and defend-bridge objectives. Destroy- and defend-ground objectives make the houses
   in their area whole.
-- `[House]`/`[AddHouse]` do the same for map houses, keyed by the runtime's house block; OpenIL2
-  does not read them.
+- `[House]`/`[AddHouse]` do the same for map houses: the key is a house block's key in the map's
+  `.static` file (`formats/static.md`, `cx | cy << 16`), the state one bit per house of the
+  block in the file's order. `[House]` sets each house dead or standing, `[AddHouse]` only puts
+  houses down.
+- The runtime packs a block's houses into bytes on the way (`Block.getDestruction`,
+  `setDestruction`) and gets it wrong for big blocks: house `i` goes to byte `i >> 8`, bit
+  `i & 31`. A bit number past 7 does not fit in the byte and is not stored, and reading it, the
+  byte's sign makes it read bit 7. So houses 0–7 of a block keep their state; past those, house
+  `i` shares bit `i & 31` with others of its 256 (the last one written wins) or reads bit 7.
+  OpenIL2 packs and unpacks the same way.

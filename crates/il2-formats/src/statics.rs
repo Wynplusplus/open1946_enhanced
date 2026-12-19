@@ -27,6 +27,9 @@ pub struct House {
     pub y: f64,
     /// Degrees, counter-clockwise from east.
     pub yaw: f32,
+    /// The block's key (`cx | cy << 16`) and the house's place in it.
+    pub block: u32,
+    pub index: u32,
 }
 
 impl House {
@@ -39,6 +42,8 @@ impl House {
             x: cx as f64 * 200.0 + (pos as i16) as f64 * scale,
             y: cy as f64 * 200.0 + ((pos >> 16) as i16) as f64 * scale,
             yaw: ((code >> 16) as i16) as f32 * 360.0 / 32000.0,
+            block: cx as u32 | (cy as u32) << 16,
+            index: 0,
         }
     }
 }
@@ -144,9 +149,10 @@ impl Statics {
             for _ in 0..r.count()? {
                 let key = r.i32()?;
                 let (cx, cy) = (key as u16, (key >> 16) as u16);
-                for _ in 0..r.count()? {
+                for index in 0..r.count()? {
                     let (code, pos) = (r.i32()?, r.i32()?);
                     let mut h = House::decode(cx, cy, code, pos);
+                    h.index = index as u32;
                     // The runtime maps out-of-range class indices to class 0.
                     if h.class as usize >= nhouse {
                         h.class = 0;
