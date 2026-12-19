@@ -363,9 +363,10 @@ anti-aircraft guns (`Flak18_88mm`, `Zenit85mm_1939`, `Wirbelwind`) count against
 This is the `MaxFLAK` option (DGen options below), 10 by default; once it is reached, the
 rest are left out too.
 
-DGen applies this at its object densities Medium (the default) and High; at Low it keeps all
-statics. At High, DGen adds back some of the light guns near the front. OpenIL2
-uses the normal rule. DGen also keeps a 15 km mark for columns and some other objects near
+This is at DGen's `GroundIntensity` Medium (the default) and High. At Low, and with
+`NoActiveFrontline`, DGen does not read the sides' `[NStationary]` at all, so the mission has
+none of these statics. At High, DGen adds back some of the light guns near the front. OpenIL2
+uses the Medium rule, as its target clusters come from the same statics. DGen also keeps a 15 km mark for columns and some other objects near
 the route. OpenIL2 writes all columns.
 
 ### Random flights
@@ -488,7 +489,7 @@ on). The install's `[DGen]` section has `HistoricalRanks=1` and `CampaignLength=
 - `MaxBomberSkill=<n>` (0 to 3, 3 by default) caps the skill of bomber flights; OpenIL2's flights
   are of skill 1 or 2, so the default changes nothing and the option is not read.
 - `AirIntensity=Low|Medium|High`: the flight sizes ("Flight sizes" above). `GroundIntensity`
-  turns the statics limit off at Low (see "Statics in the mission"); not read by OpenIL2.
+  at Low leaves the sides' statics out (see "Statics in the mission"); not read by OpenIL2.
 - Not ported: `PromotionRate`, `MissionDistance`, `SlowFire`, `CampaignDifficulty`, `CampaignAI`, `CampaignMissions`, `OperationVictory`,
   `OperationDefeat`, `WarVictory`, `WarDefeat`, `NoActiveFrontline`, `NoAirfieldHighlight`,
   `UseParkedPlanes`, `HistoricalRanks` (DGen's rank counts for replacements) and `UseParachutes`.
