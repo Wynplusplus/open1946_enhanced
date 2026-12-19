@@ -24,6 +24,9 @@ pub struct Setup {
     pub net_skins: bool,
     /// What the aircraft icons show, 0–3 (`[game] iconTypes`, the `iconTypes` key).
     pub icon_types: u8,
+    /// `autopilotAuto` (`viewSet` bit 4 clear): changing between the pilot's seat and a gun
+    /// hands the controls to the AI and back.
+    pub auto_autopilot: bool,
 }
 
 /// The connection speeds offered (`speed`), and their names (`setupNet.*`).
@@ -85,6 +88,7 @@ impl Default for Setup {
             net_speed: 25000,
             net_skins: true,
             icon_types: 3,
+            auto_autopilot: true,
         }
     }
 }
@@ -123,6 +127,7 @@ impl Setup {
                 "net_speed" => s.net_speed = v.clamp(900, 200_000),
                 "net_skins" => s.net_skins = v != 0,
                 "iconTypes" => s.icon_types = v.min(3) as u8,
+                "autoAutopilot" => s.auto_autopilot = v != 0,
                 _ if MISC.iter().any(|m| m.1 == k) => {
                     let i = MISC.iter().position(|m| m.1 == k).unwrap_or(0);
                     s.misc[i] = v != 0;
@@ -158,8 +163,11 @@ impl Setup {
                     .map(|(i, v)| format!("video{i} {v}\n"))
                     .collect::<String>()
                     + &format!(
-                        "[net]\nnet_speed {}\nnet_skins {}\n[game]\niconTypes {}\n",
-                        self.net_speed, self.net_skins as u8, self.icon_types
+                        "[net]\nnet_speed {}\nnet_skins {}\n[game]\niconTypes {}\nautoAutopilot {}\n",
+                        self.net_speed,
+                        self.net_skins as u8,
+                        self.icon_types,
+                        self.auto_autopilot as u8
                     )
                     + "[misc]\n"
                     + &MISC
@@ -223,6 +231,7 @@ mod tests {
             net_speed: 3000,
             net_skins: false,
             icon_types: 1,
+            auto_autopilot: false,
         };
         s.save(&dir);
         assert_eq!(Setup::load(&dir), s);

@@ -1755,6 +1755,8 @@ struct Game {
     status_panel: bool,
     /// `showMirror` (`Main3D.viewMirror`): 0 off, 1 without static objects, 2 all.
     view_mirror: u8,
+    /// `autopilotAuto`: leaving the pilot's seat for a gun engages the AI pilot.
+    auto_autopilot: bool,
     /// The speed bar's G warning blink (`cnt`, `timeLoadLimit`).
     g_blink: (u32, f64),
     /// `OrdinanceView`: the camera follows the player's latest bomb or rocket.
@@ -3812,6 +3814,19 @@ impl Game {
                 self.hud.message(format!("FOV {:.0}°", self.fov));
                 return false;
             }
+            KeyCode::NumpadClear => {
+                self.auto_autopilot = !self.auto_autopilot;
+                let dir = menu::data_dir();
+                let mut st = setup::Setup::load(&dir);
+                st.auto_autopilot = self.auto_autopilot;
+                st.save(&dir);
+                self.log(if self.auto_autopilot {
+                    "AutopilotAutoON"
+                } else {
+                    "AutopilotAutoOFF"
+                });
+                return false;
+            }
             KeyCode::FnLock => {
                 self.view_mirror = (self.view_mirror + 1) % 3;
                 return false;
@@ -5212,14 +5227,14 @@ impl Game {
         }
         self.station = n;
         if n == 0 {
-            if !self.autopilot_on {
+            if !self.autopilot_on && self.auto_autopilot {
                 self.station_course = None;
                 self.autopilot = None;
             }
             self.grab_cursor(self.mouse_aim);
             self.hud.message("Pilot");
         } else {
-            if was == 0 && !self.autopilot_on {
+            if was == 0 && !self.autopilot_on && self.auto_autopilot {
                 self.engage_autopilot();
             }
             let (y, t) = self.station_aim[n - 1];
@@ -9340,6 +9355,7 @@ fn main() {
         setup_icon_types: setup::Setup::load(&menu::data_dir()).icon_types,
         draw_speed: 1,
         view_mirror: 2,
+        auto_autopilot: setup::Setup::load(&menu::data_dir()).auto_autopilot,
         status_panel: args.status_panel,
         g_blink: (0, 0.0),
         look: None,

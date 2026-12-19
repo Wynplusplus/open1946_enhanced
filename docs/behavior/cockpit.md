@@ -173,6 +173,13 @@ the bombardier's (below), without weapons; the aircraft flies on with the autopi
 `weaponControlNum` (class property, default 10) and stands in for AI turret `aiTuretNum`
 (default 0); `Property.intValue` takes the class's value, else a superclass's.
 
+- **`autopilotAuto` (unbound; on unless `viewSet` bit 4 is set, so on by default):**
+  - On: `doSwitchToCockpit` turns the seat being left over to the AI (`cockpitRealOff`) and
+    takes the new one (`cockpitRealOn`), unless both are pilot or auxiliary seats. So the AI
+    flies while the player is at a gun, and gives the controls back at the pilot's seat.
+  - Off: seats keep their modes, and the controls stay where the player left them.
+  - The key logs "AutopilotAutoON" / "AutopilotAutoOFF". OpenIL2 keeps the setting in
+    `setup.ini` (`autoAutopilot`). With it off, the gun is still the player's.
 - **Switching** (`AircraftHotKeys.switchToCockpit`): "Pilot or Gunner Position"
   (`changeCockpit`) takes the next station, after the last the pilot's again; "Jump to Cockpit
   #n" (`cockpitView0`…`9`) takes station n (#1 the pilot's). Switching also returns to the
