@@ -259,3 +259,11 @@ mouse turns the head (azimuth ±145°, tangage −60…90°). Its trigger group 
     ground. Low down the line is tipped by `(10 − clamp(h/10, 1, 10))/10`, with h the height
     above the ground. If the target is lost, the view goes back to the plain outside view.
 - The original's keys for these are Ctrl and Shift combinations, so OpenIL2 leaves them unbound.
+
+## Field of view (`fovSwitch`, `fovInc`, `fovDec`)
+The cockpit view's horizontal field of view (`Main3D.FOVX`, 90° at the start):
+- `fovSwitch` goes to 70° when nearest 30°, to 90° when nearest 70°, and to 30° otherwise;
+- `fovInc` widens it by 5° up to 90°, and `fovDec` narrows it by 5° down to 30°.
+
+The original's direct `fov30`…`fov90` keys and its default bindings aren't carried over
+(OpenIL2 binds no combinations); the outside cameras keep their own fields of view.

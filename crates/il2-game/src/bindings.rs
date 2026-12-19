@@ -150,6 +150,10 @@ pub const CMDS: &[Cmd] = &[
     cmd!("aircraftView", "OutsideView", F2),
     cmd!("aircraftView", "OutsideViewFollow", F3),
     cmd!("aircraftView", "NextView", F8),
+    // Field of view (the original's defaults are combinations and keypad keys OpenIL2 uses).
+    cmd!("aircraftView", "fovSwitch", Eject, []),
+    cmd!("aircraftView", "fovInc", Sleep, []),
+    cmd!("aircraftView", "fovDec", WakeUp, []),
     // The other outside views: the original's are Ctrl and Shift combinations, so unbound.
     cmd!("aircraftView", "NextViewEnemy", Again, []),
     cmd!("aircraftView", "NextViewFollow", Copy, []),

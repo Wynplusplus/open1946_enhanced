@@ -533,6 +533,7 @@ fn cockpit_camera(
     (yaw, pitch): (f64, f64),
     aspect: f32,
     shake: Option<&head_shake::Head>,
+    fov_x: f32,
 ) -> (Mat4, Mat4, DVec3) {
     // The shaken head (`HookPilot`): the eye moved, the head turned a little more (azimuth
     // to the right, tangage up, roll).
@@ -543,8 +544,8 @@ fn cockpit_camera(
         * DQuat::from_rotation_y(-(pitch + turn.y.to_radians()))
         * DQuat::from_rotation_x(turn.z.to_radians());
     let view = DMat4::look_at_rh(DVec3::ZERO, head * DVec3::X, head * DVec3::Z).as_mat4();
-    // 90° horizontal field of view, as the original's default.
-    let fovy = 2.0 * (1.0f32 / aspect).atan();
+    // The horizontal field of view: 90° by default, as the original's.
+    let fovy = 2.0 * ((fov_x * 0.5).to_radians().tan() / aspect).atan();
     let world = Mat4::perspective_rh(fovy, aspect, 0.5, 150_000.0) * view;
     let near = Mat4::perspective_rh(fovy, aspect, 0.02, 20.0) * view;
     (world, near, eye)
@@ -1726,6 +1727,8 @@ struct Game {
     player_out: bool,
     /// The level stabilizer is on (`CT.StabilizerControl`).
     stabilizer: bool,
+    /// The cockpit view's horizontal field of view, degrees (`Main3D.FOVX`).
+    fov: f32,
     /// `OutsideViewFly`: on (`Some`), with the fly-by camera's place once chosen.
     fly_cam: Option<Option<(DVec3, f64)>>,
     /// `ViewEnemyAir` and the like: (ground, enemy, directed, the target) the outside camera
@@ -3740,6 +3743,27 @@ impl Game {
             }
             KeyCode::Select | KeyCode::Undo | KeyCode::Help => {
                 self.look_view(true, code != KeyCode::Undo, code == KeyCode::Help);
+                return false;
+            }
+            KeyCode::Eject | KeyCode::Sleep | KeyCode::WakeUp => {
+                // `fovSwitch` (30 → 70 → 90 → 30, from the nearest), `fovInc`, `fovDec` (5°
+                // steps within 30…90).
+                let f = self.fov;
+                self.fov = match code {
+                    KeyCode::Eject => {
+                        let d = |x: f32| (f - x).powi(2);
+                        if d(30.0) <= d(70.0) {
+                            70.0
+                        } else if d(70.0) <= d(90.0) {
+                            90.0
+                        } else {
+                            30.0
+                        }
+                    }
+                    KeyCode::Sleep => (f.clamp(30.0, 85.0) + 5.0).min(90.0),
+                    _ => (f.clamp(35.0, 90.0) - 5.0).max(30.0),
+                };
+                self.hud.message(format!("FOV {:.0}°", self.fov));
                 return false;
             }
             KeyCode::Paste => {
@@ -6178,7 +6202,7 @@ impl Game {
                 (vp, eye, None)
             }
             (None, Some(c)) => {
-                let (vp, near, eye) = cockpit_camera(s, c, head, r.aspect(), shaken);
+                let (vp, near, eye) = cockpit_camera(s, c, head, r.aspect(), shaken, self.fov);
                 (vp, eye, Some(near))
             }
             (None, None) if para.is_some() => {
@@ -8698,7 +8722,7 @@ fn main() {
                     (vp, eye, fg_vp) = (world, e, Some(near));
                 } else {
                     let (world, near, e) =
-                        cockpit_camera(&sim, cp.eye, (g(0), g(1)), w as f32 / h as f32, None);
+                        cockpit_camera(&sim, cp.eye, (g(0), g(1)), w as f32 / h as f32, None, 90.0);
                     (vp, eye, fg_vp) = (world, e, Some(near));
                 }
                 let c = r.upload(&cp.mesh.take().unwrap_or_default());
@@ -8920,6 +8944,7 @@ fn main() {
         autopilot_on: false,
         player_out: false,
         stabilizer: false,
+        fov: 90.0,
         fly_cam: None,
         look: None,
         cockpit_dim: false,
