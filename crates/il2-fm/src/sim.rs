@@ -735,7 +735,7 @@ impl Sim {
             .fold(1.0, f64::max);
         // The player's throttle acts directly.
         self.ct.throttle = input.throttle.clamp(0.0, max_throttle);
-        let flaps_target = if self.systems.flaps_dead || self.systems.hydraulics_dead {
+        let flaps_target = if self.systems.flaps_dead {
             // The flaps stay where they are.
             self.ct.flaps
         } else if c.flaps && !self.structure.flaps_failed {
@@ -758,14 +758,13 @@ impl Sim {
         };
         self.ct.wep = input.wep;
         self.ct.tail_lock = input.tail_lock && c.tailwheel_lock;
-        self.ct.gear =
-            if c.retractable && (self.systems.hydraulics_dead || self.systems.gear_jammed) {
-                self.ct.gear
-            } else if c.retractable {
-                filter(dt, input.gear.clamp(0.0, 1.0), self.ct.gear, 999.9, 0.2)
-            } else {
-                1.0
-            };
+        self.ct.gear = if c.retractable && self.systems.gear_jammed {
+            self.ct.gear
+        } else if c.retractable {
+            filter(dt, input.gear.clamp(0.0, 1.0), self.ct.gear, 999.9, 0.2)
+        } else {
+            1.0
+        };
         if c.airbrake {
             self.airbrake = filter(
                 dt,

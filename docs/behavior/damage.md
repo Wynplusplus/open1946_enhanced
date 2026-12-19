@@ -260,7 +260,7 @@ A **cut**:
   a destroyed magneto stops an engine running on it alone; `setEngineStuck` seizes it.
 - **Controls** (`setControlsDamage`): 0 aileron, 1 elevator, 2 rudder runs cut (the surface
   centres), 3 stabilizer trim and autopilot. **Internal** (`setInternalDamage`): 0 hydraulics
-  (gear and flaps stay put), 1 flap drive, 2 nitrous oxide lost, 3 gear jammed.
+  (the gear lever no longer works, only the hand crank, `controls.md`), 1 flap drive, 2 nitrous oxide lost, 3 gear jammed.
 - **Crew** wounds 0–100 per seat (`hitPilot`); above 95 is dead. Bleeding `n` adds a point every
   `120/n` s (rates add). Arm wounds scale roll and pitch control by 0.6, leg wounds yaw by 0.2.
   OpenIL2: an AI aircraft whose pilot is dead or whose crew bails out is left uncontrolled.

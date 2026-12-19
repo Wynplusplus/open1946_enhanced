@@ -220,6 +220,15 @@ All are unbound by default, as in the original.
     engine management.
   - Feathered, the blade angle runs to 1.55 rad, past the normal pitch range, at the
     pitch-change speed, unless the pitch gear is broken.
+- **`Gear` (the lever):** works only in the air, with hydraulics, once the gear has finished
+  its travel (`getGear` above 0.99 or below 0.01). It logs `GearUp` / `GearDown`.
+- **`AIRCRAFT_GEAR_UP_MANUAL` / `_DOWN_MANUAL` (the hand crank):** move the gear 2 % a press,
+  in the air, when the hydraulics are out and the gear is not jammed. They log `GearUp` /
+  `GearDown` at the end of the travel.
+  - **Without hydraulics:** the I-16's gear, flown by the player, always (`I_16.onAircraftLoaded`).
+    The N1K's whenever its engine is not running. Any aircraft's after hydraulic damage.
+  - Hydraulic damage leaves the flaps working (`setInternalDamage` 0); only flap-drive
+    damage stops them.
 - **External tanks (`FuelTank`, `Mass.requestFuel`):**
   - A loadout's `FuelTankGun` tanks are carried on their own trigger (9), and the bomb
     triggers never release them.

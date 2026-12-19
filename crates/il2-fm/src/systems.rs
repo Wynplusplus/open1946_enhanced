@@ -47,7 +47,8 @@ pub struct Systems {
     pub cockpit: u32,
     /// Control runs cut: aileron, elevator, rudder, stabilizer trim / autopilot.
     pub controls_cut: [bool; 4],
-    /// Hydraulics gone (gear and flaps that need them stay put), flaps' drive gone, gear jammed.
+    /// Hydraulics gone (`Gear.isHydroOperable` false: the gear lever does nothing, only the
+    /// hand crank moves it), flaps' drive gone, gear jammed.
     pub hydraulics_dead: bool,
     pub flaps_dead: bool,
     pub gear_jammed: bool,

@@ -4319,13 +4319,17 @@ impl Game {
                 }
             }
             KeyCode::KeyG => {
-                self.inputs.gear = if self.inputs.gear > 0.5 { 0.0 } else { 1.0 };
-                if self.sim.ac.controls.retractable {
-                    self.log(if self.inputs.gear > 0.5 {
-                        "GearDown"
-                    } else {
-                        "GearUp"
-                    });
+                // The lever works with hydraulics, in the air, once the gear has finished its
+                // travel (`AircraftHotKeys` "Gear").
+                let s = &self.sim;
+                if s.ac.controls.retractable && !s.on_ground && !s.systems.hydraulics_dead {
+                    if self.inputs.gear > 0.5 && s.ct.gear > 0.99 {
+                        self.inputs.gear = 0.0;
+                        self.log("GearUp");
+                    } else if self.inputs.gear < 0.5 && s.ct.gear < 0.01 {
+                        self.inputs.gear = 1.0;
+                        self.log("GearDown");
+                    }
                 }
             }
             KeyCode::Digit0 => self.inputs.throttle = 1.0,
@@ -4410,6 +4414,11 @@ impl Game {
     }
 
     fn update_inputs(&mut self, dt: f64) {
+        // The N1K's gear hydraulics are driven by its engine (`N1K.update`).
+        if self.plane_name.starts_with("air.N1K") {
+            self.sim.systems.hydraulics_dead =
+                !self.sim.engines.first().is_some_and(|e| e.running());
+        }
         let k = |c: KeyCode| self.keys.contains(&c);
         let i = &mut self.inputs;
         // With mouse aim the keys override an axis only while held (as in War Thunder).
@@ -5504,6 +5513,29 @@ impl Game {
             }
             (_, false) => {}
             ("AIRCRAFT_RUDDER_CENTRE", _) => self.inputs.rudder = 0.0,
+            ("AIRCRAFT_GEAR_UP_MANUAL" | "AIRCRAFT_GEAR_DOWN_MANUAL", _) => {
+                // The hand crank: 2 % a press, without hydraulics, in the air.
+                let s = &self.sim;
+                if s.ac.controls.retractable
+                    && !s.on_ground
+                    && s.systems.hydraulics_dead
+                    && !s.systems.gear_jammed
+                {
+                    let up = name == "AIRCRAFT_GEAR_UP_MANUAL";
+                    let g = &mut self.inputs.gear;
+                    if up && *g > 0.0 {
+                        *g = (*g - 0.02).max(0.0);
+                        if *g == 0.0 {
+                            self.log("GearUp");
+                        }
+                    } else if !up && *g < 1.0 {
+                        *g = (*g + 0.02).min(1.0);
+                        if *g == 1.0 {
+                            self.log("GearDown");
+                        }
+                    }
+                }
+            }
             ("EngineFeather", _) => {
                 if let Some(on) = self.sim.toggle_feather() {
                     self.log(&format!("EngineFeather{}", on as u8));
@@ -9463,6 +9495,10 @@ fn main() {
         }
     };
     sim.fuel *= fuel;
+    // The I-16's gear is wound up and down by hand (`I_16.onAircraftLoaded`, the player's).
+    if args.aircraft.starts_with("air.I_16") {
+        sim.systems.hydraulics_dead = true;
+    }
     // External fuel tanks, full (`FuelTank.fill`: 0.9 of the tank's mass is fuel).
     for s in stores.iter().filter(|s| s.spec.name.contains("FuelTank")) {
         for _ in 0..s.count.max(0) {
