@@ -515,8 +515,18 @@ OpenIL2 applies the same rule:
   owner's army (`FrontMarker<i> x y army`);
 - it adds the towns that changed hands since the previous schedule date to the sortie's summary.
 
-DGen also adds an offset from its saved state to the points (likely the campaign's results so far).
-OpenIL2 does not yet.
+DGen also adds a counter from its saved state to the points (the same for both dates of
+the situation report). Its debriefing moves the counter after every sortie, won or lost, one
+point toward the side the sortie favoured: the balance from blue's side is the ground kills
+by blue less those by red, less blue's crew and aircraft losses, plus red's crew and aircraft
+losses; a positive balance adds one, a negative one takes one off. With town weights of about
+10, a run of sorties can move a town.
+
+OpenIL2 writes the sides' losses into the flight's result (`sides <aircraft red> <aircraft
+blue> <pilots red> <pilots blue> <ground red> <ground blue>`: aircraft lost and pilots killed,
+the player's among them, and ground units of the columns destroyed, counted by the side that
+lost them) and keeps the counter in `dynamic.ini` (`front <n>`). DGen's own counts come from
+its event log; which kinds of crew and ground losses it counts is not decoded.
 
 ## Roster (dynamic campaigns)
 DGen keeps the player's squadron of 16 pilots in the campaign folder's `squadron.dat`, and the

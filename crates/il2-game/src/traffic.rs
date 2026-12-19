@@ -942,6 +942,21 @@ impl Traffic {
             .collect()
     }
 
+    /// The AI aircraft lost and the AI pilots killed, per army (red, blue).
+    pub fn losses(&self) -> ([u32; 2], [u32; 2]) {
+        let (mut planes, mut crew) = ([0; 2], [0; 2]);
+        for p in &self.planes {
+            let side = (p.army.clamp(1, 2) - 1) as usize;
+            if p.sim.structure.destroyed || p.removed && p.sim.systems.bailing_out {
+                planes[side] += 1;
+            }
+            if p.sim.systems.crew.first().is_some_and(|&w| w >= 100) {
+                crew[side] += 1;
+            }
+        }
+        (planes, crew)
+    }
+
     /// The player's place in the flight.
     pub fn player_slot(&self) -> Option<usize> {
         self.player_slot

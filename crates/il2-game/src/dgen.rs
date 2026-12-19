@@ -1393,6 +1393,8 @@ pub struct World<'a> {
     /// The player's squadron (`dgen/squadrons<country><prefix>.dat`, chosen on `GUIDGenNew`):
     /// the player's flight takes its name.
     pub regiment: Option<&'a str>,
+    /// DGen's front counter from the campaign's sorties, added to the schedule's points.
+    pub front: i32,
 }
 
 struct Base {
@@ -1461,14 +1463,15 @@ fn centroid(p: &[(f64, f64)]) -> (f64, f64) {
 /// Who holds each town on `date` (DGen's situation report): the schedule's points of all dates
 /// up to `date` are summed, and the towns, in their `[Towns]` order, go to blue (2) one by one
 /// while the points pay for their weight; the first town they cannot pay and all after it are
-/// red's (1).
-pub fn town_owners(t: &Theater, date: u32) -> Vec<u8> {
+/// red's (1). `offset`: DGen's front counter, added to the points.
+pub fn town_owners(t: &Theater, date: u32, offset: i32) -> Vec<u8> {
     let mut points: i64 = t
         .schedule
         .iter()
         .filter(|(d, _)| *d <= date)
         .map(|(_, p)| *p as i64)
-        .sum();
+        .sum::<i64>()
+        + offset as i64;
     let mut red = false;
     t.towns
         .iter()
@@ -1567,7 +1570,7 @@ pub fn generate(
             .or_else(|| fields.first().copied())
             .unwrap_or((own.0, own.1, 0.0))
     };
-    let owners = town_owners(t, date);
+    let owners = town_owners(t, date, w.front);
     // Each operation's targets (`docs/behavior/campaign.md`, "Choosing the operation").
     let ships_ini = w
         .vfs
@@ -2189,7 +2192,7 @@ pub fn generate(
     // The situation report: towns that changed hands since the day before.
     let prev = t.dates.iter().copied().filter(|&d| d < date).max();
     if let Some(prev) = prev {
-        let before = town_owners(t, prev);
+        let before = town_owners(t, prev, w.front);
         let changed: Vec<String> = t
             .towns
             .iter()
@@ -2225,9 +2228,11 @@ mod front_tests {
             ops: Vec::new(),
             links: Vec::new(),
         };
-        assert_eq!(super::town_owners(&t, 10701), vec![2, 1, 1]);
-        assert_eq!(super::town_owners(&t, 10702), vec![2, 2, 2]);
-        assert_eq!(super::town_owners(&t, 10703), vec![2, 1, 1]);
+        assert_eq!(super::town_owners(&t, 10701, 0), vec![2, 1, 1]);
+        assert_eq!(super::town_owners(&t, 10702, 0), vec![2, 2, 2]);
+        assert_eq!(super::town_owners(&t, 10703, 0), vec![2, 1, 1]);
+        // The front counter adds to the points.
+        assert_eq!(super::town_owners(&t, 10701, -100), vec![1, 1, 1]);
     }
 }
 

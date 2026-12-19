@@ -308,6 +308,8 @@ struct Dynamic {
     last_op: String,
     /// The last sortie's result (the `[Links]` choice of the next operation).
     last_won: bool,
+    /// DGen's front counter: one point to the side each sortie's losses favoured.
+    front: i32,
     /// The squadron roster of the theater and side shown (`roster`), its key, the date of the
     /// last sortie generated, and the news from the last flight.
     roster: Vec<crate::roster::Pilot>,
@@ -532,6 +534,26 @@ fn save_damage(key: &str, map: &str, report: &str) {
     }
     let _ = std::fs::create_dir_all(crate::pilots::pilot_dir());
     let _ = std::fs::write(damage_path(key), s);
+}
+
+/// DGen's debriefing: the sortie's balance from blue's side (red's planes, crews and ground
+/// units lost, less blue's) moves the front counter one point toward the side it favours
+/// (`docs/behavior/campaign.md`, "Front").
+fn front_step(report: &str) -> i32 {
+    let n: Vec<i64> = report
+        .lines()
+        .find_map(|l| l.strip_prefix("sides "))
+        .map(|r| {
+            r.split_whitespace()
+                .filter_map(|x| x.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let [planes_r, planes_b, crew_r, crew_b, ground_r, ground_b] = n[..] else {
+        return 0;
+    };
+    let balance = ground_r - ground_b - crew_b - planes_b + crew_r + planes_r;
+    balance.signum() as i32
 }
 
 fn dgen_path() -> PathBuf {
@@ -1108,6 +1130,7 @@ impl Menu {
                             "won" => d.won = v.parse().unwrap_or(0),
                             "op" => d.last_op = v.to_owned(),
                             "last" => d.last_won = v == "won",
+                            "front" => d.front = v.parse().unwrap_or(0),
                             "squadron" => d.squadron = Some(v.to_owned()).filter(|v| !v.is_empty()),
                             _ => {}
                         }
@@ -4303,6 +4326,7 @@ impl Menu {
             root: &self.root,
             plane_info: &lookup,
             regiment: self.dynamic.squadron.as_deref(),
+            front: self.dynamic.front,
         };
         let t = self.dynamic.loaded.as_ref().expect("loaded");
         let previous = self.dynamic.last_op.clone();
@@ -6080,16 +6104,18 @@ impl Menu {
             self.dynamic.sorties += 1;
             self.dynamic.won += success as u32;
             self.dynamic.last_won = success;
+            self.dynamic.front += front_step(&text);
             let _ = std::fs::create_dir_all(crate::pilots::pilot_dir());
             let _ = std::fs::write(
                 dgen_path(),
                 format!(
-                    "sorties {}\nwon {}\nop {}\nlast {}\nsquadron {}\n",
+                    "sorties {}\nwon {}\nop {}\nlast {}\nsquadron {}\nfront {}\n",
                     self.dynamic.sorties,
                     self.dynamic.won,
                     self.dynamic.last_op,
                     if success { "won" } else { "lost" },
-                    self.dynamic.squadron.as_deref().unwrap_or("")
+                    self.dynamic.squadron.as_deref().unwrap_or(""),
+                    self.dynamic.front
                 ),
             );
         }
@@ -6303,6 +6329,7 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
             root: &menu.root,
             plane_info: &lookup,
             regiment: None,
+            front: 0,
         };
         match crate::dgen::generate(
             &world,
@@ -6909,6 +6936,16 @@ fn ground_marks(kinds: &[i32]) -> Vec<(&'static str, f32, f32)> {
 
 #[cfg(test)]
 mod stats_tests {
+    #[test]
+    fn front_counter_step() {
+        // Red lost two planes and a pilot, blue one plane: blue's way.
+        assert_eq!(super::front_step("sides 2 1 1 0 0 0\n"), 1);
+        // Blue lost three ground units: red's way.
+        assert_eq!(super::front_step("sides 0 0 0 0 0 3\n"), -1);
+        assert_eq!(super::front_step("sides 1 1 0 0 2 2\n"), 0);
+        assert_eq!(super::front_step("result success\n"), 0);
+    }
+
     use super::*;
 
     #[test]

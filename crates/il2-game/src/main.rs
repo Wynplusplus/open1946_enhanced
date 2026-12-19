@@ -971,6 +971,33 @@ fn flight_report(
     out
 }
 
+/// The sides' losses for DGen's front: `sides <planes red> <planes blue> <crews red>
+/// <crews blue> <ground red> <ground blue>`: aircraft lost and pilots killed (the player's
+/// among them), and ground units destroyed.
+fn sides_report(
+    traffic: Option<&traffic::Traffic>,
+    ground: Option<&ground::Ground>,
+    sim: &Sim,
+) -> String {
+    let Some(t) = traffic else {
+        return String::new();
+    };
+    let (mut planes, mut crew) = t.losses();
+    let me = (t.player_army.clamp(1, 2) - 1) as usize;
+    planes[me] += sim.structure.destroyed as u32;
+    crew[me] += sim.systems.crew.first().is_some_and(|&w| w >= 100) as u32;
+    let mut lost = [0u32; 2];
+    for (_, c, u) in ground.into_iter().flat_map(|g| g.units()) {
+        if !u.alive && (1..=2).contains(&c.army) {
+            lost[(c.army - 1) as usize] += 1;
+        }
+    }
+    format!(
+        "sides {} {} {} {} {} {}\n",
+        planes[0], planes[1], crew[0], crew[1], lost[0], lost[1]
+    )
+}
+
 /// Gunfire and blasts on ground units; destroyed ones burst into flames.
 fn ground_hits(combat: &mut Combat, ground: &mut ground::Ground, view: &mut view::WorldView) {
     let mut killed = Vec::new();
@@ -7371,7 +7398,8 @@ fn main() {
                         &sim,
                         args.mission.as_deref(),
                     )
-                    + &bridges_report(&view.objects),
+                    + &bridges_report(&view.objects)
+                    + &sides_report(traffic.as_ref(), columns.as_ref(), &sim),
             );
         }
         if let (Some(t), true) = (traffic.as_ref(), std::env::var_os("IL2_TRACE").is_some()) {
@@ -7915,7 +7943,8 @@ fn main() {
                     &game.sim,
                     args.mission.as_deref(),
                 )
-                + &bridges_report(&game.view.objects);
+                + &bridges_report(&game.view.objects)
+                + &sides_report(game.traffic.as_ref(), game.ground.as_ref(), &game.sim);
         if let Err(e) = std::fs::write(path, report) {
             eprintln!("result {}: {e}", path.display());
         }
