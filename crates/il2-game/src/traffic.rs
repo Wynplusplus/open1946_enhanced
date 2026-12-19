@@ -165,6 +165,8 @@ pub struct Traffic {
     /// AI aircraft that broke off a ground attack out of ammunition this step, for the radio
     /// (`speakEndOfAmmo`).
     pub out_of_ammo: Vec<usize>,
+    /// Ground-attack calls waiting for `leader_calls`.
+    ground_calls: Vec<LeaderCall>,
     /// AI aircraft shot at this step that call out: index, shooter (0 the player, 1 + m) and
     /// what they say.
     pub shouts: Vec<(usize, usize, Shout)>,
@@ -329,6 +331,7 @@ impl Traffic {
             known: HashMap::new(),
             booms: Vec::new(),
             out_of_ammo: Vec::new(),
+            ground_calls: Vec::new(),
             shouts: Vec::new(),
             check_six: Vec::new(),
             love: None,
@@ -645,6 +648,7 @@ impl Traffic {
             known: HashMap::new(),
             booms: Vec::new(),
             out_of_ammo: Vec::new(),
+            ground_calls: Vec::new(),
             shouts: Vec::new(),
             check_six: Vec::new(),
             love: None,
@@ -1550,7 +1554,7 @@ impl Traffic {
             .iter()
             .filter(|q| q.wing.starts_with(&regiment) && q.sim.structure.destroyed)
             .count();
-        let mut out = Vec::new();
+        let mut out = std::mem::take(&mut self.ground_calls);
         // Who is about: position, side, fighter, attack aircraft.
         let about: Vec<(DVec3, u8, bool, bool)> = self
             .planes
@@ -1685,6 +1689,13 @@ impl Traffic {
             None => true,
             Some(m) => self.planes.get(m).is_some_and(|p| p.man.fighter),
         }
+    }
+
+    /// Whether speaker `who` (1 + AI aircraft) flies a bomber (`TypeBomber`).
+    pub fn is_bomber(&self, who: usize) -> bool {
+        who.checked_sub(1)
+            .and_then(|m| self.planes.get(m))
+            .is_some_and(|p| p.bomber)
     }
 
     /// Whether AI aircraft `i` is on its way to an attack waypoint within 20 km.
@@ -2619,6 +2630,8 @@ impl Traffic {
                         if let Some((st, t)) = start {
                             self.gtarg.insert(p.wing.clone(), st);
                             p.ground_unit = Some(t);
+                            let kinds = ships.map_or(0, |g| g.target_kinds_of(t));
+                            self.ground_calls.push(LeaderCall::GroundBegin { n, kinds });
                         }
                     }
                 }
@@ -2796,7 +2809,25 @@ impl Traffic {
                     g.dead_band = 10.0 - narrow * sh / 3.0;
                 }
                 let mut ct = p.pilot.ct;
+                let bombs_were_out = p.man.bombs_out;
                 messages.extend(p.man.update(&mut p.sim, &mut ct, &world, dt));
+                // Radio calls on the ground attack (`Voice.speakAttackByBombs`, `…Rockets`,
+                // `…EndGattack`).
+                if !bombs_were_out
+                    && p.man.bombs_out
+                    && p.man.task == crate::maneuver::TASK_ATTACK_GROUND
+                    && p.stores.iter().any(|s| s.trigger == 3 && s.count != 0)
+                {
+                    self.ground_calls.push(LeaderCall::BombsAway(n));
+                }
+                if p.man.triggers[2] {
+                    self.ground_calls.push(LeaderCall::Rockets(n));
+                }
+                if std::mem::take(&mut p.man.end_gattack) {
+                    let destroyed = p.ground_unit.and_then(|id| ships?.target(id)).is_none();
+                    self.ground_calls
+                        .push(LeaderCall::GroundEnd { n, destroyed });
+                }
                 if std::mem::take(&mut p.man.bail_out) {
                     p.sim.bail_out();
                 }
@@ -3837,6 +3868,21 @@ pub enum LeaderCall {
     },
     /// A bomber leader greets its escort (`speakNearBombers`).
     Escort(usize),
+    /// The flight starts its ground attack at an attack waypoint (`speakBeginGattack`), on a
+    /// unit of these target kinds (0: none named).
+    GroundBegin {
+        n: usize,
+        kinds: u8,
+    },
+    /// Bombs released in a ground attack (`speakAttackByBombs`).
+    BombsAway(usize),
+    /// Rockets fired (`speakAttackByRockets`).
+    Rockets(usize),
+    /// The leader's attack pass ended (`speakEndGattack`): its target gone or not.
+    GroundEnd {
+        n: usize,
+        destroyed: bool,
+    },
 }
 
 /// `CT.getWeaponMass`: what is left on the racks and in the guns, kg.

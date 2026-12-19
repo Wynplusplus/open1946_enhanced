@@ -2396,8 +2396,40 @@ impl Game {
                 | L::Accomplished { n, .. }
                 | L::Mayday(n)
                 | L::UnderAttack { n, .. }
-                | L::Escort(n) => n,
+                | L::Escort(n)
+                | L::GroundBegin { n, .. }
+                | L::BombsAway(n)
+                | L::Rockets(n)
+                | L::GroundEnd { n, .. } => n,
             };
+            // "This is <n>" + a word, in the pilot's own voice, at most once a minute per side
+            // and place in the flight (`speakAttackByBombs`, `speakAttackByRockets`).
+            if let L::BombsAway(_) | L::Rockets(_) = call {
+                let (Some((branch, army, voice)), Some(place)) =
+                    (t.own_voice(1 + n, alive), t.squadron_place(1 + n))
+                else {
+                    continue;
+                };
+                let Some(ti) = radio::this_is(place) else {
+                    continue;
+                };
+                let (kind, w) = if let L::BombsAway(_) = call {
+                    ("bombs_away", "Bombs_away".to_owned())
+                } else {
+                    let w = pick(
+                        &mut self.combat.rng,
+                        &["Firing_rockets", "Attacking_with_rockets", "Rockets_gone"],
+                    );
+                    ("rockets", w)
+                };
+                let key = army as usize * 4 + place % 4;
+                if army != self.player_army || !self.radio.ready(kind, key, now, 60.0) {
+                    continue;
+                }
+                let c = radio::speech_country(&branch, army);
+                self.radio_later.push((now, c, voice, vec![ti, w]));
+                continue;
+            }
             if let L::Mayday(n) = call {
                 // `speakMayday`: a second later, at most once a minute, our side only.
                 let (Some((branch, army, voice)), Some(ti)) = (
@@ -2427,7 +2459,55 @@ impl Game {
             let c = radio::speech_country(&branch, army).to_owned();
             let side = army as usize;
             match call {
-                L::Mayday(_) => {}
+                L::Mayday(_) | L::BombsAway(_) | L::Rockets(_) => {}
+                // The squadron's first voice: "Attention, we are on target, starting our attack
+                // run" and the target and "Attack" (`speakBeginGattack`), for a flight of two
+                // or more.
+                L::GroundBegin { kinds, .. } => {
+                    if army == self.player_army && t.flight_size(n) >= 2 {
+                        let mut w = vec![
+                            "Attention".to_owned(),
+                            "We_are_on_target_starting_our_attack_run".to_owned(),
+                        ];
+                        use crate::ground::*;
+                        let what = [
+                            (TGT_VEHICLE, "Transport_column"),
+                            (TGT_TANK, "Tanks"),
+                            (TGT_FLAK, "Flak"),
+                            (TGT_TRAIN, "Train"),
+                            (TGT_SHIP, "Enemy_ships"),
+                        ]
+                        .iter()
+                        .find(|(k, _)| kinds & k != 0);
+                        if let Some((_, word)) = what {
+                            w.push(word.to_string());
+                            w.push("Attack".into());
+                        }
+                        said.push((c, w));
+                    }
+                }
+                // The leader of a flight of two or more that is not of bombers, 10 s after its
+                // pass, at most once a minute per side (`speakEndGattack`).
+                L::GroundEnd { destroyed, .. } => {
+                    if army == self.player_army
+                        && t.squadron_place(1 + n).is_some_and(|p| p % 4 == 0)
+                        && t.flight_size(n) >= 2
+                        && !t.is_bomber(1 + n)
+                        && self.radio.ready("end_gattack", side, now, 60.0)
+                    {
+                        let w = if destroyed {
+                            "Target_destroyed"
+                        } else {
+                            "Repeat_attack"
+                        };
+                        self.radio_later.push((
+                            now + 10.0,
+                            radio::speech_country(&branch, army),
+                            1,
+                            vec!["Attention".into(), w.into(), "Over".into()],
+                        ));
+                    }
+                }
                 // Bombers speak in the second voice (`actorVoice` 6).
                 L::UnderAttack { on_target, .. } => {
                     if army == self.player_army

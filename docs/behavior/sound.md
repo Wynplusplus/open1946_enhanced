@@ -123,4 +123,17 @@ OpenIL2 says, as the original:
   "Hell" + assistance branch can never run as written.)
 The speakers must be fit to speak (`actorVoice`): flying, not the player, the pilot not badly
 wounded and at least two aircraft of its squadron about.
-The original's other calls (bombing runs, the cover replies to Cover Me…) are not ported.
+- ground attacks: a flight of two or more starting its attack at an attack waypoint (`AirGroup`,
+  task 4) has the squadron's first voice say "Attention" + "We are on target, starting our attack
+  run" + the target, by its kind (`Transport column` for vehicles, `Tanks`, `Flak`, `Train`,
+  `Enemy ships`, in that order), + "Attack" (`speakBeginGattack`); a pilot releasing bombs in a
+  ground attack says "This is <n>" + "Bombs away" and one firing rockets "This is <n>" + one of
+  "Firing rockets", "Attacking with rockets", "Rockets gone", each at most once a minute per side
+  and place in the flight (`speakAttackByBombs`, `speakAttackByRockets`); when a flight leader's
+  pass ends (pulling out of its gun run, or its bombs gone in a level pass), a leader of a flight
+  of two or more that is not a bomber has the first voice say, 10 s later, "Attention" +
+  "Target destroyed" (its target gone) or "Repeat attack" + "Over", at most once a minute per
+  side (`speakEndGattack`). Paratrooper and supply drops (`BombGunPara`) are not told apart
+  from bombs.
+The original's other calls (the cover replies to Cover Me, the bombardier's corrections…) are
+not ported.

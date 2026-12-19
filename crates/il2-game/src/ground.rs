@@ -1202,6 +1202,14 @@ impl Ground {
     }
 
     /// Live unit `id` as a target for the AI.
+    /// A unit's target kinds (`TGT_*`), alive or not.
+    pub fn target_kinds_of(&self, id: usize) -> u8 {
+        self.units()
+            .nth(id.saturating_sub(ID_BASE))
+            .filter(|_| id >= ID_BASE)
+            .map_or(0, |(_, _, u)| self.classes[u.class].tgt)
+    }
+
     pub fn target(&self, id: usize) -> Option<crate::maneuver::GroundTarget> {
         let (_, col, u) = self.units().nth(id.checked_sub(ID_BASE)?)?;
         if !u.alive {

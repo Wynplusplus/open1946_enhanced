@@ -328,6 +328,8 @@ pub struct Maneuver {
     /// `speakCheckYour6`, `speakHelpFromAir`): the leader and the clock word placing the
     /// attacker from it. Taken by the caller.
     pub check_six: Option<(usize, String)>,
+    /// An attack pass on the ground just ended (`speakEndGattack`'s call sites).
+    pub end_gattack: bool,
     be_near_phase: i32,
     /// The class's kind (`TypeFighter`, `TypeStormovik`, `TypeDiveBomber`).
     pub fighter: bool,
@@ -484,6 +486,7 @@ impl Maneuver {
             spread: DVec3::ZERO,
             air_client: None,
             check_six: None,
+            end_gattack: false,
             be_near_phase: 0,
             fighter: false,
             stormovik: false,
@@ -3098,6 +3101,7 @@ impl Maneuver {
             self.push(55);
             self.push(48);
             self.pop();
+            self.end_gattack = true;
         }
         if body.x < 0.0 {
             self.push(NONE);
@@ -4338,6 +4342,10 @@ impl Maneuver {
                     self.sm_const_speed = 100.0;
                     self.sub_man_count += 1;
                 } else {
+                    // The leader (or a pilot without one) ends its pass.
+                    if self.leader.is_none() {
+                        self.end_gattack = true;
+                    }
                     self.push(NONE);
                     self.push(55);
                     self.push(10);
