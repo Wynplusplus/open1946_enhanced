@@ -57,6 +57,8 @@ pub struct Airframe {
     /// The difficulty's invulnerability ("Vulnerability" off, the player's aircraft only): hits,
     /// blasts and collisions do no damage.
     pub invulnerable: bool,
+    /// Hits, blasts and collisions taken (`TimeSkip.airAction`).
+    pub hits: u32,
     names: Vec<String>,
     parents: Vec<Option<usize>>,
     visible: Vec<bool>,
@@ -101,6 +103,7 @@ impl Airframe {
         let n = names.len();
         Airframe {
             invulnerable: false,
+            hits: 0,
             visible: (0..n)
                 .map(|i| !hidden.get(i).copied().unwrap_or(false))
                 .collect(),
@@ -213,6 +216,7 @@ impl Airframe {
     /// A bullet or a direct blast delivering `tnt` kg TNT into `node` (the runtime's generic chunk
     /// damage): the level count is the TNT over the part's toughness, with remainders carried.
     pub fn shot(&mut self, sim: &mut Sim, node: usize, tnt: f64, toughness: &[f64; 44]) {
+        self.hits += 1;
         if self.invulnerable {
             return;
         }
@@ -241,6 +245,7 @@ impl Airframe {
 
     /// The runtime's `hitChunk`: `tnt` kg TNT into chunk `chunk` (`Name_Dn`).
     pub fn hit_chunk(&mut self, sim: &mut Sim, chunk: &str, tnt: f64, toughness: &[f64; 44]) {
+        self.hits += 1;
         if self.invulnerable {
             return;
         }
@@ -272,6 +277,7 @@ impl Airframe {
     /// The chunk was struck hard (the runtime's `msgCollision`): four damage levels at once,
     /// which takes off anything that has fewer.
     pub fn collision(&mut self, sim: &mut Sim, chunk: &str) {
+        self.hits += 1;
         if self.invulnerable {
             return;
         }
@@ -279,6 +285,7 @@ impl Airframe {
     }
 
     pub fn next_dmg_levels(&mut self, sim: &mut Sim, n: usize, chunk: &str) {
+        self.hits += 1;
         if self.invulnerable {
             return;
         }

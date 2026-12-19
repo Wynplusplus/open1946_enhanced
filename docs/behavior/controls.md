@@ -319,3 +319,24 @@ pad's current waypoint. Stick, rudder, throttle, flaps, gear, brakes and air bra
 pilot's; the rest stays with the player. Differences: it takes over only in the air; with no
 route it holds the heading and height it had; it keeps flying for the last waypoint, a landing
 one included, instead of landing.
+
+## Time compression (`HotKey timeCompression`, `TimeSkip`)
+Single player only (no effect in multiplayer):
+- `timeSpeedUp` doubles the speed up to 8×, `timeSpeedDown` halves it down to 1/4,
+  `timeSpeedNormal` returns to 1×; each change is announced in the control log
+  ("TimeSpeedDown4", "TimeSpeedDown2", "TimeSpeedNormal", "TimeSpeedUp2", "TimeSpeedUp4",
+  "TimeSpeedUp8"). `timeSpeedPause` does nothing in flight (the original's pause is its menu).
+  The original binds `[`, `]`, `'` and `P`, which are OpenIL2's trims and canopy, so OpenIL2
+  binds keypad +, keypad − and keypad * (Pause for `timeSpeedPause`).
+- `timeSkip` (unbound in the original; OpenIL2 binds keypad /) starts or stops the time skip:
+  only flying, on a plain leg of the route (the current waypoint a `NORMFLY`; before an attack
+  point "STargetIsNearby", otherwise "SNowhereToSkip"), with the aircraft able to fly and fight
+  ("SAicraftDamaged"), at least 5 % of its fuel ("SFuelLow") and no enemy aircraft or ground unit
+  within 4 km across ("SEnemiesAreNearby"). Time then runs at 256×, the autopilot flying (turned
+  on for it, and off again after unless it was on), and the screen shows the flight time
+  (`m:ss`) at the top right. Once a second of flight it checks, and stops saying why: the next
+  waypoint taken ("WaypointReached"), the aircraft damaged ("AicraftDamaged"), a hit, blast or
+  collision ("EnemiesAreNearby"), fuel under 5 % ("FuelLow"), an enemy within 4 km
+  ("EnemiesAreNearby"). The speed changes are refused while it runs.
+- OpenIL2 runs compressed time as fast as 40 ms of simulation work per frame allows, so on a
+  slow machine 8× or the skip's 256× may run slower.

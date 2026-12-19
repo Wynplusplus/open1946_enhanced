@@ -1666,6 +1666,11 @@ struct Game {
     autopilot_on: bool,
     /// The pilot has bailed out: the aircraft flies on without him.
     player_out: bool,
+    /// Time compression (`Time.setSpeed`): 0.25…8 in single player.
+    time_speed: f64,
+    /// Time skip (`TimeSkip`) under way: the waypoint it started at, the hits taken then, and
+    /// whether the autopilot was already on.
+    skip: Option<(usize, u32, bool)>,
     /// The player's own paratrooper, whom the camera follows.
     player_para: Option<u64>,
     /// The aircraft's bomb sight (docs/behavior/weapons.md, "Bomb sights").
@@ -3555,6 +3560,9 @@ impl Game {
             self.toggle_autopilot();
             return false;
         }
+        if self.time_key(code) {
+            return false;
+        }
         if code == KeyCode::F12 {
             // Bail out (`ejectPilot`): the crew leave one by one (docs/behavior/damage.md).
             if self.playback.is_none() && !self.sim.systems.bailing_out && !self.player_out {
@@ -4618,6 +4626,140 @@ impl Game {
     /// (Auto Autopilot), which holds the heading and height it had; coming back takes it over.
     /// Hands the aircraft to the AI pilot: it flies on from the waypoint the map pad shows; with
     /// no route left it holds the present heading.
+    /// Time compression keys (`timeSpeedUp`, `timeSpeedNormal`, `timeSpeedDown`, `timeSkip`;
+    /// `timeSpeedPause` does nothing in the original's flight): single player only. Speeds
+    /// double or halve between 1/4 and 8, announced in the control log; none while skipping.
+    fn time_key(&mut self, code: KeyCode) -> bool {
+        let speed = match code {
+            KeyCode::NumpadAdd => Some(self.time_speed * 2.0),
+            KeyCode::NumpadMultiply => Some(1.0),
+            KeyCode::NumpadSubtract => Some(self.time_speed / 2.0),
+            KeyCode::Pause => return true,
+            KeyCode::NumpadDivide => {
+                if self.skip.is_some() {
+                    self.stop_skip(None);
+                } else {
+                    self.start_skip();
+                }
+                return true;
+            }
+            _ => None,
+        };
+        let Some(v) = speed else {
+            return false;
+        };
+        if self.net.is_some() || self.skip.is_some() || !(0.25..=8.0).contains(&v) {
+            return true;
+        }
+        self.time_speed = v;
+        let key = match (v * 4.0).round() as i32 {
+            1 => "TimeSpeedDown4",
+            2 => "TimeSpeedDown2",
+            8 => "TimeSpeedUp2",
+            16 => "TimeSpeedUp4",
+            32 => "TimeSpeedUp8",
+            _ => "TimeSpeedNormal",
+        };
+        self.log(key);
+        true
+    }
+
+    /// Enemy aircraft or ground units within 4 km across (`TimeSkip.isExistEnemy`).
+    fn enemy_near(&self) -> bool {
+        let army = self.player_army;
+        let p = self.sim.pos;
+        let near = |q: DVec3| (q.x - p.x).powi(2) + (q.y - p.y).powi(2) <= 1.6e7;
+        let air = self.traffic.as_ref().is_some_and(|t| {
+            t.planes.iter().any(|q| {
+                !q.removed && !q.sim.structure.destroyed && q.army != army && near(q.sim.pos)
+            })
+        });
+        let ground = self.ground.as_ref().is_some_and(|g| {
+            g.living()
+                .iter()
+                .any(|(_, q, a)| *a != army && *a != 0 && near(*q))
+        });
+        air || ground
+    }
+
+    /// Whether the aircraft can still fly and fight (`FlightModel.isOk`).
+    fn aircraft_ok(&self) -> bool {
+        !self.sim.structure.destroyed
+            && !self.sim.systems.mortal
+            && !self.sim.systems.bailing_out
+            && !self.player_out
+    }
+
+    /// `TimeSkip.start`: in single player, flying, on a plain route leg (else "STargetIsNearby"
+    /// before an attack point, "SNowhereToSkip" otherwise), undamaged ("SAicraftDamaged"), with
+    /// 5 % of the fuel ("SFuelLow") and no enemy within 4 km ("SEnemiesAreNearby"), time runs at
+    /// 256× with the autopilot flying.
+    fn start_skip(&mut self) {
+        if self.net.is_some() || self.playback.is_some() || self.paused || self.sim.on_ground {
+            return;
+        }
+        let (route, cur) = self.map_pad.route();
+        let kind = route.get(cur).map_or("", |w| w.kind.as_str()).to_owned();
+        let msg = if kind.starts_with("GATTACK") {
+            Some("STargetIsNearby")
+        } else if !kind.starts_with("NORMFLY") {
+            Some("SNowhereToSkip")
+        } else if !self.aircraft_ok() {
+            Some("SAicraftDamaged")
+        } else if self.sim.fuel < 0.05 * self.sim.ac.fuel_max {
+            Some("SFuelLow")
+        } else if self.enemy_near() {
+            Some("SEnemiesAreNearby")
+        } else {
+            None
+        };
+        if let Some(m) = msg {
+            self.log(m);
+            return;
+        }
+        let was_on = self.autopilot_on;
+        if !was_on {
+            self.toggle_autopilot();
+        }
+        self.skip = Some((cur, self.airframe.hits, was_on));
+    }
+
+    /// `TimeSkip.checkStop`, once a second of flight: the skip ends at the next waypoint, on
+    /// damage, a hit or collision, low fuel, or an enemy within 4 km, saying why.
+    fn check_skip(&mut self) {
+        let Some((wp, hits, _)) = self.skip else {
+            return;
+        };
+        let why = if self.map_pad.route().1 != wp {
+            Some("WaypointReached")
+        } else if !self.aircraft_ok() {
+            Some("AicraftDamaged")
+        } else if self.airframe.hits != hits {
+            Some("EnemiesAreNearby")
+        } else if self.sim.fuel < 0.05 * self.sim.ac.fuel_max {
+            Some("FuelLow")
+        } else if self.enemy_near() {
+            Some("EnemiesAreNearby")
+        } else {
+            None
+        };
+        if let Some(w) = why {
+            self.stop_skip(Some(w));
+        }
+    }
+
+    fn stop_skip(&mut self, why: Option<&str>) {
+        let Some((_, _, was_on)) = self.skip.take() else {
+            return;
+        };
+        if let Some(w) = why {
+            self.log(w);
+        }
+        if !was_on && self.autopilot_on {
+            self.toggle_autopilot();
+        }
+    }
+
     fn engage_autopilot(&mut self) {
         let f = self.sim.ori * DVec3::X;
         self.station_course = Some(DVec3::new(f.x, f.y, 0.0).normalize_or(DVec3::X));
@@ -4884,6 +5026,8 @@ impl Game {
         self.autopilot_on = false;
         self.player_out = false;
         self.player_para = None;
+        self.time_speed = 1.0;
+        self.skip = None;
         if let Some(p) = self.view.paras.as_mut() {
             p.list.clear();
         }
@@ -5029,8 +5173,17 @@ impl Game {
         self.device_link();
         self.net_step();
         self.coop_puppets(dt);
-        self.acc += dt;
-        self.clock += dt;
+        // Time compression and the time skip (single player only).
+        let speed = if self.net.is_some() {
+            1.0
+        } else if self.skip.is_some() {
+            256.0
+        } else {
+            self.time_speed
+        };
+        self.acc += dt * speed;
+        self.clock += dt * speed;
+        let work_start = Instant::now();
         // Tests: open the Esc menu at a given flight time.
         if let Some(t) = std::env::var("IL2_PAUSE_AT")
             .ok()
@@ -5163,6 +5316,11 @@ impl Game {
         let has_sight = self.assets.stations.iter().any(|(i, _)| is_bombardier(i));
         let realistic_sight = self.difficulty.has(difficulty::Flag::RealisticBombsights);
         while self.acc >= TICK {
+            // Compressed time runs as many ticks as 40 ms of work allow each frame.
+            if speed > 1.0 && work_start.elapsed().as_secs_f64() > 0.04 {
+                self.acc = 0.0;
+                break;
+            }
             if has_sight && !self.sim.structure.destroyed {
                 // The bomb sight: simple sights measure height above the aimed-at ground and
                 // speed; automation tracks and releases.
@@ -5586,6 +5744,9 @@ impl Game {
             }
             self.acc -= TICK;
         }
+        if self.skip.is_some() && (self.clock - dt * speed).floor() != self.clock.floor() {
+            self.check_skip();
+        }
         self.record_frame();
         let order_lines = self.order_lines();
         let field = &self.field;
@@ -5851,6 +6012,14 @@ impl Game {
                     [1.0, 0.0, 0.0, 1.0],
                 );
             }
+        }
+        // The time skip shows only the flight time, top right (`TimeSkip.SkipRender`).
+        if self.skip.is_some() {
+            let t = self.clock.max(0.0) as u64;
+            let text = format!("{}:{:02}", t / 60, t % 60);
+            let lh = self.hud.line_height();
+            self.hud
+                .text(w - lh * 4.0, 5.0, &text, [1.0, 1.0, 1.0, 1.0]);
         }
         // The radio orders menu (`HUD.renderOrder`): top left, 5 % across, the title then the
         // numbered items.
@@ -8390,6 +8559,8 @@ fn main() {
         autopilot: None,
         autopilot_on: false,
         player_out: false,
+        time_speed: 1.0,
+        skip: None,
         player_para: None,
         in_cockpit: args.view_plane == 0,
         view_target: args.view_plane,

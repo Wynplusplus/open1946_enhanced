@@ -174,6 +174,13 @@ pub const CMDS: &[Cmd] = &[
     // Bail out: the original's Ctrl E; OpenIL2 binds no combinations, so F12.
     cmd!("misc", "ejectPilot", F12),
     cmd!("orders", "activate", LaunchApp1, [Tab]),
+    // Time compression: the original's [ ] ' P are OpenIL2's trims and canopy, so the keypad.
+    cmd!("timeCompression", "timeSpeedUp", NumpadAdd),
+    cmd!("timeCompression", "timeSpeedNormal", NumpadMultiply),
+    cmd!("timeCompression", "timeSpeedDown", NumpadSubtract),
+    cmd!("timeCompression", "timeSpeedPause", Pause),
+    // Time skip: unbound in the original's defaults.
+    cmd!("timeCompression", "timeSkip", NumpadDivide),
     cmd!("misc", "chat", Backquote),
     cmd!("openil2", "MouseAim", F4, "Mouse aim on/off"),
     cmd!("openil2", "FlightAssist", F7, "Flight assist"),
