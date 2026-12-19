@@ -6739,6 +6739,23 @@ pub fn screenshot(root: PathBuf, screen: &str, out: &Path) {
             menu.qmb_stats.career = crate::qmb_stats::Counts::load(&crate::pilots::pilot_dir());
             Screen::QuickStats
         }
+        "editor-route" => {
+            // The editor on a mission (`IL2_SHOT_MISSION`), its first column routed.
+            menu.open_builder();
+            if let Ok(path) = std::env::var("IL2_SHOT_MISSION") {
+                let path = std::path::PathBuf::from(path);
+                if let Some(doc) = std::fs::read(&path)
+                    .ok()
+                    .map(|d| il2_formats::mission_doc::MissionDoc::parse(&d))
+                {
+                    let mut e = menu.editor.take().unwrap();
+                    menu.builder_load(&mut e, doc, Some(path));
+                    e.shot_route_column();
+                    menu.editor = Some(e);
+                }
+            }
+            Screen::Builder
+        }
         "editor-bases" => {
             // The editor on a mission (`IL2_SHOT_MISSION`), its first born place selected.
             menu.open_builder();

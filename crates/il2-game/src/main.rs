@@ -48,6 +48,7 @@ mod orders;
 mod pad;
 mod paratroopers;
 mod particles;
+mod pathfind;
 mod pause;
 mod pilots;
 mod qmb_stats;
@@ -4754,7 +4755,7 @@ impl Game {
             let v = v.clamp(-1.0, 1.0);
             // Moved since it last acted, by at least `step` of what it sets.
             let last = self.axis_last.get(cmd).copied();
-            let mut moved = |x: f64, step: f64, last_map: &mut HashMap<&'static str, f64>| {
+            let moved = |x: f64, step: f64, last_map: &mut HashMap<&'static str, f64>| {
                 let go = last.is_none_or(|l| (x - l).abs() >= step);
                 if go {
                     last_map.insert(cmd, x);

@@ -60,8 +60,8 @@ A mission editor where the original has its Full Mission Builder (`behavior/edit
 and their routes with targets, ground and naval columns, static objects, objectives, time,
 date, weather and the briefing, on the map's picture. It opens every mission of the install and
 writes `.mis` files the way the original builder does (`formats/mission.md`, "Writing
-missions"); the original lists, briefs and flies them. Not yet: columns following the map's
-roads (they drive straight between their points), triggers and the static camera, which are
+missions"); the original lists, briefs and flies them. Columns follow the map's roads (an
+OpenIL2 search, `behavior/editor.md`). Not yet: triggers and the static camera, which are
 kept when a mission is opened and saved but cannot be edited. Born places with their aircraft
 lists, `[RespawnTime]` and front markers are edited. Born places are edited, so dogfights for multiplayer are made
 in it.

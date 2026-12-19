@@ -4,7 +4,7 @@
 //! (`il2_formats::mission_doc`), into `Missions/Builder/` of the install.
 
 use super::{properties_file, Menu, Screen, MAP2D};
-use il2_formats::mission_doc::{ChiefDoc, MissionDoc, RoadDoc, StaticDoc, WayPoint, WingDoc};
+use il2_formats::mission_doc::{ChiefDoc, MissionDoc, StaticDoc, WayPoint, WingDoc};
 use il2_formats::SectFile;
 use std::path::{Path, PathBuf};
 use winit::keyboard::KeyCode;
@@ -169,6 +169,8 @@ pub(super) struct Editor {
     /// The map's runways (polylines) and parking spots (where aircraft stand).
     runways: Vec<Vec<[f32; 2]>>,
     parking: Vec<[f32; 2]>,
+    /// The map's roads and bridges, for column routes.
+    roads: Option<crate::pathfind::RoadNet>,
     /// Centre (metres) and the world width across the map box.
     view: (f64, f64, f64),
     tab: Tab,
@@ -287,6 +289,7 @@ impl Editor {
             world: (100_000.0, 100_000.0),
             map_px: (0, 0),
             runways: Vec::new(),
+            roads: None,
             parking: Vec::new(),
             view: (50_000.0, 50_000.0, 100_000.0),
             tab: Tab::Mission,
@@ -353,6 +356,33 @@ impl Editor {
     }
 
     /// Tests: the Bases tab with the first born place selected.
+    /// Tests: the first column's road routed again along the map's roads, and in view.
+    pub(super) fn shot_route_column(&mut self) {
+        self.start = false;
+        self.tab = Tab::Ground;
+        if self.doc.chiefs.is_empty() {
+            return;
+        }
+        self.sel = Sel::Chief(0, Some(0));
+        let p = self.doc.chiefs[0].road[0].clone();
+        Menu::builder_road_edit(self, 0, |_| {
+            crate::pathfind::RoadEdit::Move(0, glam::DVec2::new(p.x, p.y))
+        });
+        let r = &self.doc.chiefs[0].road;
+        eprintln!("route: {} points: {}", r.len(), self.note);
+        let (x0, x1) = r
+            .iter()
+            .fold((f64::MAX, f64::MIN), |a, q| (a.0.min(q.x), a.1.max(q.x)));
+        let (y0, y1) = r
+            .iter()
+            .fold((f64::MAX, f64::MIN), |a, q| (a.0.min(q.y), a.1.max(q.y)));
+        self.view = (
+            (x0 + x1) / 2.0,
+            (y0 + y1) / 2.0,
+            ((x1 - x0).max(y1 - y0) * 1.3).max(5000.0),
+        );
+    }
+
     pub(super) fn shot_select_base(&mut self) {
         self.start = false;
         self.tab = Tab::Bases;
@@ -489,9 +519,13 @@ impl Editor {
         };
         // Road points before the last carry the wait, the leg's node count and its speed (m/s),
         // as the original builder writes them.
+        // Routed roads have them already; a road without (every point its own) gets them.
         for c in &mut self.doc.chiefs {
             let ship = c.kind().starts_with("Ships.");
             let n = c.road.len();
+            if n < 2 || !c.road[0].tail.is_empty() {
+                continue;
+            }
             for (k, r) in c.road.iter_mut().enumerate() {
                 if k + 1 < n && r.tail.is_empty() {
                     r.tail = format!("0 2 {}", if ship { "5.0" } else { "8.0" });
@@ -642,6 +676,7 @@ impl Menu {
         e.map_px = image.as_ref().map_or((0, 0), |i| (i.width, i.height));
         let st = crate::net_actors::first_static(&self.vfs, &format!("maps/{}", doc.map()));
         e.runways = st.as_ref().map(|s| s.runways.clone()).unwrap_or_default();
+        e.roads = crate::pathfind::RoadNet::load(&self.vfs, &format!("maps/{}", doc.map()));
         e.parking = st
             .map(|s| s.parking.iter().filter_map(|l| l.last().copied()).collect())
             .unwrap_or_default();
@@ -969,6 +1004,10 @@ impl Menu {
             }
         }
         if !self.held {
+            // A column's point let go: its legs follow the roads to it.
+            if let Some(Sel::Chief(i, Some(j))) = e.dragging {
+                Self::builder_road_edit(e, i, |p| crate::pathfind::RoadEdit::Move(j, p));
+            }
             e.dragging = None;
             e.panning = false;
         }
@@ -1104,7 +1143,7 @@ impl Menu {
                 }
             }
             for (j, q) in pts.iter().enumerate() {
-                if in_box(*q) {
+                if in_box(*q) && crate::pathfind::is_node(&c.road, j) {
                     let big = e.sel == Sel::Chief(i, Some(j));
                     let s = if big { 5.0 } else { 3.0 };
                     self.hud.rect(q[0] - s, q[1] - s, q[0] + s, q[1] + s, col);
@@ -1243,7 +1282,7 @@ impl Menu {
         }
         for (i, c) in e.doc.chiefs.iter().enumerate().rev() {
             for (j, q) in c.road.iter().enumerate().rev() {
-                if near(v.to_screen(q.x, q.y), 7.0) {
+                if crate::pathfind::is_node(&c.road, j) && near(v.to_screen(q.x, q.y), 7.0) {
                     return Some(Sel::Chief(i, Some(j)));
                 }
             }
@@ -1325,21 +1364,13 @@ impl Menu {
                     e.note = "choose a type and press New column first".into();
                     return;
                 };
-                let Some(c) = e.doc.chiefs.get_mut(i) else {
+                let Some(c) = e.doc.chiefs.get(i) else {
                     return;
                 };
-                let after = j.unwrap_or(c.road.len().saturating_sub(1));
-                let at = if c.road.is_empty() { 0 } else { after + 1 };
-                c.road.insert(
-                    at,
-                    RoadDoc {
-                        x,
-                        y,
-                        z: 120.0,
-                        tail: String::new(),
-                    },
-                );
-                e.sel = Sel::Chief(i, Some(at));
+                let after = j.or(c.road.len().checked_sub(1));
+                Self::builder_road_edit(e, i, |_| {
+                    crate::pathfind::RoadEdit::Insert(after, glam::DVec2::new(x, y))
+                });
             }
             Tab::Objects => {
                 let Some((_, class)) = e
@@ -1478,6 +1509,37 @@ impl Menu {
         }
     }
 
+    /// Changes column `i`'s road (`pathfind::edit_road`), selecting the point it returns; a
+    /// change the column can't make is noted.
+    fn builder_road_edit(
+        e: &mut Editor,
+        i: usize,
+        edit: impl FnOnce(glam::DVec2) -> crate::pathfind::RoadEdit,
+    ) {
+        let Some(c) = e.doc.chiefs.get_mut(i) else {
+            return;
+        };
+        let kind = c.kind().to_owned();
+        let ship = kind.starts_with("Ships.");
+        let pos = match e.sel {
+            Sel::Chief(k, Some(j)) if k == i => c
+                .road
+                .get(j)
+                .map_or(glam::DVec2::ZERO, |p| glam::DVec2::new(p.x, p.y)),
+            _ => glam::DVec2::ZERO,
+        };
+        let m = crate::pathfind::Mover::of(&kind);
+        let speed = if ship { 5.0 } else { 8.0 };
+        match crate::pathfind::edit_road(&mut c.road, edit(pos), e.roads.as_ref(), m, speed) {
+            Ok(sel) => {
+                e.sel = Sel::Chief(i, sel);
+                e.note.clear();
+            }
+            Err(why) => e.note = why.into(),
+        }
+        e.dirty = true;
+    }
+
     /// Removes the selected waypoint, road point, object or objective; `all`: the whole flight
     /// or column.
     fn builder_delete(&mut self, e: &mut Editor, all: bool) {
@@ -1510,8 +1572,7 @@ impl Menu {
                 };
                 match j {
                     Some(j) if !all && c.road.len() > 1 => {
-                        c.road.remove(j);
-                        e.sel = Sel::Chief(i, j.checked_sub(1).or(Some(0)));
+                        Self::builder_road_edit(e, i, |_| crate::pathfind::RoadEdit::Remove(j));
                     }
                     _ => {
                         e.doc.chiefs.remove(i);

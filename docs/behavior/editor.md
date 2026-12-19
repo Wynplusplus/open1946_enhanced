@@ -44,8 +44,8 @@ pixel, its parking spots.
   the first). Adding a waypoint on another flight's waypoint makes that its target (escort,
   intercept); on a column or an object it becomes a ground attack on it.
 - **Ground**: the side, the column kinds and types of `chief.ini`, New column, Add points, the
-  side of the selected column, Delete column. A column needs two road points; its road is
-  straight between them (the original builder follows the map's roads).
+  side of the selected column, Delete column. A column needs two road points; its road
+  follows the map's roads between them ("Column routes").
 - **Objects**: the side, the categories and objects of `stationary.ini`, the heading of new
   and selected objects (15° steps), Place, Delete, the selected object's side.
 - **Goals**: the objective kinds, importance (primary, secondary, hidden) and Place. Area
@@ -75,3 +75,32 @@ missions. A mission with born places and no player flight is a dogfight: serve o
 (`network/original-server.md`). Checked: a dogfight made in the editor on Kiev, served by
 OpenIL2, loads in the original client, whose pilot starts on the parking spot of the base
 placed in the editor.
+
+## Column routes
+The original builder lays a column's road along the map's roads (`PNodes.moveTo` asks the
+native `PathFind` for the path from the previous and to the next point). How that library
+searches was not studied; OpenIL2's search is its own design, writing the result the way the
+builder does.
+- **The column's own points** are the ones clicked: the first, the last and every point with a
+  tail (`wait nodes speed`). Only these are drawn as boxes, selected, dragged and deleted.
+  Between two of them lies the leg the search found.
+- **Saved form** (as the builder writes it; `formats/mission.md`): each own point but the last
+  carries `nodes`, the leg's point count with both ends; its width is 120. The leg's points are
+  land-type pixel centres with width 20, except a bridge's two ends, which carry
+  `-(bridge + 1)` (the bridge's index in the map's `.static` file).
+- **The search:** A* over the 200 m land-type pixels, eight neighbours.
+  - Vehicles and armour: a step between two pixels sharing a road or highway bit costs its
+    length; a step across open country six times that; water can't be entered. A bridge
+    carrying a road or highway links its two end pixels.
+  - Trains: only steps between railway pixels and railway bridges. A train's points must lie
+    within 1.5 km of a railway, and a train has two points (as in the original).
+  - Ships: water pixels only, every step its length.
+  - The clicked points are linked to the nearest pixel the column may stand on (within 1 km,
+    1.5 km for trains). The leg keeps the pixels on a road (and bridge ends); open-country
+    pixels are left out, so the column drives straight across. A ship's leg keeps only its
+    turns.
+- **Editing:** adding a point routes the legs to it (from the selected point, and on to the next
+  one when added in the middle); dragging a point routes its legs again when it is let go;
+  deleting one routes a leg between its neighbours. A point no route reaches is refused with a
+  note ("no railway reaches there"), as the original refuses it.
+- Without the map's land types the legs are straight.
