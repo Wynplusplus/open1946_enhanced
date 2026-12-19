@@ -259,6 +259,25 @@ impl Net {
         if now < self.next_stat {
             return;
         }
+        // The original protocol: our score every 20 s, everyone's as the server tells them.
+        if let Role::Original(o) = &mut self.role {
+            self.next_stat = now + 20.0;
+            o.server.report_score(score as f32);
+            let scores = o.server.scores();
+            for (name, sc) in scores {
+                let id = if name == self.name {
+                    Some(self.id)
+                } else {
+                    self.remotes.iter().find(|r| r.name == name).map(|r| r.id)
+                };
+                if let Some(id) = id {
+                    let ping = self.stats.get(&id).map_or(0, |s| s.1);
+                    self.stats.insert(id, (sc as f64, ping));
+                }
+            }
+            self.stats.entry(self.id).or_insert((score, 0)).0 = score;
+            return;
+        }
         self.next_stat = now + 2.0;
         let ping = self.stats.get(&self.id).map_or(0, |s| s.1);
         self.stats.insert(self.id, (score, ping));

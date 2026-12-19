@@ -93,8 +93,30 @@ its own name (`gore_*` keys).
 **User**: `2` born place, `10` regiment, `11` skin, `12` pilot, `32` nose art (no references)
 and `19` camera base (one reference) are passed on; the latest of each type is replayed to
 late joiners. `9` (ping report) is answered with `8` from the server's user to everyone:
-ping (int), the user (reference). `7` (statistics, every 20 s), `43` and `45` (mod requests
-that need no answer when nothing is restricted) are taken without reply.
+ping (int), the user (reference). `43` and `45` (mod requests that need no answer when
+nothing is restricted) are taken without reply. Statistics are below.
+
+## Statistics (`NetUser`, `NetUserStat`)
+A record (big-endian): eight ints (missions, sorties, take-offs, landings, ditchings,
+bail-outs, deaths, captures), nine floats (flying times: total, single, multiplayer, gunner,
+night, instruments, cross-country; then rating and score), ten ints of enemy kills and ten of
+friendly kills by score-item kind, seven ints (bullets fired, hit, hit in the air; rockets
+fired, hit; bombs dropped, hit) and a byte, the player's state: 177 bytes. On servers with
+`showTeamScore` (not co-op) one int per army follows (the team scores); OpenIL2's server
+leaves the flag off.
+- **A client reports** from its user object to the server: `5` with a sortie's numbers
+  when it ends, `7` with the running numbers since the last `5` every 20 s (only when they
+  changed).
+- **The server keeps** two records per user: after sorties (`stat`) and running (`curstat`).
+  In a dogfight `5` adds to `stat` (and the score to the user's army's team score) and sets
+  `curstat` to it; `7` sets `curstat` to `stat` plus the report. In co-op the report replaces
+  them instead.
+- **Everyone is told** from the server's user: `4` (after `5`) or `6` (after `7`), the record,
+  then the user (one reference). The server's own pilot's numbers go out the same way.
+- **A new user** gets its own empty record (`4`, its user referenced) when it arrives.
+- OpenIL2 joined sends `7` with its score (kills less friends) every 20 s and no `5`;
+  hosting, it tells everyone its own the same way. The `onlineRating` table shows the scores.
+
 
 ## Chat
 The server owns a chat object (`com.maddox.il2.net.Chat`, spawned with the other server

@@ -39,7 +39,8 @@ Builder on the install's templates (`menus.md`).
 Interim designs to be replaced by ports of the runtime: air combat and ground-attack maneuvers
 (`Maneuver`), formations (`AirGroup`), `ChiefGround` road movement with bridges and collisions,
 armed ground units and ships, mission objectives and results.
-Not yet: carrier operations, water landings, the original GUI screens.
+Carrier operations and water landings came later (`carrier.md`, `gear.md`); the original GUI
+screens too (`menus.md`).
 
 ## M6: everything else (done)
 DeviceLink per the install's `DeviceLink.txt` (`devicelink.md`). Track recording and playback in

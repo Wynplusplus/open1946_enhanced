@@ -6,6 +6,7 @@ use il2_net::control::{class_id, ServerControl, ServerEvent, Spawn};
 use il2_net::mission::{FingerTables, MissionEvent, MissionServer, SectFile};
 use il2_net::objects::{ServerParams, UserSpawn, NET_SERVER_PARAMS, NET_USER};
 use il2_net::relay::{ChatMsg, ClientId, Kind, Out, Peer, Relay, CHAT};
+use il2_net::stat::UserStat;
 use il2_net::{ChannelKey, Event, Listener};
 use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
@@ -35,6 +36,9 @@ struct Client {
     approved: bool,
     /// Its mission is loaded: it can take aircraft.
     loaded: bool,
+    /// Its statistics: after its sorties, and running (`NetUser.stat`, `curstat`).
+    stat: UserStat,
+    cur: UserStat,
 }
 
 impl Client {
@@ -219,6 +223,9 @@ pub struct Server {
     /// The parking spot our own pilot holds.
     own_stay: i32,
     own_flying: bool,
+    /// Our own statistics (the host's user).
+    own_stat: UserStat,
+    own_cur: UserStat,
     next_client: ClientId,
     /// Log filtered messages nobody takes.
     pub log_filtered: bool,
@@ -303,6 +310,8 @@ impl Server {
             events: Vec::new(),
             known: Vec::new(),
             own_stay: -1,
+            own_stat: UserStat::default(),
+            own_cur: UserStat::default(),
             own_flying: false,
             next_client: 0,
             log_filtered: false,
@@ -559,6 +568,8 @@ impl Server {
                     born: None,
                     stay: -1,
                     approved: false,
+                    stat: UserStat::default(),
+                    cur: UserStat::default(),
                     loaded: false,
                 });
                 let _ = self.sock.send_to(&reply, from);
@@ -653,6 +664,11 @@ impl Server {
                 say!(self, "client {cid} is {:?}", u.name);
                 self.clients[i].user = Some((s.id, u.name.clone()));
                 self.notice("user_joins", &[&u.name]);
+                // Its record, empty, goes to it from our user (`replicateStat` on a new user).
+                let mut body = vec![il2_net::stat::STAT];
+                UserStat::default().encode(&mut body);
+                body.extend_from_slice(&s.id.to_be_bytes());
+                self.clients[i].ch.send_guaranteed(ID_USER | 0x8000, body);
                 // The others see it behind our user.
                 let relayed = UserSpawn {
                     path: vec![ID_USER],
@@ -824,14 +840,86 @@ impl Server {
                 let out = self.relay.from_owner(cid, local, &m.body);
                 self.send(out);
             }
-            // Statistics (every 20 s), Zuti requests needing no answer here.
-            Some(7) | Some(0x2b) | Some(0x2d) => {}
+            // Statistics: a sortie's (`5`) or the running ones (`7`, every 20 s). Kept, and
+            // everyone told from our user (`4`, `6`; `NetUser._sendStatInc`, dogfight rules).
+            Some(&t @ (il2_net::stat::STAT_INC | il2_net::stat::STAT_CUR_INC)) => {
+                let Some(st) = UserStat::parse(&m.body[1..]) else {
+                    return;
+                };
+                let c = &mut self.clients[i];
+                let (kind, rec) = if t == il2_net::stat::STAT_INC {
+                    c.stat.inc(&st);
+                    c.cur = c.stat.clone();
+                    (il2_net::stat::STAT, c.stat.clone())
+                } else {
+                    c.cur = c.stat.clone();
+                    c.cur.inc(&st);
+                    (il2_net::stat::STAT_CUR, c.cur.clone())
+                };
+                let g = self.relay.global(cid, m.obj);
+                self.tell_stat(kind, &rec, g);
+            }
+            // Zuti requests needing no answer here.
+            Some(0x2b) | Some(0x2d) => {}
             _ => say!(self, "client {cid} user msg: {}", hex(&m.body)),
         }
     }
 }
 
 impl Server {
+    /// A user's record from our user to every approved client (`replicateStat`): kind, the
+    /// record, the user (global id; ours is `ID_USER`).
+    fn tell_stat(&mut self, kind: u8, rec: &UserStat, g: u16) {
+        let to: Vec<ClientId> = self
+            .clients
+            .iter()
+            .filter(|c| c.approved)
+            .map(|c| c.id)
+            .collect();
+        let out = to
+            .into_iter()
+            .map(|to| {
+                let mut body = vec![kind];
+                rec.encode(&mut body);
+                let r = if g == ID_USER {
+                    ID_USER | 0x8000
+                } else {
+                    self.relay.local(to, g)
+                };
+                body.extend_from_slice(&r.to_be_bytes());
+                Out::Guaranteed {
+                    to,
+                    obj: ID_USER | 0x8000,
+                    body,
+                }
+            })
+            .collect();
+        self.send(out);
+    }
+
+    /// The scores as the server keeps them, by user name, ours included (`own`).
+    pub fn scores(&self) -> Vec<(String, f32)> {
+        let mut v: Vec<(String, f32)> = self
+            .clients
+            .iter()
+            .filter_map(|c| Some((c.user.as_ref()?.1.clone(), c.cur.score())))
+            .collect();
+        v.push((self.name.clone(), self.own_cur.score()));
+        v
+    }
+
+    /// Our own running score (the host flies too): kept and told to everyone, as the
+    /// clients' `7` is.
+    pub fn report_score(&mut self, score: f32, state: u8) {
+        let mut st = UserStat::default();
+        st.set_score(score);
+        st.state = state;
+        self.own_cur = self.own_stat.clone();
+        self.own_cur.inc(&st);
+        let rec = self.own_cur.clone();
+        self.tell_stat(il2_net::stat::STAT_CUR, &rec, ID_USER);
+    }
+
     fn choose_born(&mut self, i: usize, b: u8) {
         let born = (b != 255).then_some(b);
         if self.clients[i].born == born {
@@ -889,9 +977,19 @@ pub trait Link {
     fn say(&mut self, text: &str);
     /// We leave the game.
     fn leave(&mut self) {}
+    /// Everyone's scores as last known, by user name (`docs/network/relay.md`, "Statistics").
+    fn scores(&self) -> Vec<(String, f32)>;
+    /// Our running score, every 20 s (`7` to the server; a host tells everyone itself).
+    fn report_score(&mut self, score: f32);
 }
 
 impl Link for Server {
+    fn scores(&self) -> Vec<(String, f32)> {
+        Server::scores(self)
+    }
+    fn report_score(&mut self, score: f32) {
+        Server::report_score(self, score, 0);
+    }
     fn poll(&mut self) {
         Server::poll(self)
     }

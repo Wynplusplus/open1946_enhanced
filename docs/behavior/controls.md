@@ -538,8 +538,8 @@ the rudder they hold carries over from tick to tick.
 - Holding a turn or `AUX1` key repeats it every frame after half a second.
 
 ## Lights and air-show smoke (`toggleNavLights`, `toggleLandingLight`, `toggleSmokes`)
-The original binds these to Ctrl combinations, which OpenIL2 doesn't bind, so they have no
-default key.
+The original's shipped settings leave navigation and landing lights unbound; the cockpit light
+is `Ctrl L` (bound by default, "Key combinations").
 - **Navigation lights** (`AS.setNavLightsState`): a flare sprite on each `_NavLight0..5` hook
   (`3DO/Effects/Fireworks/Flare{Red,Red,Green,Green,White,White}.eff`); the control log says
   "NavigationLightsON"/"NavigationLightsOFF" when the aircraft has the hooks.

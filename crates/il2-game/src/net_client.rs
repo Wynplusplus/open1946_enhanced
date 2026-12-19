@@ -69,6 +69,8 @@ pub struct Client {
     seen: HashSet<i32>,
     password: Option<String>,
     fingers: Option<FingerTables>,
+    /// The users' scores as the server last told them (`4`, `6` from its user), by name.
+    scores: HashMap<String, f32>,
 }
 
 impl Client {
@@ -174,6 +176,7 @@ impl Client {
             seen: HashSet::new(),
             password: password.map(str::to_owned),
             fingers,
+            scores: HashMap::new(),
         };
         say!(
             c,
@@ -289,6 +292,27 @@ impl Client {
                         gid: id,
                         body: m.body,
                     });
+                } else if self.users.contains_key(&id)
+                    && matches!(
+                        m.body.first(),
+                        Some(&(il2_net::stat::STAT | il2_net::stat::STAT_CUR))
+                    )
+                    && m.body.len() >= 3 + il2_net::stat::STAT_LEN
+                {
+                    // A user's statistics: the record, then the user (ours unflagged).
+                    let n = m.body.len();
+                    let r = u16::from_be_bytes([m.body[n - 2], m.body[n - 1]]);
+                    let who = if r & 0x8000 == 0 && r == USER_ID {
+                        Some(self.name.clone())
+                    } else {
+                        self.users.get(&(r & 0x7fff)).cloned()
+                    };
+                    if let (Some(who), Some(st)) =
+                        (who, il2_net::stat::UserStat::parse(&m.body[1..]))
+                    {
+                        say!(self, "statistics of {who}: score {}", st.score());
+                        self.scores.insert(who, st.score());
+                    }
                 }
             }
             USER_ID => {
@@ -472,6 +496,18 @@ impl Client {
 }
 
 impl Link for Client {
+    fn scores(&self) -> Vec<(String, f32)> {
+        self.scores.iter().map(|(k, v)| (k.clone(), *v)).collect()
+    }
+    fn report_score(&mut self, score: f32) {
+        // The running total since the last sortie's report: all of it, as OpenIL2 sends no
+        // sortie reports (`5`).
+        let mut st = il2_net::stat::UserStat::default();
+        st.set_score(score);
+        let mut body = vec![il2_net::stat::STAT_CUR_INC];
+        st.encode(&mut body);
+        self.ch.send_guaranteed(USER_ID | 0x8000, body);
+    }
     fn poll(&mut self) {
         self.poll_net();
     }
