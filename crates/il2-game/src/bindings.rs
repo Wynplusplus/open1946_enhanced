@@ -169,6 +169,8 @@ pub const CMDS: &[Cmd] = &[
     cmd!("aircraftView", "PadlockViewGround", F34, [F5]),
     cmd!("aircraftView", "PadlockViewFriendGround", F35, []),
     cmd!("misc", "pad", KeyM),
+    // Autopilot: the AI pilot flies the aircraft (`autopilot`, A as in the original).
+    cmd!("misc", "autopilot", KeyA),
     cmd!("orders", "activate", LaunchApp1, [Tab]),
     cmd!("misc", "chat", Backquote),
     cmd!("openil2", "MouseAim", F4, "Mouse aim on/off"),
@@ -485,7 +487,8 @@ mod tests {
         }
         assert_eq!(b.translate(KeyCode::Equal), Some(KeyCode::PageUp));
         assert_eq!(b.translate(KeyCode::Escape), Some(KeyCode::Escape));
-        assert_eq!(b.translate(KeyCode::KeyA), None);
+        assert_eq!(b.translate(KeyCode::KeyX), Some(KeyCode::KeyX));
+        assert_eq!(b.translate(KeyCode::Numpad5), None);
         // Gear onto H: H leaves the mixture, G stays with the gear as its second key.
         let gear = CMDS.iter().position(|c| c.name == "Gear").unwrap();
         let mix = CMDS.iter().position(|c| c.name == "MixPlus20").unwrap();

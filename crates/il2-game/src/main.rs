@@ -1617,6 +1617,11 @@ struct Game {
     station_gpu: Vec<Option<GpuMesh>>,
     /// While the player mans a gun: the direction the aircraft holds (the pilot's seat empty).
     station_course: Option<DVec3>,
+    /// The AI pilot flying the player's aircraft (Autopilot, or the player away from the pilot's
+    /// seat) along the route (docs/behavior/controls.md, "Autopilot").
+    autopilot: Option<ai::AiPilot>,
+    /// The player switched the autopilot on.
+    autopilot_on: bool,
     /// The aircraft's bomb sight (docs/behavior/weapons.md, "Bomb sights").
     sight: bombsight::BombSight,
     /// The sight has released the bombs: the bomb trigger stays held.
@@ -3432,6 +3437,10 @@ impl Game {
         if self.sight_key(code) {
             return false;
         }
+        if code == KeyCode::KeyA {
+            self.toggle_autopilot();
+            return false;
+        }
         if let Some(n) = bindings::station_key(code) {
             match n {
                 None => {
@@ -4485,6 +4494,42 @@ impl Game {
     /// Takes crew station `n` (`AircraftHotKeys.switchToCockpit`): 0 the pilot's seat, n the
     /// n-th gunner's. Leaving the pilot's seat hands the aircraft to the autopilot
     /// (Auto Autopilot), which holds the heading and height it had; coming back takes it over.
+    /// Hands the aircraft to the AI pilot: it flies on from the waypoint the map pad shows; with
+    /// no route left it holds the present heading.
+    fn engage_autopilot(&mut self) {
+        let f = self.sim.ori * DVec3::X;
+        self.station_course = Some(DVec3::new(f.x, f.y, 0.0).normalize_or(DVec3::X));
+        let (route, cur) = self.map_pad.route();
+        let mut p = ai::AiPilot::new(route.to_vec(), cur, 0, 3);
+        p.ct = self.inputs;
+        self.autopilot = Some(p);
+    }
+
+    /// Autopilot (`autopilot`): on, the AI pilot flies the aircraft along its route; off, the
+    /// player has it back (unless at another station, where the AI keeps flying).
+    fn toggle_autopilot(&mut self) {
+        if self.playback.is_some() || self.sim.structure.destroyed {
+            return;
+        }
+        if !self.autopilot_on && self.sim.on_ground {
+            // OpenIL2's AI pilot takes over only in the air.
+            return;
+        }
+        self.autopilot_on = !self.autopilot_on;
+        if self.autopilot_on {
+            if self.autopilot.is_none() {
+                self.engage_autopilot();
+            }
+            self.log("Autopilot_On");
+        } else {
+            if self.station == 0 {
+                self.autopilot = None;
+                self.station_course = None;
+            }
+            self.log("Autopilot_Off");
+        }
+    }
+
     /// Whether the aircraft has a bombardier's station, and so a bomb sight.
     fn has_bomb_sight(&self) -> bool {
         self.assets.stations.iter().any(|(i, _)| is_bombardier(i))
@@ -4584,13 +4629,15 @@ impl Game {
         }
         self.station = n;
         if n == 0 {
-            self.station_course = None;
+            if !self.autopilot_on {
+                self.station_course = None;
+                self.autopilot = None;
+            }
             self.grab_cursor(self.mouse_aim);
             self.hud.message("Pilot");
         } else {
-            if was == 0 {
-                let f = self.sim.ori * DVec3::X;
-                self.station_course = Some(DVec3::new(f.x, f.y, 0.0).normalize_or(DVec3::X));
+            if was == 0 && !self.autopilot_on {
+                self.engage_autopilot();
             }
             let (y, t) = self.station_aim[n - 1];
             if is_bombardier(&self.assets.stations[n - 1].0) {
@@ -4708,6 +4755,8 @@ impl Game {
         }
         self.sight = bombsight::BombSight::default();
         self.sight_release = false;
+        self.autopilot = None;
+        self.autopilot_on = false;
         let tally = std::mem::take(&mut self.combat.tally);
         let arcade = self.combat.arcade;
         self.combat = Combat::new(r.1.clone(), r.2.clone());
@@ -5012,8 +5061,24 @@ impl Game {
                     );
                 }
             }
-            if let (Some(course), true) = (self.station_course, self.station > 0) {
-                // The autopilot holds the course while the player mans a gun.
+            let route_pilot = self
+                .autopilot
+                .as_mut()
+                .filter(|p| p.cur < p.way.len() && (self.autopilot_on || self.station > 0));
+            if let Some(p) = route_pilot {
+                // The AI pilot flies the route.
+                let g = field.height_at(self.sim.pos.x, self.sim.pos.y);
+                let terrain = |x: f64, y: f64| field.height_at(x, y);
+                let ct = p.update(&self.sim, g, &terrain, TICK);
+                let i = &mut self.inputs;
+                (i.aileron, i.elevator, i.rudder, i.throttle) =
+                    (ct.aileron, ct.elevator, ct.rudder, ct.throttle);
+                (i.flaps, i.gear, i.brakes, i.airbrake) =
+                    (ct.flaps, ct.gear, ct.brakes, ct.airbrake);
+            } else if let (Some(course), true) =
+                (self.station_course, self.station > 0 || self.autopilot_on)
+            {
+                // No route: the autopilot holds the course.
                 let (a, e, r) = self.aim_pilot.update(&self.sim, course, TICK);
                 (
                     self.inputs.aileron,
@@ -5021,7 +5086,7 @@ impl Game {
                     self.inputs.rudder,
                 ) = (a, e, r);
             }
-            if aim_flies {
+            if aim_flies && !self.autopilot_on {
                 let (a, e, r) = self.aim_pilot.update(&self.sim, self.aim.dir, TICK);
                 let i = &mut self.inputs;
                 for (n, (v, c)) in [
@@ -8112,6 +8177,8 @@ fn main() {
         station_course: None,
         sight: bombsight::BombSight::default(),
         sight_release: false,
+        autopilot: None,
+        autopilot_on: false,
         in_cockpit: args.view_plane == 0,
         view_target: args.view_plane,
         exit_at_end: args.exit_at_end,

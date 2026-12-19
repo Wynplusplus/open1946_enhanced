@@ -163,7 +163,7 @@ fire their groups as before, whatever is selected.
   pitch auto, E/Q prop pitch ±, H/J mixture ±, M map pad (magnetos unbound, as the original), F/V flaps down/up, G gear, R
   radiator, N air brake, B brakes, L tail wheel lock, Space guns 1+2, Enter guns 2, U weapon 3,
   K weapon 4, T wing fold, Y hook, P canopy, D bomb bay, F1 cockpit, F2 outside, F3 chase, F8
-  next aircraft, S pilot or gunner position (the original's C runs free look; the jumps to
+  next aircraft, A autopilot (as the original), S pilot or gunner position (the original's C runs free look; the jumps to
   cockpit #1…#10 unbound, as the original), F9 toggle gunsight (the original's Shift F1),
   Insert bomb sight automation, Home/End sight distance ± (the other sight commands unbound,
   as all are in the original), \` chat; OpenIL2's own commands: F4 mouse aim, F7 flight assist, Tab next
@@ -303,3 +303,18 @@ Ground control speaks for the player's side (actor 4 home base, 6 the tower):
 
 OpenIL2's weapon-group cycling moves from
 Tab to Backslash for the keyboard (the gamepad keeps it on L1).
+
+## Autopilot (`autopilot`, `AircraftHotKeys` record 270)
+"Autopilot" (A, `[HotKey misc]`) switches the player's cockpit out of real mode: the aircraft's
+AI pilot (`Maneuver`) flies it along the flight's route, from the waypoint it was flying to,
+until the key is pressed again (log `Autopilot_On`/`Autopilot_Off`). At a gunner's or
+bombardier's station it acts on the pilot's seat (single player only). Leaving the pilot's
+seat engages it as well (Auto Autopilot), and coming back releases it unless the player had
+switched it on.
+
+OpenIL2 hands the aircraft to the AI pilot that flies its wingmen (`ai.rs`, the cruise
+autopilot: waypoint speeds and heights, the heading to the next point), starting at the map
+pad's current waypoint. Stick, rudder, throttle, flaps, gear, brakes and air brake are the AI
+pilot's; the rest stays with the player. Differences: it takes over only in the air; with no
+route it holds the heading and height it had; it keeps flying for the last waypoint, a landing
+one included, instead of landing.

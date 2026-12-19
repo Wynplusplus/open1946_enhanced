@@ -168,9 +168,9 @@ class whose superclasses say what it is: `CockpitPilot` (with `CockpitCopilot` b
   (trigger group `weaponControlNum`) along the sight line; the pilot's weapons are silent
   while the player is at a gun. The aircraft's other turrets stay with the AI gunners.
 - **The pilot's seat** (Auto Autopilot, on by default): leaving it hands the aircraft to the
-  autopilot. The original's AI pilot then flies the route; OpenIL2's holds the heading and
-  height the aircraft had when the player left. Returning to the seat takes the controls back.
-  Fly again starts at the pilot's seat.
+  autopilot, the AI pilot flying the route (`controls.md`, "Autopilot"). Returning to the seat
+  takes the controls back unless the player had switched the autopilot on. Fly again starts at
+  the pilot's seat.
 - Test hooks: `IL2_GUN_AT="t:yaw,tangage"` points the manned gun at flight time t,
   `IL2_GUN_FIRE="t0-t1"` fires it; a screenshot with `--station n --gun-aim yaw,tangage
   --cockpit=0,0` shows gunner station n.
