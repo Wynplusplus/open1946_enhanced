@@ -213,6 +213,12 @@ pub enum Event {
     GroundDead(u32, usize, usize),
     /// Mission house `n` destroyed elsewhere (original protocol).
     HouseDead(u32),
+    /// The map's house `n` of block `key` destroyed elsewhere; a block's destruction bytes.
+    MapHouseDead(u32, usize),
+    MapHouses(u32, Vec<u8>),
+    /// A bridge's half destroyed elsewhere (bridge, segment, half); a bridge's state bytes.
+    BridgeDead(usize, usize, usize),
+    Bridge(usize, Vec<u8>),
 }
 
 /// A kill the host credits to a client pilot (`Tally::credit` as the client sees it).
@@ -1069,6 +1075,16 @@ impl Net {
                 }
                 GameEvent::Message(m) => events.push(Event::Message(m)),
                 GameEvent::HouseDead { n, .. } => events.push(Event::HouseDead(n)),
+                GameEvent::MapHouseDead { key, n } => {
+                    events.push(Event::MapHouseDead(key as u32, n as usize))
+                }
+                GameEvent::MapHouses { key, bytes } => {
+                    events.push(Event::MapHouses(key as u32, bytes))
+                }
+                GameEvent::BridgeDead { b, seg, half } => {
+                    events.push(Event::BridgeDead(b as usize, seg as usize, half as usize))
+                }
+                GameEvent::Bridge { b, bytes } => events.push(Event::Bridge(b as usize, bytes)),
                 GameEvent::GroundDead { id, by } => {
                     let cu = match &self.role {
                         Role::Original(o) => o.ground_rev.get(&id).copied(),
@@ -1429,6 +1445,20 @@ impl Net {
         match &self.role {
             Role::Original(o) => Some(o.master),
             _ => None,
+        }
+    }
+
+    /// We destroyed the map's house `n` of block `key` (original protocol).
+    pub fn map_house_dead(&mut self, key: u32, n: usize) {
+        if let Role::Original(o) = &mut self.role {
+            o.server.map_house_death(key as i32, n as u16);
+        }
+    }
+
+    /// We destroyed a bridge's half (original protocol).
+    pub fn bridge_dead(&mut self, b: usize, seg: usize, half: usize) {
+        if let Role::Original(o) = &mut self.role {
+            o.server.bridge_death(b as u16, seg as u16, half as u8);
         }
     }
 

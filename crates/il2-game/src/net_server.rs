@@ -110,6 +110,27 @@ pub enum GameEvent {
         n: u32,
         by: u16,
     },
+    /// The map's house `n` of block `key` was destroyed.
+    MapHouseDead {
+        key: i32,
+        n: u16,
+    },
+    /// A map house block's state (`25`): the destruction bytes.
+    MapHouses {
+        key: i32,
+        bytes: Vec<u8>,
+    },
+    /// A bridge's half was destroyed.
+    BridgeDead {
+        b: u16,
+        seg: u16,
+        half: u8,
+    },
+    /// A bridge's state (`28`): bit `2·segment + half` set for each half down.
+    Bridge {
+        b: u16,
+        bytes: Vec<u8>,
+    },
 }
 
 /// The owner of the game's own objects in the relay.
@@ -243,6 +264,10 @@ pub struct Server {
     houses_id: Option<u16>,
     houses_init: Vec<bool>,
     dead_houses: std::collections::BTreeSet<u32>,
+    /// The map's houses destroyed (block key → house numbers) and bridge halves (bridge →
+    /// state bit `2·segment + half`).
+    dead_map_houses: std::collections::BTreeMap<i32, std::collections::BTreeSet<u16>>,
+    dead_bridges: std::collections::BTreeMap<u16, std::collections::BTreeSet<u16>>,
     /// Our own statistics (the host's user).
     own_stat: UserStat,
     own_cur: UserStat,
@@ -357,6 +382,8 @@ impl Server {
                 .map(|b| b.flag != 0)
                 .collect(),
             dead_houses: std::collections::BTreeSet::new(),
+            dead_map_houses: Default::default(),
+            dead_bridges: Default::default(),
             own_stat: UserStat::default(),
             own_cur: UserStat::default(),
             own_flying: false,
@@ -821,6 +848,25 @@ impl Server {
                             self.clients[i].ch.send_guaranteed(hid | 0x8000, body);
                         }
                     }
+                    // The map's houses and bridges destroyed (`25`, `28` from our user).
+                    for (key, dead) in &self.dead_map_houses {
+                        let mut body = vec![25];
+                        body.extend_from_slice(&key.to_be_bytes());
+                        body.extend(block_bytes(dead));
+                        self.clients[i].ch.send_guaranteed(ID_USER | 0x8000, body);
+                    }
+                    for (b, bits) in &self.dead_bridges {
+                        let mut body = vec![28];
+                        body.extend_from_slice(&b.to_be_bytes());
+                        let mut bytes = vec![0u8; 64];
+                        for &k in bits {
+                            if let Some(x) = bytes.get_mut(k as usize / 8) {
+                                *x |= 1 << (k % 8);
+                            }
+                        }
+                        body.extend(bytes);
+                        self.clients[i].ch.send_guaranteed(ID_USER | 0x8000, body);
+                    }
                     // The ground objects already destroyed (`netFirstUpdate`: `73`).
                     let dead: Vec<(u16, i16)> =
                         self.dead_ground.iter().map(|(&k, &v)| (k, v)).collect();
@@ -947,11 +993,43 @@ impl Server {
                 let g = self.relay.global(cid, m.obj);
                 self.tell_stat(kind, &rec, g);
             }
+            // A map house destroyed (`24`: block key, house, the killer): kept and passed on.
+            Some(24) if m.body.len() == 9 => {
+                let key = i32::from_be_bytes([m.body[1], m.body[2], m.body[3], m.body[4]]);
+                let n = u16::from_be_bytes([m.body[5], m.body[6]]);
+                let by = ref_at_end(&m.body).map_or(0, |r| self.relay.global(cid, r));
+                let from = self.relay.global(cid, m.obj);
+                self.map_house_death(key, n, by, from, Some(cid));
+            }
+            // A bridge part destroyed, asked of us as the master (`26`: bridge, segment, half,
+            // the killer).
+            Some(26) if m.body.len() == 8 => {
+                let b = u16::from_be_bytes([m.body[1], m.body[2]]);
+                let seg = u16::from_be_bytes([m.body[3], m.body[4]]);
+                let by = ref_at_end(&m.body).map_or(0, |r| self.relay.global(cid, r));
+                self.bridge_death(b, seg, m.body[5], by, true);
+            }
             // Zuti requests needing no answer here.
             Some(0x2b) | Some(0x2d) => {}
             _ => say!(self, "client {cid} user msg: {}", hex(&m.body)),
         }
     }
+}
+
+/// A map house block's destruction bytes (`Block.getDestruction`): house `i` sets bit
+/// `i & 31` of byte `i >> 8`, lost past bit 7. 32 bytes, more than any block needs (the reader
+/// takes what it needs).
+fn block_bytes(dead: &std::collections::BTreeSet<u16>) -> Vec<u8> {
+    let mut b = vec![0u8; 32];
+    for &i in dead {
+        let k = i & 31;
+        if k < 8 {
+            if let Some(x) = b.get_mut(i as usize >> 8) {
+                *x |= 1 << k;
+            }
+        }
+    }
+    b
 }
 
 /// The trailing reference of a message.
@@ -980,6 +1058,79 @@ fn ground_body(kind_byte: u8, kind: UnitKind, seed: i16, by: Option<u16>) -> Vec
 }
 
 impl Server {
+    /// Map house `n` of block `key` destroyed by aircraft `by`, told by the user `user` (global
+    /// ids) of client `from` (none: our own game): passed on to the others once
+    /// (`replicateHouseDie`, a message of that user's).
+    fn map_house_death(&mut self, key: i32, n: u16, by: u16, user: u16, from: Option<ClientId>) {
+        if !self.dead_map_houses.entry(key).or_default().insert(n) {
+            return;
+        }
+        say!(self, "map house {key}/{n} destroyed by {by}");
+        let to: Vec<ClientId> = self
+            .clients
+            .iter()
+            .filter(|c| c.loaded && Some(c.id) != from)
+            .map(|c| c.id)
+            .collect();
+        let out = to
+            .into_iter()
+            .map(|to| {
+                let mut body = vec![24];
+                body.extend_from_slice(&key.to_be_bytes());
+                body.extend_from_slice(&n.to_be_bytes());
+                body.extend_from_slice(&self.relay.local(to, by).to_be_bytes());
+                let obj = if user == ID_USER {
+                    ID_USER | 0x8000
+                } else {
+                    self.relay.local(to, user)
+                };
+                Out::Guaranteed { to, obj, body }
+            })
+            .collect();
+        self.send(out);
+        if from.is_some() {
+            self.events.push(GameEvent::MapHouseDead { key, n });
+        }
+    }
+
+    /// A bridge's half destroyed (`27` from our user to everyone, `Statics.onBridgeDied` on a
+    /// server); `tell_game`: the request came from a client.
+    fn bridge_death(&mut self, b: u16, seg: u16, half: u8, by: u16, tell_game: bool) {
+        let bit = 2 * seg + u16::from(half & 1);
+        if !self.dead_bridges.entry(b).or_default().insert(bit) {
+            return;
+        }
+        say!(
+            self,
+            "bridge {b} segment {seg} half {half} destroyed by {by}"
+        );
+        let to: Vec<ClientId> = self
+            .clients
+            .iter()
+            .filter(|c| c.loaded)
+            .map(|c| c.id)
+            .collect();
+        let out = to
+            .into_iter()
+            .map(|to| {
+                let mut body = vec![27];
+                body.extend_from_slice(&b.to_be_bytes());
+                body.extend_from_slice(&seg.to_be_bytes());
+                body.push(half);
+                body.extend_from_slice(&self.relay.local(to, by).to_be_bytes());
+                Out::Guaranteed {
+                    to,
+                    obj: ID_USER | 0x8000,
+                    body,
+                }
+            })
+            .collect();
+        self.send(out);
+        if tell_game {
+            self.events.push(GameEvent::BridgeDead { b, seg, half });
+        }
+    }
+
     /// The house blocks whose alive bits differ from the mission's, with their bits.
     fn house_blocks(&self) -> Vec<(usize, i64)> {
         let n = self.houses_init.len();
@@ -1188,6 +1339,10 @@ pub trait Link {
     fn ground_death(&mut self, id: u16, kind: UnitKind);
     /// We destroyed mission house `n`.
     fn house_death(&mut self, n: u32);
+    /// We destroyed the map's house `n` of block `key`.
+    fn map_house_death(&mut self, key: i32, n: u16);
+    /// We destroyed a bridge's half.
+    fn bridge_death(&mut self, b: u16, seg: u16, half: u8);
     /// The game has paired the mission's actors; the `[Buildings]` manager is `houses`.
     fn bind_actors(&mut self, _houses: Option<u16>) {}
 }
@@ -1205,6 +1360,14 @@ impl Link for Server {
     fn house_death(&mut self, n: u32) {
         let by = if self.own_flying { self.own_gid() } else { 0 };
         Server::house_death(self, n, by, None);
+    }
+    fn map_house_death(&mut self, key: i32, n: u16) {
+        let by = if self.own_flying { self.own_gid() } else { 0 };
+        Server::map_house_death(self, key, n, by, ID_USER, None);
+    }
+    fn bridge_death(&mut self, b: u16, seg: u16, half: u8) {
+        let by = if self.own_flying { self.own_gid() } else { 0 };
+        Server::bridge_death(self, b, seg, half, by, false);
     }
     fn ground_death(&mut self, id: u16, _kind: UnitKind) {
         let by = if self.own_flying { self.own_gid() } else { 0 };

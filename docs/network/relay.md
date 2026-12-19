@@ -117,7 +117,7 @@ a mirror. Their deaths:
   units (destructible) but not the moving columns, whose movement it doesn't replicate, and no
   gun fires (the master's `70`/`84` are not ported). A unit it destroys dies at once instead
   of waiting for the master. Respawns (`82`) are left to each machine's own respawn timer.
-  Columns, ships and bridges are not shared yet. Test hook:
+  Columns and ships are not shared yet. Test hook:
   `IL2_NET_KILL_GROUND=k,t` destroys the k-th shared object at t s as if we had.
 
 ## Houses (`HouseManager`)
@@ -136,6 +136,28 @@ tells the others.
   sends nothing for a house it destroys while not flying. Messages to the mission's actors
   that arrive before the game has loaded are kept until it has. Test hook:
   `IL2_NET_KILL_HOUSE=n,t` destroys mission house n at t s.
+
+## The map's houses and bridges (`Statics`)
+The map's own houses (blocks of its static file, keyed as in a mission's `[House]` section,
+`formats/mission.md`) and bridges (in the map's order) travel as user messages:
+- **`24`, a house destroyed:** block key (4, int), the house's place in the block (2, short),
+  the killer (one reference). The machine that destroys it sends it from its user; whoever
+  receives it for a house still standing kills it and passes it on, from the same user, to
+  every channel but the one it came from.
+- **`25`, a block's state** (from the server's user to a machine that joins, for each block
+  that differs from the mission's saved state): key (4, int), then the destruction bytes
+  (`Block.getDestruction`: house `i` sets bit `i & 31` of byte `i >> 8`; bits past 7 are lost
+  and read back as bit 7).
+- **`26`, a bridge part destroyed** (a client asks the server): bridge (2, short), segment
+  (2, short), half (1), the killer. **`27`** is the server's word on it, the same fields, to
+  everyone (the server destroys its own parts the same way). A half going down takes the
+  neighbouring half of the next segment with it, and each is told.
+- **`28`, a bridge's state** (to a machine that joins, for each bridge not whole): bridge
+  (2, short), then bit `2·segment + half` set for each half down (byte `k / 8`, bit `k % 8`).
+- OpenIL2 does all four, joining or hosting. Its server sends block states of 32 bytes and
+  bridge states of 64 (the reader takes what it needs), for the houses and bridges destroyed
+  since the mission began. Test hook: `IL2_NET_KILL_MAP=t` destroys a map house and a bridge
+  half at t s.
 
 ## Statistics (`NetUser`, `NetUserStat`)
 A record (big-endian): eight ints (missions, sorties, take-offs, landings, ditchings,

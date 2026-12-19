@@ -4923,6 +4923,24 @@ impl Game {
                 }
             }
         }
+        // Tests (`IL2_NET_KILL_MAP=t`): at t s we destroy the first house of the map's
+        // first block and the first half of bridge 0.
+        if let Some(t) = std::env::var("IL2_NET_KILL_MAP")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+        {
+            static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if self.clock >= t && !DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                if let Some((key, o)) = self.view.objects.first_block_house() {
+                    eprintln!("test: destroying map house {key}/0");
+                    self.view.objects.kill(o);
+                }
+                eprintln!("test: destroying bridge 0 segment 0 half 0");
+                self.view
+                    .objects
+                    .kill(objects::MapObjects::bridge_code(0, 0, 0));
+            }
+        }
         // Mission houses destroyed here since the last look: told to the others (original
         // protocol; the ones the others destroyed are not told back).
         if net.original_role().is_some() {
@@ -4932,6 +4950,14 @@ impl Game {
                 self.houses_seen = killed.len();
                 for o in new {
                     if self.remote_houses.remove(&o) {
+                        continue;
+                    }
+                    if let Some((b, seg, half)) = objects::MapObjects::bridge_half(o) {
+                        net.bridge_dead(b, seg, half);
+                        continue;
+                    }
+                    if let Some((key, i)) = self.view.objects.block_slot(o) {
+                        net.map_house_dead(key, i);
                         continue;
                     }
                     if let Some(n) = self
@@ -5009,6 +5035,28 @@ impl Game {
                         },
                     );
                     eprintln!("net: kill credited by the host");
+                }
+                net::Event::MapHouseDead(key, i) => {
+                    if let Some(o) = self.view.objects.block_object(key, i) {
+                        self.remote_houses.insert(o);
+                        self.view.objects.kill(o);
+                    }
+                }
+                net::Event::MapHouses(key, bytes) => {
+                    if let Some(bits) = self.view.objects.block_bits_of(key, &bytes) {
+                        self.view.objects.set_house_state(key, &bits, true);
+                    }
+                }
+                net::Event::BridgeDead(b, seg, half) => {
+                    let code = objects::MapObjects::bridge_code(b, seg, half);
+                    self.remote_houses.insert(code);
+                    self.view.objects.kill(code);
+                }
+                net::Event::Bridge(b, bytes) => {
+                    let bits: Vec<bool> = (0..bytes.len() * 8)
+                        .map(|k| bytes[k / 8] >> (k % 8) & 1 != 0)
+                        .collect();
+                    self.view.objects.set_bridge_state(b, &bits, true);
                 }
                 net::Event::HouseDead(n) => {
                     if let Some(&Some(o)) = self.view.objects.mission_houses.get(n as usize) {

@@ -312,6 +312,10 @@ impl Client {
                         self.actor_news();
                     }
                 } else if self.users.contains_key(&id)
+                    && matches!(m.body.first(), Some(&(24 | 25 | 27 | 28)))
+                {
+                    self.statics_msg(&m.body);
+                } else if self.users.contains_key(&id)
                     && matches!(
                         m.body.first(),
                         Some(&(il2_net::stat::STAT | il2_net::stat::STAT_CUR))
@@ -401,6 +405,58 @@ impl Client {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// The map's houses and bridges (`Statics`, messages of the users): a house destroyed
+    /// (`24`: block key, house, the killer), a block's state (`25`: key, destruction bytes), a
+    /// bridge half destroyed (`27`: bridge, segment, half, the killer), a bridge's state (`28`:
+    /// bridge, state bits).
+    fn statics_msg(&mut self, b: &[u8]) {
+        let short = |i: usize| u16::from_be_bytes([b[i], b[i + 1]]);
+        let int = |i: usize| i32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+        match b[0] {
+            24 if b.len() >= 7 => {
+                say!(self, "map house {}/{} destroyed", int(1), short(5));
+                self.events.push(GameEvent::MapHouseDead {
+                    key: int(1),
+                    n: short(5),
+                })
+            }
+            25 if b.len() >= 5 => {
+                say!(self, "map house block {} state", int(1));
+                self.events.push(GameEvent::MapHouses {
+                    key: int(1),
+                    bytes: b[5..].to_vec(),
+                })
+            }
+            27 if b.len() >= 6 => {
+                say!(
+                    self,
+                    "bridge {} segment {} half {} destroyed",
+                    short(1),
+                    short(3),
+                    b[5]
+                );
+                self.events.push(GameEvent::BridgeDead {
+                    b: short(1),
+                    seg: short(3),
+                    half: b[5],
+                })
+            }
+            28 if b.len() >= 3 => {
+                say!(
+                    self,
+                    "bridge {} state {:02x?}",
+                    short(1),
+                    &b[3..4.min(b.len())]
+                );
+                self.events.push(GameEvent::Bridge {
+                    b: short(1),
+                    bytes: b[3..].to_vec(),
+                })
+            }
+            _ => {}
         }
     }
 
@@ -580,6 +636,23 @@ impl Link for Client {
         self.houses_id = houses;
         self.bound = true;
         self.actor_news();
+    }
+    fn map_house_death(&mut self, key: i32, n: u16) {
+        let by = self.own.map_or(0, |o| o | 0x8000);
+        let mut body = vec![24];
+        body.extend_from_slice(&key.to_be_bytes());
+        body.extend_from_slice(&n.to_be_bytes());
+        body.extend_from_slice(&by.to_be_bytes());
+        self.ch.send_guaranteed(USER_ID | 0x8000, body);
+    }
+    fn bridge_death(&mut self, b: u16, seg: u16, half: u8) {
+        let by = self.own.map_or(0, |o| o | 0x8000);
+        let mut body = vec![26];
+        body.extend_from_slice(&b.to_be_bytes());
+        body.extend_from_slice(&seg.to_be_bytes());
+        body.push(half);
+        body.extend_from_slice(&by.to_be_bytes());
+        self.ch.send_guaranteed(USER_ID | 0x8000, body);
     }
     fn house_death(&mut self, n: u32) {
         let Some(hid) = self.houses_id else { return };

@@ -998,6 +998,51 @@ impl MapObjects {
             .collect()
     }
 
+    /// The map house block and place within it of object `o`.
+    pub fn block_slot(&self, o: usize) -> Option<(u32, usize)> {
+        self.blocks
+            .iter()
+            .find_map(|(&k, s)| s.iter().position(|&x| x == Some(o)).map(|i| (k, i)))
+    }
+
+    /// Tests: the lowest block key whose first house stands, and that house's object.
+    pub fn first_block_house(&self) -> Option<(u32, usize)> {
+        let mut keys: Vec<&u32> = self.blocks.keys().collect();
+        keys.sort();
+        keys.into_iter()
+            .find_map(|k| self.blocks[k].first().copied().flatten().map(|o| (*k, o)))
+    }
+
+    /// The object of map house `i` of block `key`.
+    pub fn block_object(&self, key: u32, i: usize) -> Option<usize> {
+        self.blocks.get(&key)?.get(i).copied().flatten()
+    }
+
+    /// A block's destruction bytes as the runtime sends them (`Block.setDestruction`): the
+    /// saved bits they stand for.
+    pub fn block_bits_of(&self, key: u32, bytes: &[u8]) -> Option<Vec<bool>> {
+        let n = self.blocks.get(&key)?.len();
+        Some(
+            (0..n)
+                .map(|i| {
+                    bytes
+                        .get(i >> 8)
+                        .is_some_and(|b| b >> (i & 31).min(7) & 1 != 0)
+                })
+                .collect(),
+        )
+    }
+
+    /// A kill-log entry as a bridge half: bridge, segment, half.
+    pub fn bridge_half(i: usize) -> Option<(usize, usize, usize)> {
+        (i & BRIDGE_KILL != 0).then(|| ((i & !BRIDGE_KILL) >> 17, (i >> 1) & 0xffff, i & 1))
+    }
+
+    /// A bridge half's kill-log entry (`kill` takes it).
+    pub fn bridge_code(b: usize, seg: usize, half: usize) -> usize {
+        BRIDGE_KILL | b << 17 | seg << 1 | (half & 1)
+    }
+
     /// Puts house block `key` in a saved state (`Block.setDestruction`, or `addDestruction`
     /// when `add`), without effects or kills.
     pub fn set_house_state(&mut self, key: u32, bits: &[bool], add: bool) {
