@@ -235,6 +235,7 @@ pub const CMDS: &[Cmd] = &[
     cmd!("aircraftView", "OrdinanceView", Suspend, []),
     cmd!("aircraftView", "StationaryCameraView", Meta, []),
     cmd!("misc", "iconTypes", Power, []),
+    cmd!("misc", "ScreenShot", PrintScreen),
     // The network statistics, by name: held S shows them in a network game (S otherwise
     // keeps OpenIL2's gunner seats).
     cmd!("misc", "onlineRating", Meta, [KeyS]),
@@ -313,6 +314,7 @@ const KEY_NAMES: &[(KeyCode, &str)] = &[
     (KeyCode::Backspace, "Backspace"),
     (KeyCode::Tab, "Tab"),
     (KeyCode::Pause, "Pause"),
+    (KeyCode::PrintScreen, "PrintScreen"),
     (KeyCode::CapsLock, "CapsLock"),
     (KeyCode::Space, "Space"),
     (KeyCode::PageUp, "PageUp"),

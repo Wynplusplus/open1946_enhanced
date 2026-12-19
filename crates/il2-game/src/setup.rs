@@ -24,6 +24,8 @@ pub struct Setup {
     pub net_skins: bool,
     /// What the aircraft icons show, 0–3 (`[game] iconTypes`, the `iconTypes` key).
     pub icon_types: u8,
+    /// Screenshots' format (`[game] ScreenshotType`): 0 TGA, 1 JPEG, 2 both.
+    pub screenshot_type: u8,
     /// `autopilotAuto` (`viewSet` bit 4 clear): changing between the pilot's seat and a gun
     /// hands the controls to the AI and back.
     pub auto_autopilot: bool,
@@ -88,6 +90,7 @@ impl Default for Setup {
             net_speed: 25000,
             net_skins: true,
             icon_types: 3,
+            screenshot_type: 1,
             auto_autopilot: true,
         }
     }
@@ -127,6 +130,7 @@ impl Setup {
                 "net_speed" => s.net_speed = v.clamp(900, 200_000),
                 "net_skins" => s.net_skins = v != 0,
                 "iconTypes" => s.icon_types = v.min(3) as u8,
+                "ScreenshotType" => s.screenshot_type = v.min(2) as u8,
                 "autoAutopilot" => s.auto_autopilot = v != 0,
                 _ if MISC.iter().any(|m| m.1 == k) => {
                     let i = MISC.iter().position(|m| m.1 == k).unwrap_or(0);
@@ -163,10 +167,11 @@ impl Setup {
                     .map(|(i, v)| format!("video{i} {v}\n"))
                     .collect::<String>()
                     + &format!(
-                        "[net]\nnet_speed {}\nnet_skins {}\n[game]\niconTypes {}\nautoAutopilot {}\n",
+                        "[net]\nnet_speed {}\nnet_skins {}\n[game]\niconTypes {}\nScreenshotType {}\nautoAutopilot {}\n",
                         self.net_speed,
                         self.net_skins as u8,
                         self.icon_types,
+                        self.screenshot_type,
                         self.auto_autopilot as u8
                     )
                     + "[misc]\n"
@@ -231,6 +236,7 @@ mod tests {
             net_speed: 3000,
             net_skins: false,
             icon_types: 1,
+            screenshot_type: 2,
             auto_autopilot: false,
         };
         s.save(&dir);

@@ -142,6 +142,14 @@ views. `SnapPanSwitch` (unbound in OpenIL2; F9 in the original, where OpenIL2 ha
   - Not while aiming.
 - **`Head_RET_TO_DEF`:** returns the leans and the look to the defaults.
 
+## Screenshots (`ScreenShot`, `ScrShot`)
+- **The key:** `ScreenShot`, PrintScreen in the original's `conf.ini`, saves the frame under
+  the user's folder as `Screenshots/grabNNNN`.
+- **Numbering:** the number is four digits, one past the highest `grab` file there.
+- **Format:** `[game] ScreenshotType` sets it: 0 TGA, 1 JPEG (the shipped `conf.ini`'s), 2
+  both. With both, the JPEG takes the next number.
+- **Network games:** at most one every 10 s of real time.
+
 ## Speed bar (`HUD.renderSpeed`, `showPositionHint`)
 - **What it shows:** the player's heading, altitude and indicated airspeed, bottom left, 5 px
   from the edges, one line each with the heading lowest. Font: the HUD's (`TTFont.font[1]`,

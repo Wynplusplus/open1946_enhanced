@@ -399,6 +399,44 @@ fn look_camera(
     (proj * view.as_mat4(), eye)
 }
 
+/// Saves a screenshot (`ScrShot.grab`) as `Screenshots/grabNNNN` under the data folder, the
+/// number one past the highest there: `.tga`, `.jpg` or both (`type` 0, 1, 2; both take
+/// successive numbers). Pixels are RGBA, top row first.
+fn save_grab(px: &[u8], w: u32, h: u32, kind: u8) {
+    let dir = menu::data_dir().join("Screenshots");
+    let _ = std::fs::create_dir_all(&dir);
+    let next = || {
+        std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                let stem = n.strip_prefix("grab")?.split('.').next()?.to_owned();
+                stem.parse::<u32>().ok()
+            })
+            .map(|k| k + 1)
+            .max()
+            .unwrap_or(0)
+    };
+    let rgb: Vec<u8> = px
+        .chunks_exact(4)
+        .flat_map(|p| [p[0], p[1], p[2]])
+        .collect();
+    for ext in match kind {
+        0 => &["tga"][..],
+        1 => &["jpg"][..],
+        _ => &["tga", "jpg"][..],
+    } {
+        let path = dir.join(format!("grab{:04}.{ext}", next()));
+        let r = image::save_buffer(&path, &rgb, w, h, image::ExtendedColorType::Rgb8);
+        match r {
+            Ok(()) => eprintln!("screenshot {}", path.display()),
+            Err(e) => eprintln!("screenshot {}: {e}", path.display()),
+        }
+    }
+}
+
 /// The pilot's 6DoF limits (`Cockpit.limits6DoF`): spine length, face length, spine offset
 /// forward, lean to the side, lean forward and back, raise up and down (m, rad).
 const LIMITS_6DOF: [f64; 8] = [0.7, 0.055, -0.07, 0.11, 0.12, -0.11, 0.03, -0.03];
@@ -1777,6 +1815,11 @@ struct Game {
     head_keys: [bool; 6],
     /// The network statistics shown (`HUD.bDrawNetStat`), and their page.
     net_stat: Option<usize>,
+    /// `ScreenShot` pressed: this frame is saved (`ScrShot`); in a network game at most one
+    /// every 10 s (real time). The format from Setup.
+    grab: bool,
+    last_grab: Option<Instant>,
+    screenshot_type: u8,
     /// `i18n/plane` and `i18n/army`, read when the statistics are first shown.
     stat_names: Option<(
         std::collections::HashMap<String, String>,
@@ -3898,6 +3941,16 @@ impl Game {
                 // `showPositionHint`: the speed bar off → metric → knots → mph.
                 self.draw_speed = (self.draw_speed + 1) % 4;
                 return false;
+            }
+            KeyCode::PrintScreen => {
+                let net_wait = self.net.is_some()
+                    && self
+                        .last_grab
+                        .is_some_and(|t| t.elapsed().as_secs_f64() < 10.0);
+                if !net_wait {
+                    self.grab = true;
+                    self.last_grab = Some(Instant::now());
+                }
             }
             KeyCode::Power => {
                 // `iconTypes`: none → range → + number → + type (`changeIconTypes`), kept in
@@ -7418,7 +7471,7 @@ impl Game {
         }
         r.cockpit_lamp = if self.cockpit_light { 0.45 } else { 0.0 };
         let fg = fg_vp.map(|m| (m, cockpit.as_slice()));
-        let capture = self.captures.first().is_some_and(|&t| self.clock >= t);
+        let capture = self.captures.first().is_some_and(|&t| self.clock >= t) || self.grab;
         let px = self.view.draw(
             r,
             field,
@@ -7431,7 +7484,11 @@ impl Game {
             fg,
             capture,
         );
-        if let Some(px) = px {
+        if let (Some(px), true) = (px.as_ref(), self.grab) {
+            self.grab = false;
+            let (w, h) = r.size();
+            save_grab(px, w, h, self.screenshot_type);
+        } else if let Some(px) = px {
             let t = self.captures.remove(0);
             let out = format!("{}-{t}.png", self.capture_prefix);
             let (w, h) = r.size();
@@ -9858,6 +9915,9 @@ fn main() {
         head_to: None,
         head_keys: [false; 6],
         net_stat: None,
+        grab: false,
+        last_grab: None,
+        screenshot_type: setup::Setup::load(&menu::data_dir()).screenshot_type,
         stat_names: None,
         lean: [LEAN_DEFAULT, 0.0, 0.0],
         lean_to: [LEAN_DEFAULT, 0.0, 0.0],
