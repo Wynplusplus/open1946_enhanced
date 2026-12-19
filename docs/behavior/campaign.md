@@ -343,7 +343,7 @@ DGen does not put all of a theater's statics into the mission. The light anti-ai
 `Artillery$Flak30_20mm` and `Artillery$Zenit25mm_1940` are left out. Of the others, only
 those within 15 km of the player's route from base to target are kept. The enemy's heavy
 anti-aircraft guns (`Flak18_88mm`, `Zenit85mm_1939`, `Wirbelwind`) count against a limit.
-This is the `MaxFLAK` setting of DGen's configuration, 10 by default; once it is reached, the
+This is the `MaxFLAK` option (DGen options below), 10 by default; once it is reached, the
 rest are left out too.
 
 DGen applies this at its object densities Medium (the default) and High; at Low it keeps all
@@ -352,7 +352,8 @@ uses the normal rule. DGen also keeps a 15 km mark for columns and some other ob
 the route. OpenIL2 writes all columns.
 
 ### Random flights
-After the operation's flights, DGen adds `RandomFlights` background flights, 2 by default.
+After the operation's flights, DGen adds `RandomFlights` background flights (DGen options
+below), 2 by default.
 For each one it draws one of 11 kinds at random. A kind marked "first" is only possible for
 the first random flight; otherwise that flight is not added.
 
@@ -464,8 +465,12 @@ on). The install's `[DGen]` section has `HistoricalRanks=1` and `CampaignLength=
   theater) do not condense; OpenIL2 skips it for theaters whose operations follow the Pacific
   rules.
 - `NoBadWeather`: cloud types above 3 become 3.
-- Not ported: `PromotionRate`, `MissionDistance`, `SlowFire`, `RandomFlights`, `MaxFLAK`,
-  `MaxBomberSkill`, `CampaignDifficulty`, `CampaignAI`, `CampaignMissions`, `OperationVictory`,
+- `RandomFlights=<n>` and `MaxFLAK=<n>` (read as `sscanf(line, "Key=%ld")`, so only at a line's
+  start): the number of random flights, 0 to 5 (a negative number gives 1; 2 by default), and
+  the limit on the enemy's heavy anti-aircraft guns, 0 to 100 (10 by default).
+- `MaxBomberSkill=<n>` (0 to 3, 3 by default) caps the skill of bomber flights; OpenIL2's flights
+  are of skill 1 or 2, so the default changes nothing and the option is not read.
+- Not ported: `PromotionRate`, `MissionDistance`, `SlowFire`, `CampaignDifficulty`, `CampaignAI`, `CampaignMissions`, `OperationVictory`,
   `OperationDefeat`, `WarVictory`, `WarDefeat`, `NoActiveFrontline`, `NoAirfieldHighlight`,
   `UseParkedPlanes`, `HistoricalRanks` (DGen's rank counts for replacements), `UseParachutes`,
   `AirIntensity` and `GroundIntensity`.

@@ -49,13 +49,28 @@ pub struct Theater {
 
 /// DGen's options from the install's `conf.ini`: every line not starting with `;` is searched
 /// for the option's name, wherever it stands (DGen reads them so).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Options {
     /// `CampaignLength`: `=Long` 1, `=Medium` 2, `=Short` 5, `=VeryShort` 9 schedule dates
     /// folded into each kept one; 0 (no such line, or another value) keeps them all.
     pub length: usize,
     /// `NoBadWeather`: cloud types above 3 become 3.
     pub no_bad_weather: bool,
+    /// `RandomFlights=<n>`: background flights, 0 to 5 (negative: 1); 2 by default.
+    pub random_flights: usize,
+    /// `MaxFLAK=<n>`: the enemy's heavy anti-aircraft guns kept, 0 to 100; 10 by default.
+    pub max_flak: u32,
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        Options {
+            length: 0,
+            no_bad_weather: false,
+            random_flights: 2,
+            max_flak: 10,
+        }
+    }
 }
 
 impl Options {
@@ -77,6 +92,21 @@ impl Options {
             }
             if l.contains("NoBadWeather") {
                 o.no_bad_weather = true;
+            }
+            // `sscanf(line, "Key=%ld")`: the number right after the key at the line's start.
+            let num = |key: &str| -> Option<i64> {
+                let rest = l.strip_prefix(key)?;
+                let end = rest
+                    .char_indices()
+                    .find(|&(i, c)| !(c.is_ascii_digit() || (i == 0 && (c == '-' || c == '+'))))
+                    .map_or(rest.len(), |(i, _)| i);
+                rest[..end].parse().ok()
+            };
+            if let Some(v) = num("RandomFlights=") {
+                o.random_flights = if v < 0 { 1 } else { v.min(5) as usize };
+            }
+            if let Some(v) = num("MaxFLAK=") {
+                o.max_flak = v.clamp(0, 100) as u32;
             }
         }
         o
@@ -317,7 +347,14 @@ fn ops(text: &str) -> Vec<Op> {
 /// the mission"): those within 15 km of the player's route from `from` to `to`, without the
 /// light anti-aircraft guns, and at most 10 heavy anti-aircraft guns of the enemy
 /// (`heavy_aa` counts them). `line` is a `[NStationary]` entry, `name class army x y …`.
-fn keep_static(line: &str, me: u8, from: (f64, f64), to: (f64, f64), heavy_aa: &mut u32) -> bool {
+fn keep_static(
+    line: &str,
+    me: u8,
+    from: (f64, f64),
+    to: (f64, f64),
+    heavy_aa: &mut u32,
+    max_flak: u32,
+) -> bool {
     let f: Vec<&str> = line.split_whitespace().collect();
     let (Some(class), Some(army), Some(x), Some(y)) = (
         f.get(1),
@@ -341,7 +378,7 @@ fn keep_static(line: &str, me: u8, from: (f64, f64), to: (f64, f64), heavy_aa: &
     }
     if army != me && HEAVY.contains(class) {
         *heavy_aa += 1;
-        return *heavy_aa <= 10;
+        return *heavy_aa <= max_flak;
     }
     true
 }
@@ -948,6 +985,8 @@ struct RandomCtx<'a> {
     /// Each side's airfield in this sortie.
     base: [(f64, f64); 2],
     target: (f64, f64),
+    /// How many (`RandomFlights`).
+    count: usize,
 }
 
 const FIGHTERS: &[&str] = &[
@@ -994,7 +1033,7 @@ fn random_flights(wings: &mut Vec<(String, String)>, rng: &mut Rng, c: &RandomCt
     };
     let mut transfers = 0;
     let mut serial = 0;
-    for i in 1..=2 {
+    for i in 1..=c.count {
         let weaker_is_me = planes_of(me, wings) < planes_of(enemy, wings);
         // (side, roles, from, to, lands at `to`, attack at `to`, escort roles)
         let plan: Option<(
@@ -1389,6 +1428,7 @@ pub fn generate(
     won: bool,
 ) -> Result<(String, String, String), String> {
     let mut rng = Rng(seed | 1);
+    let opts = Options::read(w.root);
     let me = (army as usize).clamp(1, 2) - 1;
     let date = t
         .dates
@@ -1938,13 +1978,14 @@ pub fn generate(
             centre,
             base: [base_for(0), base_for(1)].map(|b| (b.0, b.1)),
             target,
+            count: opts.random_flights,
         },
     );
     let night = {
         let c = class.trim_start_matches("air.").to_ascii_uppercase();
         c.contains("TB_3") || c.contains("HE_111") && (date > 30000 || rng.below(2) == 1)
     };
-    let no_bad = Options::read(w.root).no_bad_weather;
+    let no_bad = opts.no_bad_weather;
     let (time, cloud, cloud_height) = weather(&t.map, winter, night, no_bad, &mut rng);
     let hour = time as usize;
     let mut m = String::new();
@@ -2023,7 +2064,14 @@ pub fn generate(
     let mut heavy_aa = 0;
     for (side, b) in forces.iter().enumerate() {
         for s in &b.stationary {
-            if keep_static(s, me as u8 + 1, player_from, target, &mut heavy_aa) {
+            if keep_static(
+                s,
+                me as u8 + 1,
+                player_from,
+                target,
+                &mut heavy_aa,
+                opts.max_flak,
+            ) {
                 m += &format!("  {}{s}\n", ["r", "b"][side]);
             }
         }
@@ -2160,31 +2208,34 @@ mod tests {
             1,
             a,
             b,
-            &mut n
+            &mut n,
+            10
         ));
         assert!(!keep_static(
             "0_Static vehicles.stationary.Stationary$House 2 50000 16000 0",
             1,
             a,
             b,
-            &mut n
+            &mut n,
+            10
         ));
         assert!(!keep_static(
             "0_Static vehicles.artillery.Artillery$Flak30_20mm 2 50000 0 0",
             1,
             a,
             b,
-            &mut n
+            &mut n,
+            10
         ));
         let flak = "0_Static vehicles.artillery.Artillery$Flak18_88mm 2 50000 0 0";
         assert_eq!(
             (0..12)
-                .filter(|_| keep_static(flak, 1, a, b, &mut n))
+                .filter(|_| keep_static(flak, 1, a, b, &mut n, 10))
                 .count(),
             10
         );
         // The player's own side's heavy AA is not limited.
-        assert!(keep_static(flak, 2, a, b, &mut n));
+        assert!(keep_static(flak, 2, a, b, &mut n, 10));
         // Clusters: ten statics within 1 km of one side make one, typed by what they hold.
         let st = |c: &str, x: f64| Static {
             class: c.into(),
@@ -2286,9 +2337,13 @@ mod tests {
             o,
             Options {
                 length: 2,
-                no_bad_weather: false
+                ..Options::default()
             }
         );
+        let o = Options::parse("RandomFlights=7\nMaxFLAK=-3\n x MaxFLAK=50");
+        assert_eq!((o.random_flights, o.max_flak), (5, 0));
+        assert_eq!(Options::parse("RandomFlights=-2").random_flights, 1);
+        assert_eq!(Options::default().max_flak, 10);
         assert_eq!(Options::parse("CampaignLength=VeryShort").length, 9);
         assert_eq!(Options::parse("CampaignLength = Long").length, 0);
         assert!(Options::parse("NoBadWeather=0").no_bad_weather);
@@ -2374,6 +2429,7 @@ mod tests {
             centre: [(0.0, 0.0), (100_000.0, 0.0)],
             base: [(0.0, 0.0), (100_000.0, 0.0)],
             target: (50_000.0, 0.0),
+            count: 2,
         };
         let mut added = 0;
         for seed in 1..40 {
