@@ -234,3 +234,28 @@ mouse turns the head (azimuth ±145°, tangage −60…90°). Its trigger group 
   head down (`setSimpleAimOrient(0, −90, 0)`) and enters when it gets there; OpenIL2 enters at
   once. Leaving the sight or the station restores the head and field of view.
 - The sight itself is the aircraft's: see `weapons.md`, "Bomb sights".
+
+## Outside views (`AircraftHotKeys` view commands, `HookViewFly`, `HookViewEnemy`)
+- **`NextView` (F8) / `NextViewEnemy`:** the next aircraft of the player's side (own aircraft
+  included) or of the other sides that `isValidViewActor` allows, with the orbiting camera.
+  `NextViewFollow`/`NextViewEnemyFollow` do the same with the chase camera. The original orders
+  the aircraft by actor name; OpenIL2 uses the order the aircraft were created in.
+- **`OutsideViewFly`:** a camera left 2 s ahead on the viewed aircraft's flight path (at
+  20 m/s along the nose when stopped). It sits 10 m to the side (2.5 m along the other ground
+  axis) and 10 m up, or down when the nose is above the horizon, and at least 25 m above the
+  ground. It watches the aircraft pass and is placed anew once the aircraft is twice as far from
+  it as when it was placed (at least 20 m). It's refused on the own aircraft under
+  `NoOwnPlayerViews`.
+- **`ViewEnemyAir`, `ViewFriendAir`, `ViewEnemyDirectAir`, `ViewEnemyGround`, `ViewFriendGround`,
+  `ViewEnemyDirectGround`:** these need outside views, own-aircraft views and the padlock to be
+  allowed.
+  - **Which target (`Selector.look`):** aircraft within 3 km or ground units within 5 km,
+    enemies (another side, not neutral) or friends (the viewed aircraft's side). The nearest is
+    taken, or for the directed forms the one nearest the line of sight; OpenIL2 uses the viewed
+    aircraft's nose for that line. Pressed again with the same choice, it goes to the next in
+    that order.
+  - **The camera (`HookViewEnemy`):** it sits on the line from the target through the viewed
+    aircraft, 25 m beyond it and 5 m higher, so both are in view, and never below 2 m over the
+    ground. Low down the line is tipped by `(10 − clamp(h/10, 1, 10))/10`, with h the height
+    above the ground. If the target is lost, the view goes back to the plain outside view.
+- The original's keys for these are Ctrl and Shift combinations, so OpenIL2 leaves them unbound.

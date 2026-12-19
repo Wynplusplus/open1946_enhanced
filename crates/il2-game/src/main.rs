@@ -337,6 +337,64 @@ fn chase_camera(s: &Sim, field: &HeightField, aspect: f32) -> (Mat4, DVec3) {
     (proj * view.as_mat4(), eye)
 }
 
+/// `HookViewFly`: a camera left 2 s ahead on the flight path, 10 m off to the side and above
+/// (below when climbing), at least 25 m over the ground, watching the aircraft go by; it moves
+/// on once the aircraft is twice as far from it as it was placed (at least 20 m).
+fn fly_camera(
+    s: &Sim,
+    field: &HeightField,
+    aspect: f32,
+    place: &mut Option<(DVec3, f64)>,
+) -> (Mat4, DVec3) {
+    let gone = place.is_none_or(|(p0, max)| s.pos.distance(p0) > max);
+    if gone {
+        let speed = s.vel.length();
+        let (dir, v) = if speed < 0.01 {
+            (s.ori * DVec3::X, 20.0)
+        } else {
+            (s.vel / speed, speed)
+        };
+        let mut p0 = s.pos + dir * v * 2.0;
+        let climbing = (s.ori * DVec3::X).z > 0.0;
+        p0.z += if climbing { -10.0 } else { 10.0 };
+        if (p0.x - s.pos.x).abs() > (p0.y - s.pos.y).abs() {
+            p0.y += 10.0;
+            p0.x += 2.5;
+        } else {
+            p0.x += 10.0;
+            p0.y += 2.5;
+        }
+        p0.z = p0.z.max(field.height_at(p0.x, p0.y) + 25.0);
+        let d = s.pos.distance(p0);
+        *place = Some((p0, if d < 10.0 { 20.0 } else { 2.0 * d }));
+    }
+    let (eye, _) = place.expect("placed");
+    let view = DMat4::look_at_rh(DVec3::ZERO, s.pos - eye, DVec3::Z);
+    let proj = Mat4::perspective_rh(55f32.to_radians(), aspect, 0.3, 150_000.0);
+    (proj * view.as_mat4(), eye)
+}
+
+/// `HookViewEnemy`: from behind the viewed aircraft along the line to `target`, `dist` back and
+/// a fifth of that up, both in view. Close to the ground the line is pulled down
+/// (`pullVector`: `(10 − clamp(h/10, 1, 10))/10` off its z), and the camera stays 2 m up.
+fn look_camera(
+    s: &Sim,
+    target: DVec3,
+    field: &HeightField,
+    aspect: f32,
+    dist: f64,
+) -> (Mat4, DVec3) {
+    let mut ve = (target - s.pos).normalize_or(s.ori * DVec3::X);
+    let h = s.pos.z - field.height_at(s.pos.x, s.pos.y);
+    ve.z -= (10.0 - (h * 0.1).clamp(1.0, 10.0)) * 0.1;
+    let mut eye = s.pos - ve * dist;
+    eye.z += 0.2 * dist;
+    eye.z = eye.z.max(field.height_at(eye.x, eye.y) + 2.0);
+    let view = DMat4::look_at_rh(DVec3::ZERO, ve, DVec3::Z);
+    let proj = Mat4::perspective_rh(55f32.to_radians(), aspect, 0.3, 150_000.0);
+    (proj * view.as_mat4(), eye)
+}
+
 /// Following the player's paratrooper: 14 m off and a little above, looking at him.
 fn para_camera(at: DVec3, field: &HeightField, aspect: f32) -> (Mat4, DVec3) {
     let mut eye = at + DVec3::new(-10.0, -8.0, 4.0);
@@ -1668,6 +1726,12 @@ struct Game {
     player_out: bool,
     /// The level stabilizer is on (`CT.StabilizerControl`).
     stabilizer: bool,
+    /// `OutsideViewFly`: on (`Some`), with the fly-by camera's place once chosen.
+    fly_cam: Option<Option<(DVec3, f64)>>,
+    /// `ViewEnemyAir` and the like: (ground, enemy, directed, the target) the outside camera
+    /// keeps in view past the viewed aircraft; the target is a view index (aircraft) or a
+    /// ground unit index.
+    look: Option<(bool, bool, bool, usize)>,
     /// Gunsight dimmer and cockpit lamps (`cockpitDimControl`, `cockpitLightControl`).
     cockpit_dim: bool,
     cockpit_light: bool,
@@ -3658,6 +3722,40 @@ impl Game {
             }
             return false;
         }
+        if matches!(
+            code,
+            KeyCode::F1 | KeyCode::F2 | KeyCode::F3 | KeyCode::F8 | KeyCode::Paste
+        ) {
+            self.look = None;
+            self.fly_cam = None;
+        }
+        match code {
+            KeyCode::Again | KeyCode::Copy | KeyCode::Cut => {
+                self.cycle_view(code != KeyCode::Copy, code != KeyCode::Again);
+                return false;
+            }
+            KeyCode::Find | KeyCode::Open | KeyCode::Props => {
+                self.look_view(false, code != KeyCode::Open, code == KeyCode::Props);
+                return false;
+            }
+            KeyCode::Select | KeyCode::Undo | KeyCode::Help => {
+                self.look_view(true, code != KeyCode::Undo, code == KeyCode::Help);
+                return false;
+            }
+            KeyCode::Paste => {
+                // `OutsideViewFly`: not on the own aircraft with `NoOwnPlayerViews`.
+                use difficulty::Flag::*;
+                let d = self.difficulty;
+                let own = self.view_target == 0;
+                if !d.has(NoOutsideViews) && !(own && d.has(NoOwnPlayerViews)) {
+                    self.fly_cam = Some(None);
+                    self.in_cockpit = false;
+                    self.orbit = None;
+                }
+                return false;
+            }
+            _ => {}
+        }
         match code {
             KeyCode::Escape => self.set_paused(true),
             KeyCode::F1 if self.player_out => {}
@@ -3715,24 +3813,7 @@ impl Game {
             KeyCode::KeyC if self.mouse_aim && self.free_look.is_none() => {
                 self.free_look = Some(self.aim);
             }
-            KeyCode::F8 => {
-                let n = self.traffic.as_ref().map_or(0, |t| t.planes.len())
-                    + self.net.as_ref().map_or(0, |n| n.remotes.len());
-                // The next aircraft the difficulty lets us look at (`isValidViewActor`).
-                loop {
-                    self.view_target = (self.view_target + 1) % (n + 1);
-                    if self.view_target == 0 || self.may_view(self.view_target - 1) {
-                        break;
-                    }
-                }
-                if self.view_target != 0 {
-                    self.in_cockpit = false;
-                }
-                let who = self
-                    .view_focus()
-                    .map_or("own aircraft".to_owned(), |(_, name)| name);
-                self.hud.message(format!("View: {who}"));
-            }
+            KeyCode::F8 => self.cycle_view(false, false),
             KeyCode::KeyF | KeyCode::KeyV => {
                 let f = self.sim.flap_step(self.inputs.flaps, code == KeyCode::KeyF);
                 if f != self.inputs.flaps {
@@ -5077,6 +5158,163 @@ impl Game {
             || !enemy && self.difficulty.has(NoFriendlyViews))
     }
 
+    /// Aircraft `i` in view order (the AI's, then the other players'): its flight model and
+    /// side, while it's still flying about.
+    fn view_plane(&self, i: usize) -> Option<(&Sim, u8)> {
+        let planes = self.traffic.as_ref().map_or(&[][..], |t| &t.planes[..]);
+        match planes.get(i) {
+            Some(p) if p.removed => None,
+            Some(p) => Some((&p.sim, p.army)),
+            None => {
+                let r = self.net.as_ref()?.remotes.get(i - planes.len())?;
+                Some((&r.sim, r.army))
+            }
+        }
+    }
+
+    fn view_count(&self) -> usize {
+        self.traffic.as_ref().map_or(0, |t| t.planes.len())
+            + self.net.as_ref().map_or(0, |n| n.remotes.len())
+    }
+
+    /// `NextView`/`NextViewEnemy` (and their `Follow` forms): the next aircraft of the viewed
+    /// side (the player's own among them) or of the other sides that the difficulty lets us
+    /// see, then the orbiting or, following, the chase camera on it.
+    fn cycle_view(&mut self, enemy: bool, follow: bool) {
+        if !self.view_allowed(KeyCode::F8) {
+            self.hud
+                .message("View not allowed by the difficulty settings");
+            return;
+        }
+        let n = self.view_count();
+        let ok = |g: &Game, t: usize| match t {
+            0 => !enemy && !g.difficulty.has(difficulty::Flag::NoOwnPlayerViews),
+            t => g.view_plane(t - 1).is_some_and(|(s, a)| {
+                (a != g.player_army) == enemy && !s.structure.destroyed && g.may_view(t - 1)
+            }),
+        };
+        let Some(next) = (1..=n + 1)
+            .map(|k| (self.view_target + k) % (n + 1))
+            .find(|&t| ok(self, t))
+        else {
+            return;
+        };
+        self.view_target = next;
+        self.in_cockpit = false;
+        self.fly_cam = None;
+        self.look = None;
+        self.orbit = if follow {
+            None
+        } else {
+            Some(self.orbit.unwrap_or((std::f64::consts::PI, 0.25, 25.0)))
+        };
+        let who = self
+            .view_focus()
+            .map_or("own aircraft".to_owned(), |(_, name)| name);
+        self.hud.message(format!("View: {who}"));
+    }
+
+    /// `ViewEnemyAir`, `ViewFriendAir`, `ViewEnemyDirectAir` and the ground forms
+    /// (`Selector.look`, `HookViewEnemy`): an outside camera on the viewed aircraft that keeps
+    /// the nearest enemy (or friend) in view as well: aircraft within 3 km, ground units within
+    /// 5 km; the directed forms take the one nearest the nose instead. Pressed again, the next.
+    fn look_view(&mut self, ground: bool, enemy: bool, direct: bool) {
+        use difficulty::Flag::*;
+        let d = self.difficulty;
+        if d.has(NoOutsideViews) || d.has(NoOwnPlayerViews) || d.has(NoPadlock) {
+            self.hud
+                .message("View not allowed by the difficulty settings");
+            return;
+        }
+        let (from, army, skip) = match self.view_target.checked_sub(1) {
+            Some(i) => match self.view_plane(i) {
+                Some((s, a)) => (s.pos, a, Some(i)),
+                None => return,
+            },
+            None => (self.sim.pos, self.player_army, None),
+        };
+        let nose = match self.view_target.checked_sub(1) {
+            Some(i) => self.view_plane(i).map(|(s, _)| s.ori * DVec3::X),
+            None => Some(self.sim.ori * DVec3::X),
+        }
+        .unwrap_or(DVec3::X);
+        let side = |a: u8| {
+            if enemy {
+                a != army && a != 0
+            } else {
+                a == army
+            }
+        };
+        let mut found: Vec<(f64, usize)> = Vec::new();
+        let range = if ground { 5000.0 } else { 3000.0 };
+        let mut add = |id: usize, p: DVec3| {
+            let dist = p.distance(from);
+            if dist <= range && dist > 1.0 {
+                let key = if direct {
+                    1.0 - nose.dot((p - from) / dist)
+                } else {
+                    dist
+                };
+                found.push((key, id));
+            }
+        };
+        if ground {
+            if let Some(g) = self.ground.as_ref() {
+                for (id, p, a) in g.living() {
+                    if side(a) {
+                        add(id, p);
+                    }
+                }
+            }
+        } else {
+            for i in 0..self.view_count() {
+                if Some(i) == skip {
+                    continue;
+                }
+                if let Some((s, a)) = self.view_plane(i) {
+                    if side(a) && !s.structure.destroyed {
+                        add(i, s.pos);
+                    }
+                }
+            }
+            if skip.is_some() && side(self.player_army) {
+                add(usize::MAX, self.sim.pos);
+            }
+        }
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let pick = match self.look {
+            Some((g, e, dr, cur)) if (g, e, dr) == (ground, enemy, direct) => found
+                .iter()
+                .position(|&(_, id)| id == cur)
+                .map_or(found.first(), |k| found.get((k + 1) % found.len())),
+            _ => found.first(),
+        };
+        match pick {
+            Some(&(_, id)) => {
+                self.look = Some((ground, enemy, direct, id));
+                self.in_cockpit = false;
+                self.orbit = None;
+                self.fly_cam = None;
+            }
+            None => self.look = None,
+        }
+    }
+
+    /// Where the look camera's target is now.
+    fn look_target(&self) -> Option<DVec3> {
+        let (ground, _, _, id) = self.look?;
+        if ground {
+            let g = self.ground.as_ref()?;
+            g.living().into_iter().find(|u| u.0 == id).map(|u| u.1)
+        } else if id == usize::MAX {
+            Some(self.sim.pos)
+        } else {
+            self.view_plane(id)
+                .filter(|(s, _)| !s.structure.destroyed)
+                .map(|(s, _)| s.pos)
+        }
+    }
+
     fn view_focus(&self) -> Option<(&Sim, String)> {
         let i = self.view_target.checked_sub(1)?;
         let planes = self.traffic.as_ref().map_or(&[][..], |t| &t.planes[..]);
@@ -5853,6 +6091,11 @@ impl Game {
         }
         self.record_frame();
         let order_lines = self.order_lines();
+        // The look camera's target; it falls back to the plain view once the target is gone.
+        let look_at = self.look_target();
+        if look_at.is_none() {
+            self.look = None;
+        }
         let field = &self.field;
         let (Some(r), Some(terrain), Some(plane)) =
             (self.renderer.as_mut(), self.terrain.as_mut(), &self.plane)
@@ -5920,6 +6163,15 @@ impl Game {
                 let (frame, fov) = station_view(info, cp, self.station_aim[n]);
                 let (vp, near, eye) = station_camera(s, frame, r.aspect(), fov);
                 (vp, eye, Some(near))
+            }
+            (None, None) if self.fly_cam.is_some() => {
+                let place = self.fly_cam.as_mut().expect("fly camera");
+                let (vp, eye) = fly_camera(focus, field, r.aspect(), place);
+                (vp, eye, None)
+            }
+            (None, None) if look_at.is_some() => {
+                let (vp, eye) = look_camera(focus, look_at.unwrap(), field, r.aspect(), 25.0);
+                (vp, eye, None)
             }
             (Some(o), _) => {
                 let (vp, eye) = orbit_camera(focus, field, r.aspect(), o);
@@ -8668,6 +8920,8 @@ fn main() {
         autopilot_on: false,
         player_out: false,
         stabilizer: false,
+        fly_cam: None,
+        look: None,
         cockpit_dim: false,
         cockpit_light: false,
         time_speed: 1.0,

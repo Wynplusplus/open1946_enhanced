@@ -150,6 +150,17 @@ pub const CMDS: &[Cmd] = &[
     cmd!("aircraftView", "OutsideView", F2),
     cmd!("aircraftView", "OutsideViewFollow", F3),
     cmd!("aircraftView", "NextView", F8),
+    // The other outside views: the original's are Ctrl and Shift combinations, so unbound.
+    cmd!("aircraftView", "NextViewEnemy", Again, []),
+    cmd!("aircraftView", "NextViewFollow", Copy, []),
+    cmd!("aircraftView", "NextViewEnemyFollow", Cut, []),
+    cmd!("aircraftView", "OutsideViewFly", Paste, []),
+    cmd!("aircraftView", "ViewEnemyAir", Find, []),
+    cmd!("aircraftView", "ViewFriendAir", Open, []),
+    cmd!("aircraftView", "ViewEnemyDirectAir", Props, []),
+    cmd!("aircraftView", "ViewEnemyGround", Select, []),
+    cmd!("aircraftView", "ViewFriendGround", Undo, []),
+    cmd!("aircraftView", "ViewEnemyDirectGround", Help, []),
     // Crew stations: the original's C runs OpenIL2's free look, so S by default.
     cmd!("aircraftView", "changeCockpit", LaunchApp2, [KeyS]),
     // Toggle Gunsight: the original's Shift F1; OpenIL2 binds no combinations, so F9.
