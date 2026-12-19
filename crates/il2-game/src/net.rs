@@ -34,6 +34,11 @@ const GROUND_DEAD: u8 = 12;
 /// The co-op lobby: a pilot's menu asks for the places (anyone → host), and the answer.
 const LOBBY_Q: u8 = 13;
 const LOBBY: u8 = 14;
+/// A pilot's score and ping, every 2 s: each → host → others (the in-flight statistics).
+const STAT: u8 = 15;
+/// A ping (sender's clock) and its echo: client → host → that client.
+const PING: u8 = 16;
+const PONG: u8 = 17;
 
 /// The lobby question.
 pub fn lobby_request() -> Vec<u8> {
@@ -230,6 +235,9 @@ pub struct Net {
     pending_fire: Vec<BulletSpawn>,
     peers_info: HashMap<u32, (String, String, u8)>,
     coop: Option<Coop>,
+    /// Every pilot's score and ping (ms) as last told, ours included; when ours is next told.
+    pub stats: HashMap<u32, (f64, u16)>,
+    next_stat: f64,
 }
 
 fn packet(kind: u8, f: impl FnOnce(&mut W)) -> Vec<u8> {
@@ -239,6 +247,26 @@ fn packet(kind: u8, f: impl FnOnce(&mut W)) -> Vec<u8> {
 }
 
 impl Net {
+    /// Tells everyone our score every 2 s (with our last ping to the host), and pings the host.
+    pub fn send_stat(&mut self, score: f64) {
+        let now = self.now();
+        if now < self.next_stat {
+            return;
+        }
+        self.next_stat = now + 2.0;
+        let ping = self.stats.get(&self.id).map_or(0, |s| s.1);
+        self.stats.insert(self.id, (score, ping));
+        let p = packet(STAT, |w| {
+            w.u32(self.id);
+            w.f64(score);
+            w.u16(ping as usize);
+        });
+        self.send(&p, None);
+        if matches!(self.role, Role::Client { .. }) {
+            self.send(&packet(PING, |w| w.f64(now)), None);
+        }
+    }
+
     /// Hosts a game on `port`; `options` set the flight up on the clients (map or mission, time).
     pub fn host(port: u16, name: &str, options: Vec<String>) -> std::io::Result<Net> {
         let socket = UdpSocket::bind(("0.0.0.0", port))?;
@@ -262,6 +290,8 @@ impl Net {
             pending_fire: Vec::new(),
             peers_info: HashMap::new(),
             coop: None,
+            stats: HashMap::new(),
+            next_stat: 0.0,
         })
     }
 
@@ -319,6 +349,8 @@ impl Net {
                         pending_fire: Vec::new(),
                         peers_info: HashMap::new(),
                         coop: None,
+                        stats: HashMap::new(),
+                        next_stat: 0.0,
                     };
                     return Ok((net, options));
                 }
@@ -440,6 +472,8 @@ impl Net {
             pending_fire: Vec::new(),
             peers_info: HashMap::new(),
             coop: None,
+            stats: HashMap::new(),
+            next_stat: 0.0,
         }
     }
 
@@ -749,6 +783,32 @@ impl Net {
                     events.push(Event::Message(text));
                     if matches!(self.role, Role::Host { .. }) {
                         self.send(&data, Some(from));
+                    }
+                }
+                STAT => {
+                    let (Some(id), Some(score), Some(ping)) = (r.u32(), r.f64(), r.u16()) else {
+                        continue;
+                    };
+                    if id != self.id {
+                        self.stats.insert(id, (score, ping as u16));
+                    }
+                    if matches!(self.role, Role::Host { .. }) {
+                        self.send(&data, Some(from));
+                    }
+                }
+                PING => {
+                    // Echoed to the sender as it came.
+                    let mut echo = data.clone();
+                    echo[0] = PONG;
+                    if let Some(s) = &self.socket {
+                        let _ = s.send_to(&echo, from);
+                    }
+                }
+                PONG => {
+                    if let Some(sent) = r.f64() {
+                        let ms = ((now - sent) * 1000.0).clamp(0.0, 9999.0) as u16;
+                        let e = self.stats.entry(self.id).or_insert((0.0, 0));
+                        e.1 = ms;
                     }
                 }
                 COOP_STATES => {

@@ -135,9 +135,37 @@ Messages (first byte the type, then fields as in the track format, `docs/formats
 | 6 rounds | shooter, rounds fired | each → host → others |
 | 7 bye | pilot number | leaving pilot → host → others |
 | 8 chat | pilot number, text | each → host → others |
+| 15 statistics | pilot number, score (f64), ping in ms (u16) | each → host → others, every 2 s |
+| 16 ping | the sender's clock (f64) | client → host |
+| 17 pong | the ping as received | host → that client |
 
 - Remote aircraft are shown 0.1 s behind real time, interpolated between the states around then.
 - The shooter decides hits: rounds that hit a remote aircraft's chunks work out the damage
   levels locally (generic chunk damage, `damage.md`) and send them. The owner applies them to its
   aircraft, others to their copies.
 - Other pilots' rounds are shown but do no damage where they arrive.
+
+### In-flight statistics (`HUD.renderNetStat`)
+- **Showing them:** `onlineRating` (S, as in the original) shows them while held, in a network
+  game only; elsewhere S keeps OpenIL2's gunner seats. `onlineRatingPage` (unbound) turns the
+  page, back to the first past the last.
+- **Rows:** one per pilot, the host first, then by pilot number. Each row has:
+  - the number;
+  - the ping in brackets, in white;
+  - the name and the score; co-op leaves the score out;
+  - `(army)Army`, the aircraft's name and its type from `i18n/plane`.
+  The row is in the army's colour.
+- **Layout:**
+  - The rows start at 740/768 of the screen height from the bottom, so near the top, and go
+    down a line each.
+  - Columns are as wide as their widest text, 16/1024 of the width apart. The numbers start
+    at 40/1024.
+  - A page holds as many rows as fit in 740/768 of the height less two lines.
+- **Team scores:** a dogfight shows "Team Score:" (`netStat.TeamScore`) at 800/1024, then
+  each army's total.
+  - The original's server sums them; OpenIL2 adds the pilots' scores.
+- **What a pilot's score is:** its kills' points less its friends'.
+- **Pings:** each client times a ping to the host. The host's own ping is 0.
+- **Sides:** in a game without a mission (`--map`), each pilot flies the side it asked for
+  (`--army`). The host announces its own.
+

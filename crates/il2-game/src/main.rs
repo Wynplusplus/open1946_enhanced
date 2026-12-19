@@ -1775,6 +1775,13 @@ struct Game {
     /// left), and lean forward, lean to the left, raise (radians, radians, metres), each
     /// current and target.
     head_keys: [bool; 6],
+    /// The network statistics shown (`HUD.bDrawNetStat`), and their page.
+    net_stat: Option<usize>,
+    /// `i18n/plane` and `i18n/army`, read when the statistics are first shown.
+    stat_names: Option<(
+        std::collections::HashMap<String, String>,
+        std::collections::HashMap<String, String>,
+    )>,
     lean: [f64; 3],
     lean_to: [f64; 3],
     /// The speed bar's G warning blink (`cnt`, `timeLoadLimit`).
@@ -4467,6 +4474,8 @@ impl Game {
     /// Multiplayer: messages in (damage to us, others' rounds, news), our state out.
     fn net_step(&mut self) {
         let Some(net) = self.net.as_mut() else { return };
+        // Our score for everyone's statistics (`NetUserStat.score`): kills, less friends.
+        net.send_stat(self.combat.tally.score(&[], false, false) as f64);
         for e in net.poll(&self.vfs, &self.fms, &self.field) {
             match e {
                 net::Event::Damage(chunk, n) => {
@@ -5424,6 +5433,95 @@ impl Game {
         }
     }
 
+    /// `onlineRating` held shows the network statistics, `onlineRatingPage` turns their page.
+    fn net_stat_key(&mut self, name: &str, down: bool) {
+        match (name, down) {
+            ("onlineRating", true) => {
+                self.net_stat = Some(0);
+                if self.stat_names.is_none() {
+                    let lang = menu::language();
+                    self.stat_names =
+                        Some((menu::properties_vfs(&self.vfs, "i18n/plane", &lang), {
+                            // The armies' names, and the team score's label from `i18n/gui`.
+                            let mut a = menu::properties_vfs(&self.vfs, "i18n/army", &lang);
+                            if let Some(t) = menu::properties_vfs(&self.vfs, "i18n/gui", &lang)
+                                .remove("netStat.TeamScore")
+                            {
+                                a.insert("netStat.TeamScore".into(), t);
+                            }
+                            // `air.ini`: each class's key, as `@class` (the type's name is the
+                            // key's in `i18n/plane`).
+                            if let Ok(d) = self.vfs.read("com/maddox/il2/objects/air.ini") {
+                                let ini = il2_formats::SectFile::parse(&d);
+                                for air in quick::air_list(&ini) {
+                                    a.entry(format!("@{}", air.class)).or_insert(air.key);
+                                }
+                            }
+                            a
+                        }));
+                }
+            }
+            ("onlineRating", false) => self.net_stat = None,
+            ("onlineRatingPage", false) => {
+                if let Some(p) = self.net_stat.as_mut() {
+                    *p += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The network statistics' rows (`HUD.syncNetStat`): the host first, then the others by
+    /// pilot number; number, ping, name, score, army, aircraft name and type.
+    fn net_stat_rows(&self) -> Vec<(String, String, String, String, String, String, String, u8)> {
+        let Some(net) = self.net.as_ref() else {
+            return Vec::new();
+        };
+        let mut pilots: Vec<(u32, String, u8, String)> = vec![(
+            net.id,
+            net.name.clone(),
+            self.player_army,
+            self.plane_name.clone(),
+        )];
+        for r in &net.remotes {
+            pilots.push((r.id, r.name.clone(), r.army, r.class.clone()));
+        }
+        let none = (
+            std::collections::HashMap::new(),
+            std::collections::HashMap::new(),
+        );
+        let (planes, armies) = self.stat_names.as_ref().unwrap_or(&none);
+        pilots.sort_by_key(|p| p.0);
+        pilots
+            .into_iter()
+            .enumerate()
+            .map(|(k, (id, name, army, class))| {
+                let (score, ping) = net.stats.get(&id).copied().unwrap_or((0.0, 0));
+                let an = ["None", "Red", "Blue"]
+                    .get(army as usize)
+                    .copied()
+                    .unwrap_or("None");
+                let army_name = armies.get(an).cloned().unwrap_or_else(|| an.to_owned());
+                let air_key = armies
+                    .get(&format!("@{class}"))
+                    .cloned()
+                    .unwrap_or(class.clone());
+                let key = class.trim_start_matches("air.").to_owned();
+                let typ = planes.get(&air_key).cloned().unwrap_or(air_key);
+                (
+                    format!("{}.", k + 1),
+                    format!("({ping})"),
+                    name,
+                    format!("{}", score as i64),
+                    format!("({army}){army_name}"),
+                    key,
+                    typ,
+                    army,
+                )
+            })
+            .collect()
+    }
+
     /// The head move keys (`HookKeys` "HeadMove"): held to lean or raise; `Head_RET_TO_DEF`
     /// returns the head and the look ahead (`headMoveToDef`).
     fn head_move_key(&mut self, name: &str, down: bool) {
@@ -6021,7 +6119,9 @@ impl Game {
                         .map_or("", |x| x.name);
                     for (at, down) in [(t, true), (t + 0.5, false)] {
                         if self.clock >= at && self.clock - dt < at {
-                            if c.starts_with("Head_") {
+                            if c.starts_with("onlineRating") {
+                                self.net_stat_key(c, down);
+                            } else if c.starts_with("Head_") {
                                 self.head_move_key(c, down);
                             } else if !c.is_empty() {
                                 self.snap_key(c, down);
@@ -6604,6 +6704,15 @@ impl Game {
         let order_lines = self.order_lines();
         // The look camera's target; it falls back to the plain view once the target is gone.
         let head_off = self.head_offset();
+        let stat_rows = self.net_stat.map(|_| {
+            let coop = self.net.as_ref().is_some_and(|n| n.is_coop());
+            let team = self
+                .stat_names
+                .as_ref()
+                .and_then(|n| n.1.get("netStat.TeamScore").cloned())
+                .unwrap_or_else(|| "Team Score:".into());
+            (self.net_stat_rows(), coop, team)
+        });
         let look_at = self.look_target();
         if look_at.is_none() {
             self.look = None;
@@ -6951,6 +7060,11 @@ impl Game {
                 if fg_vp.is_none() { &panel } else { &[] },
                 &warnings,
             );
+        }
+        if let Some(page) = self.net_stat {
+            let (rows, coop, gui_team) = stat_rows.clone().unwrap_or_default();
+            let shown = self.hud.net_stat(w, h, &rows, page, coop, &gui_team);
+            self.net_stat = Some(shown);
         }
         if self.mark_enemies {
             let marks = enemy_marks(self.traffic.as_ref(), vp, eye, s.pos, w, h);
@@ -7487,6 +7601,12 @@ impl ApplicationHandler for Game {
                 if let PhysicalKey::Code(c) = event.physical_key {
                     let down = event.state == ElementState::Pressed;
                     match self.bind.named_of(c) {
+                        Some(("misc", name)) if self.net.is_some() => {
+                            if !event.repeat {
+                                self.net_stat_key(name, down);
+                            }
+                            return;
+                        }
                         Some(("HeadMove", name)) => {
                             if !event.repeat {
                                 self.head_move_key(name, down);
@@ -8320,7 +8440,7 @@ fn main() {
             &addr,
             &pilot,
             &args.aircraft,
-            1,
+            args.army,
             args.coop_place.as_deref().and_then(|p| {
                 let (w, k) = p.rsplit_once(',')?;
                 Some((w, k.trim().parse().ok()?))
@@ -8337,6 +8457,7 @@ fn main() {
         if args.coop_slot.is_none() {
             args.aircraft = old.aircraft.clone();
             args.force_aircraft = Some(old.aircraft);
+            args.army = old.army;
         } else {
             args.loadout = old.loadout.clone();
             args.fuel = old.fuel;
@@ -8389,7 +8510,7 @@ fn main() {
             "--coop-num",
         ]);
         let mut n = net::Net::host(port, &pilot, options).unwrap_or_else(|e| fail(e));
-        n.set_own(&args.aircraft, 1);
+        n.set_own(&args.aircraft, args.army);
         net_conn = Some(n);
     }
     // Co-op: a mission game hosted on our own protocol; the host flies the mission's AI and
@@ -8709,7 +8830,11 @@ fn main() {
         mission
             .as_ref()
             .and_then(|m| m.player_wing.as_deref())
-            .map_or(2, |w| traffic::wing_army(&armies, w))
+            .map_or(
+                // Without a flight: a network pilot's side (`--army`), else blue.
+                if net_conn.is_some() { args.army } else { 2 },
+                |w| traffic::wing_army(&armies, w),
+            )
     };
     let mut columns = mission
         .as_ref()
@@ -9732,6 +9857,8 @@ fn main() {
         snaps: (0, 0, 0, 0),
         head_to: None,
         head_keys: [false; 6],
+        net_stat: None,
+        stat_names: None,
         lean: [LEAN_DEFAULT, 0.0, 0.0],
         lean_to: [LEAN_DEFAULT, 0.0, 0.0],
         auto_autopilot: setup::Setup::load(&menu::data_dir()).auto_autopilot,

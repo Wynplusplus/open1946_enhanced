@@ -56,6 +56,11 @@ pub fn is_named(env: &str) -> bool {
     env == "SnapView" || env == "HeadMove"
 }
 
+/// Commands sent by name (their group's, or the network statistics').
+pub fn named(c: &Cmd) -> bool {
+    is_named(c.env) || c.name.starts_with("onlineRating")
+}
+
 pub const ENVS: [(&str, &str); 9] = [
     ("pilot", "pilot"),
     ("aircraftView", "aircraftView"),
@@ -230,6 +235,10 @@ pub const CMDS: &[Cmd] = &[
     cmd!("aircraftView", "OrdinanceView", Suspend, []),
     cmd!("aircraftView", "StationaryCameraView", Meta, []),
     cmd!("misc", "iconTypes", Power, []),
+    // The network statistics, by name: held S shows them in a network game (S otherwise
+    // keeps OpenIL2's gunner seats).
+    cmd!("misc", "onlineRating", Meta, [KeyS]),
+    cmd!("misc", "onlineRatingPage", Meta, []),
     cmd!("misc", "showPositionHint", Fn, []),
     cmd!("misc", "showMirror", FnLock, []),
     cmd!("misc", "autopilotAuto", NumpadClear, []),
@@ -462,7 +471,7 @@ impl Bindings {
         self.map.clear();
         self.snap.clear();
         for (i, ks) in self.keys.iter().enumerate() {
-            let m = if is_named(CMDS[i].env) {
+            let m = if named(&CMDS[i]) {
                 &mut self.snap
             } else {
                 &mut self.map
@@ -506,7 +515,7 @@ impl Bindings {
         if self.keys[i].contains(&k) {
             self.keys[i] = vec![k];
         } else {
-            let other = if is_named(CMDS[i].env) {
+            let other = if named(&CMDS[i]) {
                 self.snap.get(&k).copied()
             } else {
                 self.command_of(k)
@@ -618,16 +627,14 @@ mod tests {
         let mut b = Bindings::default();
         // Every canonical key is unique, and the defaults translate to themselves.
         for (i, c) in CMDS.iter().enumerate() {
-            if is_named(c.env) {
+            if named(c) {
                 for k in c.defaults {
-                    assert_eq!(b.snap_of(*k), Some(c.name));
+                    assert_eq!(b.named_of(*k).map(|n| n.1), Some(c.name));
                 }
                 continue;
             }
             assert!(
-                CMDS[..i]
-                    .iter()
-                    .all(|d| is_named(d.env) || d.canon != c.canon),
+                CMDS[..i].iter().all(|d| named(d) || d.canon != c.canon),
                 "{}",
                 c.name
             );

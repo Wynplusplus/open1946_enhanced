@@ -600,6 +600,95 @@ impl Hud {
             .sum()
     }
 
+    /// The network statistics (`HUD.renderNetStat`): one row per pilot from 740/768 of the
+    /// height down (number, ping, name, score but in co-op, army, aircraft name and type, in
+    /// the army's colour), a page at a time; the team scores at 800/1024 in a dogfight.
+    /// Returns the page shown (back to the first past the last).
+    #[allow(clippy::type_complexity)]
+    pub fn net_stat(
+        &mut self,
+        w: f32,
+        h: f32,
+        rows: &[(String, String, String, String, String, String, String, u8)],
+        page: usize,
+        coop: bool,
+        team_label: &str,
+    ) -> usize {
+        let line = self.line;
+        let top = h - h * 740.0 / 768.0;
+        let size = (((h * 740.0 / 768.0) - 2.0 * line) / line).max(1.0) as usize;
+        let page = if size * page >= rows.len().max(1) {
+            0
+        } else {
+            page
+        };
+        let shown = &rows[(size * page).min(rows.len())..(size * (page + 1)).min(rows.len())];
+        let wid = |s: &Self,
+                   f: fn(
+            &(String, String, String, String, String, String, String, u8),
+        ) -> &String| {
+            shown
+                .iter()
+                .map(|r| s.text_width(f(r)))
+                .fold(0.0f32, f32::max)
+        };
+        let gap = w * 16.0 / 1024.0;
+        let x_num = w * 40.0 / 1024.0 + wid(self, |r| &r.0);
+        let x_name = x_num + wid(self, |r| &r.1) + gap;
+        let x_score = x_name + wid(self, |r| &r.2) + gap;
+        let x_army = if coop {
+            x_score
+        } else {
+            x_score + wid(self, |r| &r.3) + gap
+        };
+        let x_ac = x_army + wid(self, |r| &r.4) + gap;
+        let x_type = x_ac + wid(self, |r| &r.5) + gap;
+        let color = |a: u8| match a {
+            1 => [0.75, 0.0, 0.0, 1.0],
+            2 => [0.0, 0.0, 0.75, 1.0],
+            _ => [1.0, 1.0, 1.0, 1.0],
+        };
+        let mut y = top;
+        for r in shown {
+            let c = color(r.7);
+            let tw = self.text_width(&r.0);
+            self.text(x_num - tw, y, &r.0, c);
+            let tw = self.text_width(&r.1);
+            self.text(x_name - tw - w * 4.0 / 1024.0, y, &r.1, [1.0; 4]);
+            self.text(x_name, y, &r.2, c);
+            if !coop {
+                self.text(x_score, y, &r.3, c);
+            }
+            self.text(x_army, y, &r.4, c);
+            self.text(x_ac, y, &r.5, c);
+            self.text(x_type, y, &r.6, c);
+            y += line;
+        }
+        if !coop {
+            let x = w * 800.0 / 1024.0;
+            let mut y = top;
+            self.text(x, y, team_label, [1.0; 4]);
+            y += line;
+            for army in [1u8, 2] {
+                let Some(name) = rows
+                    .iter()
+                    .find(|r| r.7 == army)
+                    .map(|r| r.4.split(')').nth(1).unwrap_or("").to_owned())
+                else {
+                    continue;
+                };
+                let total: i64 = rows
+                    .iter()
+                    .filter(|r| r.7 == army)
+                    .map(|r| r.3.parse::<i64>().unwrap_or(0))
+                    .sum();
+                y += line;
+                self.text(x, y, &format!("{name}: {total}"), color(army));
+            }
+        }
+        page
+    }
+
     pub fn line_height(&self) -> f32 {
         self.line
     }
