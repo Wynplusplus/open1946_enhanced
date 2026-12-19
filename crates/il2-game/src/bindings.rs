@@ -137,6 +137,18 @@ pub const CMDS: &[Cmd] = &[
     cmd!("aircraftView", "OutsideView", F2),
     cmd!("aircraftView", "OutsideViewFollow", F3),
     cmd!("aircraftView", "NextView", F8),
+    // Crew stations: the original's C runs OpenIL2's free look, so S by default.
+    cmd!("aircraftView", "changeCockpit", LaunchApp2, [KeyS]),
+    cmd!("aircraftView", "cockpitView0", BrowserBack, []),
+    cmd!("aircraftView", "cockpitView1", BrowserFavorites, []),
+    cmd!("aircraftView", "cockpitView2", BrowserForward, []),
+    cmd!("aircraftView", "cockpitView3", BrowserHome, []),
+    cmd!("aircraftView", "cockpitView4", BrowserRefresh, []),
+    cmd!("aircraftView", "cockpitView5", BrowserSearch, []),
+    cmd!("aircraftView", "cockpitView6", BrowserStop, []),
+    cmd!("aircraftView", "cockpitView7", MediaPlayPause, []),
+    cmd!("aircraftView", "cockpitView8", MediaStop, []),
+    cmd!("aircraftView", "cockpitView9", MediaTrackNext, []),
     // Padlock: F6 (the original's F4 runs OpenIL2's mouse aim); the next target unbound.
     cmd!("aircraftView", "PadlockView", F31, [F6]),
     cmd!("aircraftView", "PadlockViewNext", F32, []),
@@ -460,7 +472,7 @@ mod tests {
         }
         assert_eq!(b.translate(KeyCode::Equal), Some(KeyCode::PageUp));
         assert_eq!(b.translate(KeyCode::Escape), Some(KeyCode::Escape));
-        assert_eq!(b.translate(KeyCode::KeyS), None);
+        assert_eq!(b.translate(KeyCode::KeyA), None);
         // Gear onto H: H leaves the mixture, G stays with the gear as its second key.
         let gear = CMDS.iter().position(|c| c.name == "Gear").unwrap();
         let mix = CMDS.iter().position(|c| c.name == "MixPlus20").unwrap();
@@ -488,4 +500,39 @@ pub fn key_from_debug(name: &str) -> Option<KeyCode> {
     CMDS.iter()
         .flat_map(|c| std::iter::once(c.canon).chain(c.defaults.iter().copied()))
         .find(|k| format!("{k:?}") == name)
+}
+
+/// The crew station commands, by their canonical key: `Some(None)` the next station
+/// (`changeCockpit`), `Some(Some(n))` station n (`cockpitView<n>`, 0 the pilot's).
+pub fn station_key(k: KeyCode) -> Option<Option<usize>> {
+    use KeyCode::*;
+    let jumps = [
+        BrowserBack,
+        BrowserFavorites,
+        BrowserForward,
+        BrowserHome,
+        BrowserRefresh,
+        BrowserSearch,
+        BrowserStop,
+        MediaPlayPause,
+        MediaStop,
+        MediaTrackNext,
+    ];
+    if k == LaunchApp2 {
+        return Some(None);
+    }
+    jumps.iter().position(|&j| j == k).map(Some)
+}
+
+#[cfg(test)]
+mod station_tests {
+    use winit::keyboard::KeyCode;
+
+    #[test]
+    fn station_keys() {
+        assert_eq!(super::station_key(KeyCode::LaunchApp2), Some(None));
+        assert_eq!(super::station_key(KeyCode::BrowserBack), Some(Some(0)));
+        assert_eq!(super::station_key(KeyCode::BrowserFavorites), Some(Some(1)));
+        assert_eq!(super::station_key(KeyCode::KeyA), None);
+    }
 }

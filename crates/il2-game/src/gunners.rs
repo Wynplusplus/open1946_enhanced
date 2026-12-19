@@ -26,6 +26,7 @@ fn inside(arcs: Option<&[Arc]>, turret: usize, yaw: f64, pitch: f64) -> bool {
 #[allow(clippy::too_many_arguments)]
 pub fn fire(
     guns: &mut [Gun],
+    manned: Option<i32>,
     arcs: Option<&[Arc]>,
     pos: DVec3,
     ori: DQuat,
@@ -40,6 +41,9 @@ pub fn fire(
     let reach: f64 = [500.0, 600.0, 700.0, 800.0][skill.min(3) as usize];
     let scatter: f64 = [2.0, 1.4, 1.0, 0.7][skill.min(3) as usize];
     for g in guns.iter_mut() {
+        if Some(g.trigger) == manned {
+            continue;
+        }
         if g.trigger < 10 || g.ammo <= 0 {
             g.firing = false;
             continue;
@@ -80,6 +84,51 @@ pub fn fire(
                 pos: muzzle,
                 prev: muzzle,
                 vel: dir * b.speed + vel,
+                life: b.time_life,
+                spec: g.spec.clone(),
+                kind: g.index,
+                tracer: g.count.is_multiple_of(g.spec.trace_freq.max(1)),
+                owner,
+                fuse: None,
+                id: crate::weapons::bullet_id(),
+                arcade: false,
+            });
+            g.count += 1;
+            g.ammo -= 1;
+            g.next_shot += g.spec.shot_step;
+        }
+    }
+}
+
+/// The turret the player mans (trigger group `trigger`): its guns fire along `dir` (world
+/// coordinates: the gunner's sight line) while `on`.
+#[allow(clippy::too_many_arguments)]
+pub fn fire_manned(
+    guns: &mut [Gun],
+    trigger: i32,
+    pos: DVec3,
+    ori: DQuat,
+    vel: DVec3,
+    dir: DVec3,
+    on: bool,
+    dt: f64,
+    owner: usize,
+    bullets: &mut Vec<Bullet>,
+) {
+    for g in guns.iter_mut().filter(|g| g.trigger == trigger) {
+        g.next_shot = (g.next_shot - dt).max(-dt);
+        g.firing = on && g.ammo > 0;
+        if !g.firing {
+            continue;
+        }
+        let muzzle = pos + ori * g.frame.w_axis.truncate().as_dvec3();
+        while g.next_shot <= 0.0 && g.ammo > 0 {
+            g.index = (g.index + 1) % g.spec.bullets.len();
+            let b = &g.spec.bullets[g.index];
+            bullets.push(Bullet {
+                pos: muzzle,
+                prev: muzzle,
+                vel: dir.normalize() * b.speed + vel,
                 life: b.time_life,
                 spec: g.spec.clone(),
                 kind: g.index,

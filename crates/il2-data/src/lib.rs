@@ -217,6 +217,89 @@ impl<'a> Classes<'a> {
         out
     }
 
+    /// Every crew station of an aircraft class, in its `cockpitClass` order (the pilot's
+    /// first): the cockpit class, its hierarchy, its kind and, for gunners, the weapon trigger
+    /// group they fire (`weaponControlNum`, default 10) and AI turret (`aiTuretNum`, default 0).
+    pub fn cockpits(&self, class: &str) -> Vec<CockpitInfo> {
+        let full = if class.starts_with("com.") {
+            class.to_owned()
+        } else {
+            format!("com.maddox.il2.objects.{class}")
+        };
+        let names: Vec<String> = self
+            .chain(&full)
+            .iter()
+            .map(|c| c.this_class.replace('/', "."))
+            .collect();
+        let list: Vec<String> = names
+            .iter()
+            .find_map(|n| match self.class_properties(n).get("cockpitClass")? {
+                anim::Value::Str(s) => Some(vec![s.clone()]),
+                anim::Value::List(l) => Some(
+                    l.iter()
+                        .filter_map(|v| match v {
+                            anim::Value::Str(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .unwrap_or_default();
+        list.into_iter()
+            .filter_map(|cockpit| {
+                let cockpit = cockpit.replace('/', ".");
+                let cf = self.load(&cockpit)?;
+                let him = cf
+                    .strings()
+                    .find(|s| {
+                        let l = s.to_ascii_lowercase();
+                        l.starts_with("3do/cockpit/") && l.ends_with(".him")
+                    })?
+                    .to_owned();
+                let supers: Vec<String> = self
+                    .chain(&cockpit)
+                    .iter()
+                    .map(|c| c.this_class.rsplit('/').next().unwrap_or("").to_owned())
+                    .collect();
+                let has = |n: &str| supers.iter().any(|s| s == n);
+                let kind = if has("CockpitGunner") {
+                    CockpitKind::Gunner
+                } else if has("CockpitBombardier") {
+                    CockpitKind::Bombardier
+                } else if has("CockpitCopilot") {
+                    CockpitKind::Copilot
+                } else if has("CockpitPilot") {
+                    CockpitKind::Pilot
+                } else {
+                    CockpitKind::Other
+                };
+                // `Property.intValue` looks up the class, then its superclasses.
+                let prop = |key: &str, default: i32| {
+                    self.chain(&cockpit)
+                        .iter()
+                        .find_map(|c| {
+                            match self
+                                .class_properties(&c.this_class.replace('/', "."))
+                                .get(key)?
+                            {
+                                anim::Value::Num(n) => Some(*n as i32),
+                                _ => None,
+                            }
+                        })
+                        .unwrap_or(default)
+                };
+                Some(CockpitInfo {
+                    weapon_control: prop("weaponControlNum", 10),
+                    turret: prop("aiTuretNum", 0),
+                    class: cockpit,
+                    him,
+                    kind,
+                })
+            })
+            .collect()
+    }
+
     /// The pilot's cockpit of an aircraft class: the cockpit class and its hierarchy (`.him`).
     pub fn cockpit(&self, class: &str) -> Option<(String, String)> {
         let full = if class.starts_with("com.") {
@@ -606,4 +689,24 @@ impl FlightModels {
     pub fn sect_file(&self, name: &str) -> Result<SectFile, Error> {
         Ok(SectFile::parse(&self.read(name)?))
     }
+}
+
+/// What a crew station is (`Cockpit` subclasses).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CockpitKind {
+    Pilot,
+    Copilot,
+    Bombardier,
+    Gunner,
+    Other,
+}
+
+/// One crew station of an aircraft (`Classes::cockpits`).
+#[derive(Clone, Debug)]
+pub struct CockpitInfo {
+    pub class: String,
+    pub him: String,
+    pub kind: CockpitKind,
+    pub weapon_control: i32,
+    pub turret: i32,
 }

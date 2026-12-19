@@ -1547,6 +1547,71 @@ impl<'a> Machine<'a> {
                     _ => Err(why(format!("StringBuffer.{name}"))),
                 }
             }
+            V::Obj(o) if self.objects[o].0 == ORIENT => {
+                // `com.maddox.il2.engine.Orient`: yaw, pitch and roll as the engine keeps them.
+                let f = |v: Option<&V>| match v {
+                    Some(V::F(x)) => *x,
+                    Some(V::I(i)) => *i as f32,
+                    Some(V::D(d)) => *d as f32,
+                    _ => 0.0,
+                };
+                let get = |m: &Self, k: &str| f(m.objects[o].1.get(k));
+                let (y, p, r) = (get(self, "Yaw"), get(self, "Pitch"), get(self, "Roll"));
+                let a = |i: usize| f(args.get(i));
+                let put = |m: &mut Self, y: f32, p: f32, r: f32| {
+                    let fields = &mut m.objects[o].1;
+                    fields.insert("Yaw".into(), V::F(y));
+                    fields.insert("Pitch".into(), V::F(p));
+                    fields.insert("Roll".into(), V::F(r));
+                };
+                let ret = match (name, desc) {
+                    ("getYaw", _) => Some(V::F(y)),
+                    ("getAzimut", _) => Some(V::F(360.0 - y)),
+                    ("azimut", _) => Some(V::F(360.0 - y)),
+                    ("getTangage" | "tangage", _) => Some(V::F(-p)),
+                    ("getPitch", _) => Some(V::F(p)),
+                    ("getKren" | "kren" | "getRoll", _) => Some(V::F(r)),
+                    ("setYaw", _) => {
+                        put(self, a(0), p, r);
+                        None
+                    }
+                    ("setPitch", _) => {
+                        put(self, y, a(0), r);
+                        None
+                    }
+                    ("setRoll", _) => {
+                        put(self, y, p, a(0));
+                        None
+                    }
+                    ("set", "(FFF)V") => {
+                        put(self, -a(0), -a(1), a(2));
+                        None
+                    }
+                    ("setYPR", _) => {
+                        put(self, a(0), -a(1), -a(2));
+                        None
+                    }
+                    ("increment", "(FFF)V") => {
+                        put(self, y + a(0), p + a(1), r + a(2));
+                        None
+                    }
+                    ("wrap", _) => {
+                        let (y, p, r) = orient_wrap(y, p, r);
+                        put(self, y, p, r);
+                        None
+                    }
+                    ("<init>", "()V") => {
+                        put(self, 0.0, 0.0, 0.0);
+                        None
+                    }
+                    ("<init>", "(FFF)V") => {
+                        put(self, -a(0), -a(1), a(2));
+                        None
+                    }
+                    _ => (ret_of(desc) != "V").then(|| default_of(ret_of(desc))),
+                };
+                Ok(ret)
+            }
             V::Obj(_) => {
                 // Constructors and `super.` calls resolve from the referenced class, others from the object's.
                 let start = if special {
@@ -2157,6 +2222,36 @@ pub fn has_hit_bone(chain: &[ClassFile]) -> bool {
 /// then `reflectWorldToInstruments`. Everything the code reads from the flight model or the world
 /// is symbolic: a read of `this.fm.EI.engines[0].getRPM()` yields the number stored under that
 /// path in the table passed to `update`.
+const ORIENT: &str = "com/maddox/il2/engine/Orient";
+
+/// `Orient.wrap`: pitch within ±90° (turning yaw and roll over), yaw and roll within ±180°.
+fn orient_wrap(y: f32, p: f32, r: f32) -> (f32, f32, f32) {
+    let (mut y, mut p, mut r) = (
+        (y + 2880.0) % 360.0,
+        (p + 2880.0) % 360.0,
+        (r + 2880.0) % 360.0,
+    );
+    if p > 180.0 {
+        p -= 360.0;
+    }
+    if p > 90.0 {
+        p = 180.0 - p;
+        r += 180.0;
+        y += 180.0;
+    } else if p < -90.0 {
+        p = -180.0 - p;
+        r += 180.0;
+        y += 180.0;
+    }
+    while r > 180.0 {
+        r -= 360.0;
+    }
+    while y > 180.0 {
+        y -= 360.0;
+    }
+    (y, p, r)
+}
+
 pub struct Instruments {
     m: Machine<'static>,
     reflect: Option<(&'static ClassFile, &'static Method)>,
@@ -2242,6 +2337,41 @@ impl Instruments {
         &m.out
     }
 
+    /// A gunner cockpit's turret (`HookGunner.mouseMove`): the gun direction (`Orient`
+    /// `getYaw` and `getTangage`, degrees) clipped by `clipAnglesGun`, then shown by
+    /// `moveGun`. Returns the direction kept.
+    pub fn aim(&mut self, yaw: f32, tangage: f32) -> (f32, f32) {
+        let m = &mut self.m;
+        // The player's turret: working and not under the AI.
+        let w = m.world.get_or_insert_with(HashMap::new);
+        for t in 0..8 {
+            w.insert(format!("fm.turret[{t}].bIsOperable"), 1.0);
+            w.insert(format!("fm.turret[{t}].bIsAIControlled"), 0.0);
+        }
+        let o = m.objects.len();
+        m.objects.push((ORIENT.to_owned(), HashMap::new()));
+        let fields = &mut m.objects[o].1;
+        let (y, p, r) = orient_wrap(yaw, -tangage, 0.0);
+        fields.insert("Yaw".into(), V::F(y));
+        fields.insert("Pitch".into(), V::F(p));
+        fields.insert("Roll".into(), V::F(r));
+        for name in ["clipAnglesGun", "moveGun"] {
+            if let Some((cf, meth)) = m.resolve(None, name, "(Lcom/maddox/il2/engine/Orient;)V") {
+                m.budget = 200_000;
+                if m.call(cf, meth, vec![V::This, V::Obj(o)], 0).is_err() {
+                    self.error = Some(format!("{name}: {}", last_abort()));
+                }
+            }
+        }
+        let f = |k: &str| match m.objects[o].1.get(k) {
+            Some(V::F(x)) => *x,
+            _ => 0.0,
+        };
+        let out = (f("Yaw"), -f("Pitch"));
+        m.objects.truncate(o);
+        out
+    }
+
     /// The first failure inside a helper call that was skipped.
     pub fn soft_error(&self) -> Option<&str> {
         self.m.soft_error.as_deref()
@@ -2258,6 +2388,13 @@ impl Instruments {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn orient_wrap_turns_over() {
+        assert_eq!(orient_wrap(370.0, 0.0, 0.0), (10.0, 0.0, 0.0));
+        assert_eq!(orient_wrap(0.0, 100.0, 0.0), (180.0, 80.0, 180.0));
+        assert_eq!(orient_wrap(-30.0, -20.0, 0.0), (-30.0, -20.0, 0.0));
+    }
 
     #[test]
     fn descriptor_args() {

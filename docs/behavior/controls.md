@@ -163,7 +163,8 @@ fire their groups as before, whatever is selected.
   pitch auto, E/Q prop pitch ±, H/J mixture ±, M map pad (magnetos unbound, as the original), F/V flaps down/up, G gear, R
   radiator, N air brake, B brakes, L tail wheel lock, Space guns 1+2, Enter guns 2, U weapon 3,
   K weapon 4, T wing fold, Y hook, P canopy, D bomb bay, F1 cockpit, F2 outside, F3 chase, F8
-  next aircraft, \` chat; OpenIL2's own commands: F4 mouse aim, F7 flight assist, Tab next
+  next aircraft, S pilot or gunner position (the original's C runs free look; the jumps to
+  cockpit #1…#10 unbound, as the original), \` chat; OpenIL2's own commands: F4 mouse aim, F7 flight assist, Tab next
   weapon group, C free look, Backspace fly again.
 
 ## Engine selection

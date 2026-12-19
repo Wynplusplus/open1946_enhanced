@@ -103,7 +103,9 @@ Aircraft opening the lobby. Its lobby lists the mission's places as the host wil
 flies). Fly with a place picked starts the server in it (`--coop-wing <flight> --coop-num
 <place>`); the original's server runs while the host is in its briefing, so pilots can take places
 before it flies, where OpenIL2's starts with the host's flight.
-Not done: the original's other crew positions (gunners).
+Not done: the original's other crew positions (gunners) as lobby places. A pilot can man its
+own aircraft's guns (`cockpit.md`, "Crew stations"), but a guest cannot take a gunner's seat in
+another pilot's aircraft.
 The pilot message (3) gains, in co-op, the flight's name and the pilot's place (u8) after the
 army; readers that do not know them ignore the rest.
 

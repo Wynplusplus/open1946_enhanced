@@ -92,6 +92,8 @@ pub struct AircraftAssets {
     pub hook_frames: Vec<(String, glam::Mat4)>,
     /// The pilot's cockpit, in body coordinates.
     pub cockpit: Option<crate::cockpit::Cockpit>,
+    /// The other crew stations the player may take: gunners (`Classes::cockpits`), in order.
+    pub stations: Vec<(il2_data::CockpitInfo, crate::cockpit::Cockpit)>,
     pub mesh: MeshData,
     pub rig: il2_render::scene::Rig,
     pub tracks: Vec<il2_data::anim::Track>,
@@ -391,6 +393,7 @@ pub fn load_aircraft_look(
         him: him.clone(),
         hook_frames: Vec::new(),
         cockpit: None,
+        stations: Vec::new(),
         mesh: MeshData::default(),
         rig: rig.clone(),
         tracks: tracks.clone(),
@@ -526,6 +529,21 @@ pub fn load_aircraft_look(
     let cockpit = with_cockpit
         .then(|| crate::cockpit::Cockpit::load(vfs, &classes, class, &him, paint, skin))
         .flatten();
+    let stations = if with_cockpit && cockpit.is_some() {
+        classes
+            .cockpits(class)
+            .into_iter()
+            .filter(|c| c.kind == il2_data::CockpitKind::Gunner)
+            .filter_map(|c| {
+                let cp = crate::cockpit::Cockpit::load_class(
+                    vfs, &classes, &c.class, &c.him, &him, paint, skin,
+                )?;
+                Some((c, cp))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let owners = loader.hier_hook_owners(&him).unwrap_or_default();
     // Where the tanks and engines sit: the chunks carrying their effect hooks.
     let owner_of = |hook: &str| {
@@ -587,6 +605,7 @@ pub fn load_aircraft_look(
         him,
         hook_frames,
         cockpit,
+        stations,
         mesh,
         rig,
         tracks,

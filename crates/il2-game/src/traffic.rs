@@ -3303,6 +3303,7 @@ impl Traffic {
                 let arcs = self.classes[p.class].assets.turret_arcs.as_deref();
                 crate::gunners::fire(
                     &mut p.guns,
+                    None,
                     arcs,
                     p.sim.pos,
                     p.sim.ori,

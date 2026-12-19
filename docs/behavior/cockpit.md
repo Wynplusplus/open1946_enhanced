@@ -140,6 +140,41 @@ The table uses the original's units. The table below is OpenIL2's mapping from i
 `IL2_TRACE=1 openil2 --screenshot … --cockpit` lists the paths a cockpit read that have no value
 yet. The example `cargo run -p il2-data --example instruments -- --all` runs every cockpit.
 
+## Crew stations (`cockpitClass`, `CockpitGunner`, `HookGunner`)
+An aircraft's `cockpitClass` property lists its stations, the pilot's first. Each is a cockpit
+class whose superclasses say what it is: `CockpitPilot` (with `CockpitCopilot` beneath it),
+`CockpitBombardier`, `CockpitGunner`. A gunner station fires trigger group
+`weaponControlNum` (class property, default 10) and stands in for AI turret `aiTuretNum`
+(default 0); `Property.intValue` takes the class's value, else a superclass's.
+
+- **Switching** (`AircraftHotKeys.switchToCockpit`): "Pilot or Gunner Position"
+  (`changeCockpit`) takes the next station, after the last the pilot's again; "Jump to Cockpit
+  #n" (`cockpitView0`…`9`) takes station n (#1 the pilot's). Switching also returns to the
+  cockpit view. OpenIL2 offers the pilot's and the gunners' stations; bombardier and copilot
+  stations are not ported yet.
+- **The gun** (`HookGunner.mouseMove`): the mouse turns it: the gun's `Orient` takes the
+  movement (yaw to the right, tangage up), is wrapped (`Orient.wrap`: pitch within ±90°, yaw and
+  roll within ±180°), then the station's own code clips it (`clipAnglesGun`: each cockpit class
+  has its limits, e.g. the Ju 87 B-2 ±25° in yaw, −10…45° in tangage, and the gun at rest when
+  its turret is out of action) and shows it (`moveGun`: the turret parts of the cockpit mesh
+  turn). OpenIL2 runs both methods from the install, as it runs the instruments: the `Orient`
+  methods (`getYaw` the yaw, `getAzimut` 360° − yaw, `getTangage` minus the pitch, `set`
+  stores yaw and pitch negated, `setYPR` the pitch negated) are emulated; the turret reads as
+  working and under the player (`bIsOperable` 1, `bIsAIControlled` 0).
+- **The view** rides the station mesh's `CAMERA` hook, which hangs on the turret's (often
+  hidden) bone, so it looks along the gun through its sight; hidden nodes still carry the
+  hook.
+- **Firing**: the fire keys (guns 1 and 2) and the left mouse button fire the station's guns
+  (trigger group `weaponControlNum`) along the sight line; the pilot's weapons are silent
+  while the player is at a gun. The aircraft's other turrets stay with the AI gunners.
+- **The pilot's seat** (Auto Autopilot, on by default): leaving it hands the aircraft to the
+  autopilot. The original's AI pilot then flies the route; OpenIL2's holds the heading and
+  height the aircraft had when the player left. Returning to the seat takes the controls back.
+  Fly again starts at the pilot's seat.
+- Test hooks: `IL2_GUN_AT="t:yaw,tangage"` points the manned gun at flight time t,
+  `IL2_GUN_FIRE="t0-t1"` fires it; a screenshot with `--station n --gun-aim yaw,tangage
+  --cockpit=0,0` shows gunner station n.
+
 ## Head shake (`HookPilot.headRoll`, `RealFlightModel.shakeLevel`)
 The airframe's shake level (0…1) is, each tick: on the ground 30·roughness·speed/mass; in the
 air above 10 m/s indicated, 0.07·(sin²|α| − 0.0004)·(IAS − 10) when sin|α| > 0.02 (buffeting),

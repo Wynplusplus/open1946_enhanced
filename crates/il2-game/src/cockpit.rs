@@ -34,6 +34,10 @@ pub struct Cockpit {
     /// Which of the aircraft's parts show (`hierMesh().isChunkVisible`): the cockpit code shows
     /// its own copies of wings and other parts at the aircraft's damage level.
     pub chunks: Vec<(String, bool)>,
+    /// The `CAMERA` hook: its node and its frame in that node.
+    camera: Option<(usize, Mat4)>,
+    /// The last pose before hidden nodes were dropped.
+    posed: Vec<Mat4>,
 }
 
 /// A cockpit mirror's surface triangles (material `MIRROR`): positions in their node's frame,
@@ -148,6 +152,28 @@ impl Cockpit {
         skin: Option<&il2_render::render::Image>,
     ) -> Option<Cockpit> {
         let (cockpit_class, path) = classes.cockpit(class)?;
+        Self::load_class(
+            vfs,
+            classes,
+            &cockpit_class,
+            &path,
+            aircraft_him,
+            paint,
+            skin,
+        )
+    }
+
+    /// Loads one crew station: cockpit class `cockpit_class` with hierarchy `path`.
+    pub fn load_class(
+        vfs: &Vfs,
+        classes: &il2_data::Classes,
+        cockpit_class: &str,
+        path: &str,
+        aircraft_him: &str,
+        paint: &crate::world::Paint,
+        skin: Option<&il2_render::render::Image>,
+    ) -> Option<Cockpit> {
+        let (cockpit_class, path) = (cockpit_class.to_owned(), path.to_owned());
         let mut loader = Loader::new(vfs);
         // Markings on the parts of the aircraft the cockpit carries (wings), as outside.
         loader.paint = paint.clone();
@@ -187,6 +213,20 @@ impl Cockpit {
             .find(|(n, _)| n.eq_ignore_ascii_case("CAMERA"))
             .map(|(_, p)| p)?;
         let rig = loader.hier_rig(&path).ok()?;
+        // The `CAMERA` hook's node and frame in it: a gunner's view turns with the turret.
+        let camera = loader.hier_hook_owners(&path).ok().and_then(|owners| {
+            let (_, node) = owners
+                .into_iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case("CAMERA"))?;
+            let i = rig.find(&node)?;
+            let frames = loader
+                .hier_hook_frames(&path, &vec![Mat4::IDENTITY; rig.names.len()])
+                .ok()?;
+            let (_, local) = frames
+                .into_iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case("CAMERA"))?;
+            Some((i, local))
+        });
         let hier = il2_formats::him::Hier::parse(&vfs.read(&path).ok()?).ok()?;
         let visible = hier.nodes.iter().map(|n| !n.hidden).collect();
         let instruments = Instruments::new(classes.cockpit_pool(&cockpit_class));
@@ -205,7 +245,29 @@ impl Cockpit {
             acc: 0.0,
             prev_vel: None,
             accel: DVec3::ZERO,
+            camera,
+            posed: Vec::new(),
         })
+    }
+
+    /// A gunner station's turret: the gun direction (`Orient` yaw and tangage, degrees) as
+    /// the cockpit's code clips it; the turret parts follow in the next pose.
+    pub fn aim(&mut self, yaw: f32, tangage: f32) -> (f32, f32) {
+        match self.instruments.as_mut() {
+            Some(i) => i.aim(yaw, tangage),
+            None => (yaw, tangage),
+        }
+    }
+
+    /// The view's frame in body coordinates (looking along its x axis, z up): the `CAMERA`
+    /// hook with the cockpit posed as `nodes`.
+    /// The `CAMERA` hook with the cockpit as last posed (hidden nodes, such as the bones
+    /// gunners' hooks hang on, still count).
+    pub fn camera_frame(&self) -> Mat4 {
+        match self.camera {
+            Some((i, local)) if i < self.posed.len() => self.posed[i] * local,
+            _ => Mat4::from_translation(self.eye),
+        }
     }
 
     /// Runs the instruments for `dt` seconds of flight and returns the cockpit's node transforms.
@@ -239,6 +301,10 @@ impl Cockpit {
             let ticks = (self.acc / il2_fm::sim::TICK) as usize;
             self.acc -= ticks as f64 * il2_fm::sim::TICK;
             let mut table = world_table(sim, guns, time_of_day, self.accel);
+            for t in 0..8 {
+                table.insert(format!("fm.turret[{t}].bIsOperable"), 1.0);
+                table.insert(format!("fm.turret[{t}].bIsAIControlled"), 0.0);
+            }
             for (name, on) in &self.chunks {
                 table.insert(
                     format!("fm.actor.hierMesh().isChunkVisible(\"{name}\")"),
@@ -272,6 +338,7 @@ impl Cockpit {
             }
         }
         let mut nodes = self.rig.pose(&motion);
+        self.posed.clone_from(&nodes);
         for (m, &v) in nodes.iter_mut().zip(&self.visible) {
             if !v {
                 *m = Mat4::ZERO;

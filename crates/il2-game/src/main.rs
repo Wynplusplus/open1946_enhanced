@@ -303,6 +303,12 @@ struct Args {
     /// Screenshot: from the cockpit, looking "yaw,pitch" degrees off the nose.
     #[arg(long, value_delimiter = ',', allow_hyphen_values = true, num_args = 0..)]
     cockpit: Option<Vec<f64>>,
+    /// Screenshot with `--cockpit`: from gunner station N (1 the first gunner) instead.
+    #[arg(long)]
+    station: Option<usize>,
+    /// Screenshot at a gunner station: the gun's "yaw,tangage" in degrees.
+    #[arg(long, value_delimiter = ',', allow_hyphen_values = true)]
+    gun_aim: Option<Vec<f32>>,
     /// Screenshot: strike these chunks at the start (e.g. `WingLOut_D0,StabL_D0`).
     #[arg(long, value_delimiter = ',')]
     damage: Option<Vec<String>>,
@@ -462,6 +468,20 @@ fn cockpit_camera(
         * DQuat::from_rotation_x(turn.z.to_radians());
     let view = DMat4::look_at_rh(DVec3::ZERO, head * DVec3::X, head * DVec3::Z).as_mat4();
     // 90° horizontal field of view, as the original's default.
+    let fovy = 2.0 * (1.0f32 / aspect).atan();
+    let world = Mat4::perspective_rh(fovy, aspect, 0.5, 150_000.0) * view;
+    let near = Mat4::perspective_rh(fovy, aspect, 0.02, 20.0) * view;
+    (world, near, eye)
+}
+
+/// A gunner station's view: from the cockpit's `CAMERA` hook (body coordinates, posed with
+/// the turret), looking along its x axis (`HookGunner`).
+fn station_camera(s: &Sim, frame: Mat4, aspect: f32) -> (Mat4, Mat4, DVec3) {
+    let frame = frame.as_dmat4();
+    let eye = s.pos + s.ori * frame.w_axis.truncate();
+    let fwd = s.ori * frame.x_axis.truncate().normalize();
+    let up = s.ori * frame.z_axis.truncate().normalize();
+    let view = DMat4::look_at_rh(DVec3::ZERO, fwd, up).as_mat4();
     let fovy = 2.0 * (1.0f32 / aspect).atan();
     let world = Mat4::perspective_rh(fovy, aspect, 0.5, 150_000.0) * view;
     let near = Mat4::perspective_rh(fovy, aspect, 0.02, 20.0) * view;
@@ -1558,6 +1578,13 @@ struct Game {
     plane: Option<GpuMesh>,
     cockpit_state: Option<cockpit::Cockpit>,
     cockpit: Option<GpuMesh>,
+    /// The crew station the player sits at: 0 the pilot's, n the n-th gunner's
+    /// (`assets.stations`), with each gunner's gun direction (`Orient` yaw, tangage) and mesh.
+    station: usize,
+    station_aim: Vec<(f32, f32)>,
+    station_gpu: Vec<Option<GpuMesh>>,
+    /// While the player mans a gun: the direction the aircraft holds (the pilot's seat empty).
+    station_course: Option<DVec3>,
     /// Hours since midnight.
     time_of_day: f64,
     /// In the cockpit (F1), head turned by (yaw, pitch).
@@ -3352,6 +3379,16 @@ impl Game {
                 return false;
             }
         }
+        if let Some(n) = bindings::station_key(code) {
+            match n {
+                None => {
+                    let n = (self.station + 1) % (self.assets.stations.len() + 1);
+                    self.switch_station(n);
+                }
+                Some(n) => self.switch_station(n),
+            }
+            return false;
+        }
         match code {
             KeyCode::Escape => self.set_paused(true),
             KeyCode::F1 => {
@@ -4392,6 +4429,41 @@ impl Game {
     }
 
     /// Answers DeviceLink queries and applies what they set (`devicelink.rs`).
+    /// Takes crew station `n` (`AircraftHotKeys.switchToCockpit`): 0 the pilot's seat, n the
+    /// n-th gunner's. Leaving the pilot's seat hands the aircraft to the autopilot
+    /// (Auto Autopilot), which holds the heading and height it had; coming back takes it over.
+    fn switch_station(&mut self, n: usize) {
+        if n > self.assets.stations.len()
+            || self.sim.structure.destroyed
+            || self.playback.is_some()
+            || self.cockpit_state.is_none()
+        {
+            return;
+        }
+        self.orbit = None;
+        self.in_cockpit = true;
+        self.view_target = 0;
+        if n == self.station {
+            return;
+        }
+        let was = self.station;
+        self.station = n;
+        if n == 0 {
+            self.station_course = None;
+            self.grab_cursor(self.mouse_aim);
+            self.hud.message("Pilot");
+        } else {
+            if was == 0 {
+                let f = self.sim.ori * DVec3::X;
+                self.station_course = Some(DVec3::new(f.x, f.y, 0.0).normalize_or(DVec3::X));
+            }
+            let (y, t) = self.station_aim[n - 1];
+            self.station_aim[n - 1] = self.assets.stations[n - 1].1.aim(y, t);
+            self.grab_cursor(true);
+            self.hud.message(&format!("Gunner {n}"));
+        }
+    }
+
     fn device_link(&mut self) {
         let Some(dl) = self.devicelink.as_mut() else {
             return;
@@ -4490,6 +4562,8 @@ impl Game {
     fn fly_again(&mut self) {
         let Some(r) = &self.refly else { return };
         self.sim = r.0.clone();
+        self.station = 0;
+        self.station_course = None;
         let tally = std::mem::take(&mut self.combat.tally);
         let arcade = self.combat.arcade;
         self.combat = Combat::new(r.1.clone(), r.2.clone());
@@ -4666,6 +4740,32 @@ impl Game {
                 }
             }
         }
+        // Tests at a gun: `IL2_GUN_AT="4:150,20"` points it (yaw, tangage), and
+        // `IL2_GUN_FIRE="5-8"` fires it between those flight times.
+        if let (Ok(v), true) = (std::env::var("IL2_GUN_AT"), self.station > 0) {
+            for item in v.split(';') {
+                let Some((t, a)) = item.split_once(':') else {
+                    continue;
+                };
+                let (Ok(t), Some((y, p))) = (t.trim().parse::<f64>(), a.split_once(',')) else {
+                    continue;
+                };
+                if self.clock >= t && self.clock - dt < t {
+                    let n = self.station - 1;
+                    let (y, p) = (
+                        y.trim().parse().unwrap_or(0.0),
+                        p.trim().parse().unwrap_or(0.0),
+                    );
+                    self.station_aim[n] = self.assets.stations[n].1.aim(y, p);
+                }
+            }
+        }
+        let test_fire = std::env::var("IL2_GUN_FIRE").ok().is_some_and(|v| {
+            v.split_once('-').is_some_and(|(a, b)| {
+                let (a, b) = (a.parse().unwrap_or(f64::MAX), b.parse().unwrap_or(0.0));
+                self.clock >= a && self.clock <= b
+            })
+        });
         if self.playback.is_some() {
             self.acc = 0.0;
             self.playback_step(dt);
@@ -4685,12 +4785,25 @@ impl Game {
         } else {
             [false; 4]
         };
-        let triggers = [
+        let mut triggers = [
             k(KeyCode::Space) || k(KeyCode::F14) || dlf[0] || sel[0],
             k(KeyCode::Space) || k(KeyCode::Enter) || dlf[1] || sel[1],
             k(KeyCode::KeyU) || dlf[2] || sel[2],
             k(KeyCode::KeyK) || dlf[3] || sel[3],
         ];
+        // At a gun: the fire keys and the left button fire it, not the pilot's weapons.
+        let manned = (self.station > 0).then(|| {
+            let n = self.station - 1;
+            let frame = self.assets.stations[n].1.camera_frame().as_dmat4();
+            (
+                self.assets.stations[n].0.weapon_control,
+                frame.x_axis.truncate().normalize(),
+                triggers[0] || triggers[1] || self.dragging || test_fire,
+            )
+        });
+        if manned.is_some() {
+            triggers = [false; 4];
+        }
         if self.mouse_aim {
             while self.aim_script.first().is_some_and(|a| self.clock >= a.0) {
                 let (_, dx, dy) = self.aim_script.remove(0);
@@ -4701,6 +4814,15 @@ impl Game {
         }
         let aim_flies = self.mouse_aim && self.playback.is_none() && !self.sim.structure.destroyed;
         while self.acc >= TICK {
+            if let (Some(course), true) = (self.station_course, self.station > 0) {
+                // The autopilot holds the course while the player mans a gun.
+                let (a, e, r) = self.aim_pilot.update(&self.sim, course, TICK);
+                (
+                    self.inputs.aileron,
+                    self.inputs.elevator,
+                    self.inputs.rudder,
+                ) = (a, e, r);
+            }
             if aim_flies {
                 let (a, e, r) = self.aim_pilot.update(&self.sim, self.aim.dir, TICK);
                 let i = &mut self.inputs;
@@ -4904,9 +5026,24 @@ impl Game {
                         .map(|c| (c.0, c.1))
                         .collect(),
                 };
+                if let (Some((trigger, dir, on)), false) = (manned, self.sim.structure.destroyed) {
+                    gunners::fire_manned(
+                        &mut self.combat.guns,
+                        trigger,
+                        self.sim.pos,
+                        self.sim.ori,
+                        self.sim.vel,
+                        self.sim.ori * dir,
+                        on,
+                        TICK,
+                        0,
+                        &mut self.combat.bullets,
+                    );
+                }
                 if !self.sim.structure.destroyed {
                     gunners::fire(
                         &mut self.combat.guns,
+                        manned.map(|m| m.0),
                         self.assets.turret_arcs.as_deref(),
                         self.sim.pos,
                         self.sim.ori,
@@ -5049,7 +5186,19 @@ impl Game {
             );
         }
         let shaken = shaking.then_some(&self.head_motion);
+        // At a gunner's station: its cockpit, posed with the turret, and its sight line.
+        let station = (self.station > 0 && cam.is_some()).then(|| self.station - 1);
+        let station_nodes = station.map(|n| {
+            let cp = &mut self.assets.stations[n].1;
+            cp.reflect_airframe(self.airframe.chunk_states());
+            cp.pose(s, &gun_readings(&self.combat.guns), self.time_of_day, dt)
+        });
         let (vp, eye, fg_vp) = match (self.orbit, cam) {
+            (None, Some(_)) if station.is_some() => {
+                let frame = self.assets.stations[station.unwrap()].1.camera_frame();
+                let (vp, near, eye) = station_camera(s, frame, r.aspect());
+                (vp, eye, Some(near))
+            }
             (Some(o), _) => {
                 let (vp, eye) = orbit_camera(focus, field, r.aspect(), o);
                 (vp, eye, None)
@@ -5072,7 +5221,15 @@ impl Game {
         place(r, terrain, plane, s, eye);
         self.time_of_day = (self.time_of_day + dt / 3600.0).rem_euclid(24.0);
         let mut mirror = None;
-        if let (Some(c), Some(cs), Some(_)) = (&self.cockpit, self.cockpit_state.as_mut(), fg_vp) {
+        if let (Some(n), Some(nodes)) = (station, station_nodes.as_ref()) {
+            if let Some(Some(c)) = self.station_gpu.get(n) {
+                let xf = DMat4::from_rotation_translation(s.ori, s.pos - eye).as_mat4();
+                r.set_transform(c, xf);
+                r.set_nodes(c, nodes);
+            }
+        } else if let (Some(c), Some(cs), Some(_)) =
+            (&self.cockpit, self.cockpit_state.as_mut(), fg_vp)
+        {
             let xf = DMat4::from_rotation_translation(s.ori, s.pos - eye).as_mat4();
             r.set_transform(c, xf);
             cs.reflect_airframe(self.airframe.chunk_states());
@@ -5356,7 +5513,17 @@ impl Game {
         if !page_shown {
             r.set_overlay(self.hud.finish());
         }
-        let cockpit: Vec<&GpuMesh> = self.cockpit.iter().collect();
+        let in_station =
+            self.station > 0 && self.in_cockpit && self.orbit.is_none() && self.view_target == 0;
+        let cockpit: Vec<&GpuMesh> = if in_station {
+            self.station_gpu
+                .get(self.station - 1)
+                .and_then(|g| g.as_ref())
+                .into_iter()
+                .collect()
+        } else {
+            self.cockpit.iter().collect()
+        };
         if let Some(g) = self.ground.as_mut() {
             // Arrestor wires held by hooks: the player's and the AI's.
             let hooked = std::iter::once(&self.sim).chain(
@@ -5461,6 +5628,12 @@ impl ApplicationHandler for Game {
             .as_mut()
             .and_then(|c| c.mesh.take())
             .map(|d| r.upload(&d));
+        self.station_gpu = self
+            .assets
+            .stations
+            .iter_mut()
+            .map(|s| s.1.mesh.take().map(|d| r.upload(&d)))
+            .collect();
         self.view.upload(&r);
         if let Some(a) = &self.hud.atlas {
             r.set_overlay_atlas(a);
@@ -5475,6 +5648,17 @@ impl ApplicationHandler for Game {
 
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
+            // At a gun the mouse turns the turret (`HookGunner.mouseMove`), as the cockpit's
+            // code allows.
+            if self.station > 0 && self.focused && self.orbit.is_none() && self.in_cockpit {
+                let k = 0.1;
+                let n = self.station - 1;
+                let (y, t) = self.station_aim[n];
+                self.station_aim[n] = self.assets.stations[n]
+                    .1
+                    .aim(y - (dx * k) as f32, t - (dy * k) as f32);
+                return;
+            }
             if self.mouse_aim && self.focused && self.orbit.is_none() {
                 // Finer when zoomed in.
                 let k = 0.0022 * (self.aim_dist / 18.0).clamp(0.6, 1.5);
@@ -7333,6 +7517,7 @@ fn main() {
                 if !sim.structure.destroyed {
                     gunners::fire(
                         &mut combat.guns,
+                        None,
                         assets.turret_arcs.as_deref(),
                         sim.pos,
                         sim.ori,
@@ -7447,12 +7632,33 @@ fn main() {
                 * view.as_mat4();
         }
         let mut fg_vp = None;
-        let cockpit_gpu = match (&args.cockpit, assets.cockpit.as_mut()) {
+        let station = args.station.filter(|&n| n > 0);
+        let chosen = match station {
+            Some(n) => assets.stations.get_mut(n - 1).map(|s| &mut s.1),
+            None => assets.cockpit.as_mut(),
+        };
+        let cockpit_gpu = match (&args.cockpit, chosen) {
             (Some(head), Some(cp)) => {
                 let g = |i: usize| head.get(i).copied().unwrap_or(0.0).to_radians();
-                let (world, near, e) =
-                    cockpit_camera(&sim, cp.eye, (g(0), g(1)), w as f32 / h as f32, None);
-                (vp, eye, fg_vp) = (world, e, Some(near));
+                if station.is_some() {
+                    let a = args.gun_aim.clone().unwrap_or_default();
+                    let kept = cp.aim(
+                        a.first().copied().unwrap_or(0.0),
+                        a.get(1).copied().unwrap_or(0.0),
+                    );
+                    eprintln!("gun aim kept: {kept:?}");
+                    for _ in 0..3 {
+                        cp.pose(&sim, &gun_readings(&combat.guns), time_of_day, TICK);
+                    }
+                    cp.pose(&sim, &gun_readings(&combat.guns), time_of_day, TICK);
+                    let (world, near, e) =
+                        station_camera(&sim, cp.camera_frame(), w as f32 / h as f32);
+                    (vp, eye, fg_vp) = (world, e, Some(near));
+                } else {
+                    let (world, near, e) =
+                        cockpit_camera(&sim, cp.eye, (g(0), g(1)), w as f32 / h as f32, None);
+                    (vp, eye, fg_vp) = (world, e, Some(near));
+                }
                 let c = r.upload(&cp.mesh.take().unwrap_or_default());
                 r.set_transform(
                     &c,
@@ -7548,6 +7754,7 @@ fn main() {
         return;
     }
     let cockpit = assets.cockpit.take();
+    let station_count = assets.stations.len();
     sim.structure.twin_fin = assets.twin_fin;
     let airframe = new_airframe(&assets);
     if let Some(t) = traffic.as_mut() {
@@ -7661,6 +7868,10 @@ fn main() {
         cockpit_state: cockpit,
         time_of_day,
         cockpit: None,
+        station: 0,
+        station_aim: vec![(0.0, 0.0); station_count],
+        station_gpu: Vec::new(),
+        station_course: None,
         in_cockpit: args.view_plane == 0,
         view_target: args.view_plane,
         exit_at_end: args.exit_at_end,
