@@ -319,9 +319,9 @@ pub fn promotion_due(rank: i32, merit: i64) -> bool {
 }
 
 /// Whether the squadron has room above a pilot of rank `rank` (`counts`: active pilots per
-/// rank). `ru_de`: the Soviet and German rank ladders; other countries have their own limits.
-pub fn rank_room(rank: i32, counts: &[u32; 7], ru_de: bool) -> bool {
-    if ru_de {
+/// rank). `pacific`: DGen's Pacific campaigns have their own limits.
+pub fn rank_room(rank: i32, counts: &[u32; 7], pacific: bool) -> bool {
+    if !pacific {
         rank < 2
             || (rank < 3 && counts[3] < 4)
             || (rank < 4 && counts[4] < 3)
@@ -356,8 +356,8 @@ pub fn stay_behind(p: &Pilot, r: i64, fighter: bool) -> (bool, bool, bool, bool)
 
 /// Applies a flight to the roster (`pilots[0]` is the player; the flight's other places are
 /// flown by the next pilots in roster order), then DGen's sorties of the pilots who stayed
-/// behind, its awards and promotions. `fighter`: a fighter campaign; `ru_de`: the Soviet or
-/// German rank ladder; `country`: the campaign's two-letter country; `historical`: DGen's
+/// behind, its awards and promotions. `fighter`: a fighter campaign; `pacific`: DGen's Pacific
+/// rank limits; `country`: the campaign's two-letter country; `historical`: DGen's
 /// `HistoricalRanks` (the ranks of replacements). Returns the pilots gone, for `archive.dat`,
 /// and the events to show.
 #[allow(clippy::too_many_arguments)]
@@ -368,10 +368,12 @@ pub fn apply(
     recruiter: &Recruiter,
     rng: &mut Rng,
     fighter: bool,
-    ru_de: bool,
+    pacific: bool,
     country: &str,
     historical: bool,
 ) -> (Vec<Pilot>, Vec<String>, u32) {
+    // The Soviet and German award ladders have eight steps.
+    let ru_de = country.starts_with("ru") || country.starts_with("de");
     let mut gone = Vec::new();
     let mut hospital = false;
     let mut news = Vec::new();
@@ -486,7 +488,7 @@ pub fn apply(
         }
         let p = &mut pilots[i];
         let name = format!("{} {}", p.first, p.last);
-        if rank_room(p.rank, &counts, ru_de) {
+        if rank_room(p.rank, &counts, pacific) {
             p.rank += 1;
             p.events.push(format!("{date} promoted"));
             news.push(format!("{name} promoted"));
@@ -504,7 +506,7 @@ pub fn apply(
     // it has fewer than three, then rank 0 (one at a time, counting again each time).
     let mut commander = true;
     while pilots.len() < SIZE {
-        let rank = replacement_rank(pilots, commander, ru_de, historical);
+        let rank = replacement_rank(pilots, commander, pacific, historical);
         commander = false;
         let mut p = recruiter.recruit(rng, pilots);
         p.rank = rank;
@@ -517,19 +519,19 @@ pub fn apply(
 /// The rank of the next replacement (`docs/behavior/campaign.md`, "Roster"): 5 when
 /// `commander` may still come and the squadron lacks a senior pilot, 4 while it has fewer than
 /// three leaders, else 0. `pilots[0]` is the player.
-pub fn replacement_rank(pilots: &[Pilot], commander: bool, ru_de: bool, historical: bool) -> i32 {
+pub fn replacement_rank(pilots: &[Pilot], commander: bool, pacific: bool, historical: bool) -> i32 {
     let mut c = [0u32; 7];
     for p in pilots {
         c[p.rank.clamp(0, 6) as usize] += 1;
     }
     let player = pilots.first().map_or(0, |p| p.rank);
-    let lacks_commander = if !ru_de || historical {
+    let lacks_commander = if pacific || historical {
         c[3] + c[4] + c[5] + c[6] == 0
     } else {
         let (top, senior) = (c[5] + c[6], c[4] + c[5] + c[6]);
         senior == 0 || (player == 5 && top == 1) || (player == 4 && senior == 1)
     };
-    let lacks_leaders = if !ru_de || historical {
+    let lacks_leaders = if pacific || historical {
         c[2] + c[3] + c[4] + c[5] + c[6] < 3
     } else {
         c[3] + c[4] + c[5] + c[6] < 3
@@ -611,7 +613,7 @@ mod tests {
             &r,
             &mut rng,
             true,
-            true,
+            false,
             "ru",
             true,
         );
@@ -656,14 +658,14 @@ mod tests {
         assert_eq!(merit(&p), 18);
         assert!(promotion_due(0, 18) && !promotion_due(1, 18));
         let mut c = [0u32; 7];
-        assert!(rank_room(1, &c, true));
+        assert!(rank_room(1, &c, false));
         c[3] = 4;
         c[4] = 3;
         c[5] = 2;
         c[6] = 1;
-        assert!(!rank_room(2, &c, true));
+        assert!(!rank_room(2, &c, false));
         c[6] = 0;
-        assert!(rank_room(2, &c, true));
+        assert!(rank_room(2, &c, false));
     }
 
     #[test]
@@ -701,25 +703,25 @@ mod tests {
         };
         // No senior pilot: a commander, then leaders up to three.
         let mut p = with(&[1, 0, 0, 2]);
-        assert_eq!(replacement_rank(&p, true, true, false), 5);
+        assert_eq!(replacement_rank(&p, true, false, false), 5);
         p.push(Pilot {
             rank: 5,
             ..Default::default()
         });
-        assert_eq!(replacement_rank(&p, false, true, false), 4);
+        assert_eq!(replacement_rank(&p, false, false, false), 4);
         p.extend(with(&[4]));
-        assert_eq!(replacement_rank(&p, false, true, false), 4);
+        assert_eq!(replacement_rank(&p, false, false, false), 4);
         p.extend(with(&[4]));
-        assert_eq!(replacement_rank(&p, false, true, false), 0);
-        // Historical ranks (and other ladders) count ranks 2 up as leaders, 3 up as senior.
+        assert_eq!(replacement_rank(&p, false, false, false), 0);
+        // Historical ranks (and Pacific campaigns) count ranks 2 up as leaders, 3 up as senior.
         let p = with(&[2, 2, 2, 0]);
-        assert_eq!(replacement_rank(&p, true, true, true), 5);
-        assert_eq!(replacement_rank(&p, false, true, true), 0);
-        assert_eq!(replacement_rank(&p, false, true, false), 4);
+        assert_eq!(replacement_rank(&p, true, false, true), 5);
+        assert_eq!(replacement_rank(&p, false, false, true), 0);
+        assert_eq!(replacement_rank(&p, false, false, false), 4);
         // The player as the only rank-4 pilot does not count as the squadron's senior.
         let p = with(&[4, 3, 3, 3]);
-        assert_eq!(replacement_rank(&p, true, true, false), 5);
-        assert_eq!(replacement_rank(&p, true, true, true), 0);
+        assert_eq!(replacement_rank(&p, true, false, false), 5);
+        assert_eq!(replacement_rank(&p, true, false, true), 0);
     }
 
     #[test]
@@ -739,7 +741,7 @@ mod tests {
             &r,
             &mut rng,
             true,
-            true,
+            false,
             "ru",
             true,
         );

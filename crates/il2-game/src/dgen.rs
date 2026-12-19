@@ -778,6 +778,15 @@ struct PacRule {
 
 /// DGen's rule for `o{Us|Jp}{Action}{Target}` (`docs/behavior/campaign.md`, "Pacific
 /// operations"); `None` for other names.
+/// Whether a campaign follows DGen's Pacific rules (its rank ladder, no condensing): the
+/// theater's operations are Pacific ones, or the country is one DGen always treats so.
+pub fn pacific_campaign(t: &Theater, country: &str) -> bool {
+    const ALWAYS: [&str; 7] = ["ja", "rn", "un", "um", "in", "du", "rz"];
+    let cc = country.to_ascii_lowercase();
+    ALWAYS.iter().any(|c| cc.starts_with(c))
+        || t.ops.iter().any(|o| pacific_rule(&o.name).is_some())
+}
+
 fn pacific_rule(name: &str) -> Option<PacRule> {
     let rest = name.strip_prefix('o')?;
     let (side, rest) = if let Some(r) = rest.strip_prefix("Us") {

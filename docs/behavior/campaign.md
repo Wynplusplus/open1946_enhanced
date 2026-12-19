@@ -591,15 +591,17 @@ The rest is DGen's (`DGen.exe`):
 - Promotions follow, at most one rank each. Merit = ground kills / 3 (whole) + 3 × aircraft
   kills + sorties. A pilot is due one past merit 15, 50, 100, 200, 300 and 400 for ranks 0
   to 5.
-- Promotion needs room above, counted over the active pilots per rank. For the Soviet and
-  German ladders the room is there when any of these holds:
+- Promotion needs room above, counted over the active pilots per rank. Outside Pacific
+  campaigns the room is there when any of these holds:
   - rank < 2;
   - rank < 3 and fewer than 4 of rank 3;
   - rank < 4 and fewer than 3 of rank 4;
   - rank < 5 and fewer than 2 of rank 5;
   - rank < 6 and none of rank 6.
 
-  For other countries:
+  In Pacific campaigns (DGen's flag: the country is Japan, the US Navy or Marines, the Royal
+  Navy, the Dutch, India or New Zealand, or the theater is a Pacific one; OpenIL2 takes a
+  theater with Pacific operations):
   - rank < 1;
   - rank < 2 and fewer than 4 of rank 2;
   - rank < 3 and none of rank 3;
@@ -609,11 +611,11 @@ The rest is DGen's (`DGen.exe`):
 - Replacements fill the squadron to 16 one at a time, the ranks counted again over all its
   pilots (the player too) before each:
   - Once, when the squadron lacks a senior pilot, a rank-5 commander. With `HistoricalRanks`,
-    or outside the Soviet and German ladders, it lacks one with nobody of ranks 3–6. Otherwise
+    or in a Pacific campaign, it lacks one with nobody of ranks 3–6. Otherwise
     with nobody of ranks 4–6, or when the player is the only one, at rank 5 of ranks 5–6 or at
     rank 4 of ranks 4–6.
   - Then rank 4 while there are fewer than three leaders: ranks 2–6 with `HistoricalRanks` or
-    outside the Soviet and German ladders, ranks 3–6 otherwise.
+    in a Pacific campaign, ranks 3–6 otherwise.
   - Then rank 0.
 
   DGen first looks for each of these in `archive.dat` among the pilots back from hospital

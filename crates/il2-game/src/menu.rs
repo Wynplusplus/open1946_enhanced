@@ -6151,7 +6151,14 @@ impl Menu {
             None => true,
         };
         let cc = country.to_ascii_lowercase();
-        let ru_de = cc.starts_with("ru") || cc.starts_with("de");
+        // DGen's promotion and replacement limits: one ladder for Pacific campaigns, one for
+        // the rest.
+        let pacific = match &self.dynamic.loaded {
+            Some(t) => crate::dgen::pacific_campaign(t, &cc),
+            None => crate::dgen::load(&self.root, &theater)
+                .is_ok_and(|t| crate::dgen::pacific_campaign(&t, &cc)),
+        };
+
         // The player's history before the flight (what it adds goes to the logbook).
         let had = self.dynamic.roster.first().map_or(0, |p| p.events.len());
         let player = self
@@ -6166,7 +6173,7 @@ impl Menu {
             &rec,
             &mut rng,
             fighter,
-            ru_de,
+            pacific,
             &cc[..cc.len().min(2)],
             crate::dgen::Options::read(&self.root).historical_ranks,
         );
