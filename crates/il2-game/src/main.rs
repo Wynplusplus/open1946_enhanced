@@ -40,6 +40,7 @@ mod mouse_aim;
 mod net;
 mod net_actors;
 mod net_client;
+mod net_coop;
 mod net_server;
 mod ntrk_play;
 mod objectives;
@@ -155,6 +156,10 @@ struct Args {
     /// Co-op client: the place chosen in the lobby (`<flight>,<place>`), asked of the host.
     #[arg(long)]
     coop_place: Option<String>,
+    /// Co-op host over the original protocol: start this many seconds after launch instead
+    /// of on Enter (tests).
+    #[arg(long)]
+    coop_start: Option<f64>,
     /// Hosting over the original protocol: the server's name shown to clients (default: the
     /// host's callsign) and its player limit, 2–32 (the hosting pilot counts).
     #[arg(long)]
@@ -1808,6 +1813,9 @@ struct Game {
     remote_houses: std::collections::HashSet<usize>,
     /// Leave after this many seconds (automated runs).
     quit_after: Option<f64>,
+    /// When the game started (wall clock), and the co-op host's automatic start (s after it).
+    launched: Instant,
+    coop_start: Option<f64>,
     objectives: objectives::Tracker,
     dl_axes: [Option<f64>; 3],
     dl_fire: [bool; 4],
@@ -4910,6 +4918,30 @@ impl Game {
     /// Multiplayer: messages in (damage to us, others' rounds, news), our state out.
     fn net_step(&mut self) {
         let Some(net) = self.net.as_mut() else { return };
+        // Tests (`IL2_COOP_HIT=n,t`, a co-op client): at t s we hit the host's AI aircraft n
+        // with enough on its left wing to tear it off.
+        if let Some((n, t)) = std::env::var("IL2_COOP_HIT").ok().and_then(|v| {
+            let (n, t) = v.split_once(',')?;
+            Some((n.parse::<usize>().ok()?, t.parse::<f64>().ok()?))
+        }) {
+            static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if self.clock >= t && !DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                eprintln!("test: hitting the host's aircraft {n}");
+                for _ in 0..6 {
+                    net.coop_damage(1 + n, "WingLOut_D0", 4);
+                }
+            }
+        }
+        // Co-op host over the original protocol: `--coop-start` starts by itself.
+        if let Some(s) = self.coop_start {
+            if !net.coop_running()
+                && net.original_role() == Some(true)
+                && self.launched.elapsed().as_secs_f64() >= s
+            {
+                self.coop_start = None;
+                net.coop_ready();
+            }
+        }
         // Tests (`IL2_NET_KILL_HOUSE=n,t`): at t s we destroy mission house n.
         if let Some((n, t)) = std::env::var("IL2_NET_KILL_HOUSE").ok().and_then(|v| {
             let (n, t) = v.split_once(',')?;
@@ -5006,6 +5038,16 @@ impl Game {
                     if let Some(t) = self.traffic.as_mut() {
                         net.coop_free(id);
                         t.coop_left(id);
+                    }
+                }
+                net::Event::AiCut(n, part) => {
+                    if let Some(p) = self.traffic.as_mut().and_then(|t| t.planes.get_mut(n)) {
+                        p.airframe.cut_part(&mut p.sim, part);
+                    }
+                }
+                net::Event::AiDead(n, _by) => {
+                    if let Some(p) = self.traffic.as_mut().and_then(|t| t.planes.get_mut(n)) {
+                        p.sim.structure.destroyed = true;
                     }
                 }
                 net::Event::AiDamage(who, n, chunk, levels) => {
@@ -5140,6 +5182,28 @@ impl Game {
                     t.coop_pose(r.id, r.sim.pos, r.sim.ori, r.sim.vel);
                 }
                 net.coop_send(&t.coop_states());
+                // Over the original protocol: parts torn off and deaths of the AI aircraft.
+                let own = net.own_ref();
+                let news: Vec<(u32, u64, bool, u32)> = t
+                    .planes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.human.is_none())
+                    .map(|(n, p)| {
+                        let by = match p.damagers[0] {
+                            Some(0) => own as u32,
+                            Some(o) if o >= traffic::REMOTE => (o - traffic::REMOTE) as u32,
+                            _ => 0,
+                        };
+                        (
+                            1 + n as u32,
+                            p.sim.structure.ops(),
+                            p.sim.structure.destroyed,
+                            by,
+                        )
+                    })
+                    .collect();
+                net.coop_news(&news);
             }
         }
     }
@@ -5154,7 +5218,9 @@ impl Game {
         }
         let Some(view) = net.coop_view() else { return };
         let ids: Vec<u32> = view.iter().map(|s| s.id).collect();
-        t.coop_present(&ids);
+        if net.coop_lists_all() {
+            t.coop_present(&ids);
+        }
         if std::env::var_os("IL2_TRACE").is_some() && (self.clock * 2.0).fract() < dt * 2.0 {
             eprintln!(
                 "co-op: {} host aircraft shown, first at {:.0?}",
@@ -6953,6 +7019,12 @@ impl Game {
         } else {
             dt
         };
+        // Co-op over the original protocol: time stands until the mission starts for all.
+        let dt = if self.net.as_ref().is_some_and(|n| !n.coop_running()) {
+            0.0
+        } else {
+            dt
+        };
         self.last = now;
         self.update_inputs(dt);
         self.refill();
@@ -8279,6 +8351,34 @@ impl Game {
             self.hud
                 .overload(w, h, self.sim.gload.save_deep as f32, hurt);
         }
+        // Co-op over the original protocol, before the start: the pilots and their places.
+        if let Some(n) = self.net.as_ref().filter(|n| !n.coop_running()) {
+            let (lobby, left) = n.coop_lobby();
+            let host = n.original_role() == Some(true);
+            let mut lines = vec![match (left, host) {
+                (Some(ms), _) => format!("The mission starts in {:.0} s", ms as f64 / 1000.0),
+                (None, true) => "Co-op: waiting for pilots. Enter starts the mission.".to_owned(),
+                (None, false) => "Co-op: waiting for the server to start the mission".to_owned(),
+            }];
+            for (who, place, ready) in &lobby {
+                lines.push(format!(
+                    "{who}: {}{}",
+                    place.as_ref().map_or("no place".to_owned(), |p| format!(
+                        "{} ({})",
+                        p.aircraft(),
+                        p.class.trim_start_matches("air.")
+                    )),
+                    if *ready { ", ready" } else { "" }
+                ));
+            }
+            let lh = self.hud.line_height();
+            let y0 = h * 0.3;
+            for (i, l) in lines.iter().enumerate() {
+                let x = (w - self.hud.text_width(l)) / 2.0;
+                self.hud
+                    .text(x, y0 + i as f32 * lh * 1.3, l, [1.0, 1.0, 0.6, 1.0]);
+            }
+        }
         if self.paused {
             let c = self
                 .cursor
@@ -8567,6 +8667,22 @@ impl ApplicationHandler for Game {
                     if let Some(t) = &event.text {
                         self.settings_input.typed.push_str(t);
                     }
+                }
+            }
+            // Co-op over the original protocol, waiting for the start: Enter starts (the host).
+            WindowEvent::KeyboardInput { event, .. }
+                if self
+                    .net
+                    .as_ref()
+                    .is_some_and(|n| !n.coop_running() && n.original_role() == Some(true))
+                    && event.state == ElementState::Pressed
+                    && matches!(
+                        event.physical_key,
+                        PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter)
+                    ) =>
+            {
+                if let Some(n) = self.net.as_mut() {
+                    n.coop_ready();
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if self.paused => {
@@ -9439,6 +9555,50 @@ fn main() {
                 if let Some(name) = &args.net_name {
                     n.set_net_name(name);
                 }
+                // Co-op: a place from the lobby (`--coop-place wing,n`, else the first pilot's
+                // place the server gives us), its aircraft ours.
+                if n.original_coop() {
+                    let text = std::fs::read_to_string(&path).unwrap_or_default();
+                    let places = net_coop::places(&vfs, &fms, &text);
+                    let want = args.coop_place.as_deref().and_then(|p| {
+                        let (w, k) = p.rsplit_once(',')?;
+                        let k: usize = k.trim().parse().ok()?;
+                        places
+                            .iter()
+                            .position(|x| x.wing == w && x.plane == k && x.cockpit == 0)
+                    });
+                    let candidates: Vec<usize> = want
+                        .into_iter()
+                        .chain((0..places.len()).filter(|&i| places[i].cockpit == 0))
+                        .collect();
+                    let mut got = None;
+                    for p in candidates {
+                        n.coop_request(Some(p));
+                        let t0 = std::time::Instant::now();
+                        let answer = loop {
+                            if let Some(a) = n.coop_given() {
+                                break a;
+                            }
+                            if t0.elapsed().as_secs() > 5 {
+                                break None;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        };
+                        if answer == Some(p) {
+                            got = Some(p);
+                            break;
+                        }
+                    }
+                    let place = got
+                        .and_then(|p| places.get(p).cloned())
+                        .unwrap_or_else(|| fail("co-op: no free place"));
+                    eprintln!("net: co-op place {} ({})", place.aircraft(), place.class);
+                    n.set_coop_name(&place.aircraft(), &place.class, place.army);
+                    args.coop_wing = Some(place.wing.clone());
+                    args.coop_slot = Some(place.plane);
+                    args.aircraft = place.class.clone();
+                    args.army = place.army;
+                }
                 net_conn = Some(n);
             }
             // An OpenIL2 host on its own protocol (co-op): join that way.
@@ -9484,7 +9644,7 @@ fn main() {
             .map(|d| crate::net_server::is_dogfight(&String::from_utf8_lossy(&d)))
             .unwrap_or(false)
     });
-    if let (Some(port), true) = (args.host, dogfight) {
+    if let (Some(port), true) = (args.host, dogfight || args.original) {
         let path = args.mission.clone().unwrap_or_default();
         let under = path.strip_prefix("Missions/").unwrap_or(&path);
         let loadout = args.loadout.clone().unwrap_or_else(|| "default".into());
@@ -9504,6 +9664,33 @@ fn main() {
         .unwrap_or_else(|e| fail(e));
         if let Some(name) = &args.net_name {
             n.set_net_name(name);
+        }
+        // Co-op over the original protocol: the lobby's places, ours the mission's player (or
+        // `--coop-wing`/`--coop-num`).
+        if !dogfight {
+            let text = vfs
+                .read(&path)
+                .map(|d| String::from_utf8_lossy(&d).into_owned())
+                .unwrap_or_default();
+            let places = net_coop::places(&vfs, &fms, &text);
+            let m = il2_formats::mission::Mission::parse(text.as_bytes());
+            let wing = args
+                .coop_wing
+                .clone()
+                .or(m.player_wing.clone())
+                .or_else(|| places.first().map(|p| p.wing.clone()));
+            let num = args.coop_num.unwrap_or(m.player_num as usize);
+            let own = places
+                .iter()
+                .position(|p| Some(&p.wing) == wing.as_ref() && p.plane == num && p.cockpit == 0);
+            if let Some(p) = own.and_then(|i| places.get(i)) {
+                n.set_coop_name(&p.aircraft(), &p.class, p.army);
+                args.aircraft = p.class.clone();
+                args.army = p.army;
+                args.coop_wing = Some(p.wing.clone());
+                args.coop_num = Some(p.plane);
+            }
+            n.coop_setup(places, own);
         }
         net_conn = Some(n);
     } else if let Some(port) = args.host {
@@ -9863,6 +10050,11 @@ fn main() {
     let original_mp = net_conn
         .as_ref()
         .is_some_and(|n| n.original_role().is_some());
+    // Co-op hosted over the original protocol: the host's columns move and its guns fire, as
+    // in single play (clients see the columns where the mission puts them).
+    let original_coop_host = net_conn
+        .as_ref()
+        .is_some_and(|n| n.original_coop() && n.original_role() == Some(true));
     let mut columns = mission
         .as_ref()
         .filter(|m| {
@@ -9877,7 +10069,7 @@ fn main() {
                 &field,
                 &objects::season(&vfs, &args.map),
             );
-            if original_mp {
+            if original_mp && !original_coop_host {
                 g.statics_only();
             }
             g
@@ -9888,20 +10080,12 @@ fn main() {
             g.no_respawn();
         }
     }
-    // Over the original protocol: the houses, statics and guns shared with the other machines.
-    if let (Some(n), Some(path)) = (net_conn.as_mut(), args.mission.as_ref()) {
-        if n.original_role().is_some() {
-            if let Some(d) = vfs.read(path).ok().or_else(|| std::fs::read(path).ok()) {
-                n.bind_ground(&vfs, &String::from_utf8_lossy(&d), columns.as_ref(), &field);
-            }
-        }
-    }
     let units_in_ground = columns.is_some();
     let mut batteries = Vec::new();
     // Co-op clients: the host's guns do the shooting.
     if let Some(g) = columns
         .as_ref()
-        .filter(|_| args.coop_slot.is_none() && !original_mp)
+        .filter(|_| args.coop_slot.is_none() && (!original_mp || original_coop_host))
     {
         batteries = flak::batteries(&vfs, &fms, g);
         let n = batteries.len();
@@ -10083,6 +10267,23 @@ fn main() {
         t
     };
     world::set_water(&mut field, &terrain.types, &terrain.water);
+    // Over the original protocol: the houses, statics and guns (with the water known: seaplane bases take no id) shared with the other machines.
+    if let (Some(n), Some(path)) = (net_conn.as_mut(), args.mission.as_ref()) {
+        if n.original_role().is_some() {
+            if let Some(d) = vfs.read(path).ok().or_else(|| std::fs::read(path).ok()) {
+                n.bind_ground(&vfs, &String::from_utf8_lossy(&d), columns.as_ref(), &field);
+            }
+        }
+    }
+    // Co-op over the original protocol: the mission's aircraft paired with ours by name.
+    if let (Some(n), Some(t)) = (net_conn.as_mut(), traffic.as_ref()) {
+        if n.original_coop() {
+            n.coop_bind(|name| {
+                let (w, k) = name.split_at(name.len().checked_sub(1)?);
+                t.coop_place_index(w, k.parse().ok()?).map(|i| 1 + i as u32)
+            });
+        }
+    }
     let t0 = Instant::now();
     let map_objects = {
         let statics_ini = objects::statics_ini(&vfs).unwrap_or_else(|e| fail(e));
@@ -10877,6 +11078,8 @@ fn main() {
         },
         capture_prefix: args.capture_prefix.clone(),
         quit_after: args.quit_after,
+        launched: Instant::now(),
+        coop_start: args.coop_start,
         objectives: objectives::Tracker::new(
             mission
                 .as_ref()

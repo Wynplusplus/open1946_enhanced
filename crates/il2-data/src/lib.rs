@@ -321,6 +321,74 @@ impl<'a> Classes<'a> {
             .collect()
     }
 
+    /// Every cockpit of an aircraft class in its `cockpitClass` order, whether or not its
+    /// hierarchy loads: its kind and its crew place (`astatePilotIndx`, default 0). `None` when
+    /// the class names no cockpits; a single cockpit (not a list) gives `Some` of one seat.
+    pub fn seats(&self, class: &str) -> Option<Vec<(CockpitKind, i32)>> {
+        let full = if class.starts_with("com.") {
+            class.to_owned()
+        } else {
+            format!("com.maddox.il2.objects.{class}")
+        };
+        let names: Vec<String> = self
+            .chain(&full)
+            .iter()
+            .map(|c| c.this_class.replace('/', "."))
+            .collect();
+        let list: Vec<String> =
+            names
+                .iter()
+                .find_map(|n| match self.class_properties(n).get("cockpitClass")? {
+                    anim::Value::Str(s) => Some(vec![s.clone()]),
+                    anim::Value::List(l) => Some(
+                        l.iter()
+                            .filter_map(|v| match v {
+                                anim::Value::Str(s) => Some(s.clone()),
+                                _ => None,
+                            })
+                            .collect(),
+                    ),
+                    _ => None,
+                })?;
+        Some(
+            list.into_iter()
+                .map(|cockpit| {
+                    let cockpit = cockpit.replace('/', ".");
+                    let chain = self.chain(&cockpit);
+                    let supers: Vec<String> = chain
+                        .iter()
+                        .map(|c| c.this_class.rsplit('/').next().unwrap_or("").to_owned())
+                        .collect();
+                    let has = |n: &str| supers.iter().any(|s| s == n);
+                    let kind = if has("CockpitBombardier") {
+                        CockpitKind::Bombardier
+                    } else if has("CockpitCopilot") {
+                        CockpitKind::Copilot
+                    } else if has("CockpitGunner") {
+                        CockpitKind::Gunner
+                    } else if has("CockpitPilot") {
+                        CockpitKind::Pilot
+                    } else {
+                        CockpitKind::Other
+                    };
+                    let index = chain
+                        .iter()
+                        .find_map(|c| {
+                            match self
+                                .class_properties(&c.this_class.replace('/', "."))
+                                .get("astatePilotIndx")?
+                            {
+                                anim::Value::Num(n) => Some(*n as i32),
+                                _ => None,
+                            }
+                        })
+                        .unwrap_or(0);
+                    (kind, index)
+                })
+                .collect(),
+        )
+    }
+
     /// The pilot's cockpit of an aircraft class: the cockpit class and its hierarchy (`.him`).
     pub fn cockpit(&self, class: &str) -> Option<(String, String)> {
         let full = if class.starts_with("com.") {

@@ -79,6 +79,15 @@ pub struct Client {
     actor_msgs: Vec<(u16, Vec<u8>)>,
     bound: bool,
     houses_id: Option<u16>,
+    /// Co-op (`docs/network/coop.md`): the server says so; its parameters object; the place
+    /// the server gave us (once it answered); the start's stamp and time, and whether `5` came.
+    coop: bool,
+    params_obj: Option<u16>,
+    coop_place: Option<Option<usize>>,
+    sync_stamp: Option<u8>,
+    start_at: Option<u64>,
+    go: bool,
+    started: bool,
 }
 
 impl Client {
@@ -190,6 +199,13 @@ impl Client {
             actor_msgs: Vec::new(),
             bound: false,
             houses_id: None,
+            coop: false,
+            params_obj: None,
+            coop_place: None,
+            sync_stamp: None,
+            start_at: None,
+            go: false,
+            started: false,
         };
         say!(
             c,
@@ -256,6 +272,13 @@ impl Client {
                     if let Some(update) = il2_formats::ntrk_play::NetUpdate::parse(&f.body) {
                         self.events.push(GameEvent::Update { gid: id, update });
                     }
+                } else if f.obj & 0x8000 != 0 && self.actor_set.contains(&id) {
+                    // Co-op: the server's AI aircraft (mission actors) as they fly.
+                    if let Some(update) = il2_formats::ntrk_play::NetUpdate::parse(&f.body) {
+                        self.events.push(GameEvent::AiUpdate { actor: id, update });
+                    }
+                } else if f.obj & 0x8000 != 0 && Some(id) == self.params_obj {
+                    self.params_msg(&f.body);
                 }
             }
             Incoming::Guaranteed(m) => self.guaranteed(m),
@@ -300,6 +323,13 @@ impl Client {
                     self.mission_msg(&m.body);
                 } else if Some(id) == self.chat_obj {
                     self.chat(&m.body);
+                } else if Some(id) == self.params_obj {
+                    self.params_msg(&m.body);
+                } else if self.users.contains_key(&id)
+                    && matches!(m.body.first(), Some(&(14 | 16)))
+                    && m.body.len() >= 3
+                {
+                    self.lobby_msg(&m.body);
                 } else if self.aircraft.contains_key(&id) {
                     self.events.push(GameEvent::Remote {
                         gid: id,
@@ -403,6 +433,11 @@ impl Client {
                     say!(self, "ground object {id} already destroyed");
                     self.events.push(GameEvent::GroundDead { id, by: 0 });
                 }
+                // Co-op: the server's AI aircraft's news (cuts, explosion, death).
+                Some(_) if self.coop => {
+                    say!(self, "mission aircraft {id}: {}", hex(&body));
+                    self.events.push(GameEvent::AiNews { actor: id, body });
+                }
                 _ => {}
             }
         }
@@ -460,6 +495,71 @@ impl Client {
         }
     }
 
+    /// Co-op lobby news from the server's user: a user's place (`14`: place, the user) or a user
+    /// ready (`16`: the user). Ours is the reference to our own user (unflagged).
+    fn lobby_msg(&mut self, b: &[u8]) {
+        let n = b.len();
+        let r = u16::from_be_bytes([b[n - 2], b[n - 1]]);
+        let ours = r & 0x8000 == 0 && r == USER_ID;
+        let who = if ours {
+            self.name.clone()
+        } else {
+            self.users.get(&(r & 0x7fff)).cloned().unwrap_or_default()
+        };
+        match b[0] {
+            14 => {
+                let p = (b[1] != 255).then_some(b[1] as usize);
+                say!(self, "co-op: {who} has place {p:?}");
+                if ours {
+                    self.coop_place = Some(p);
+                }
+                self.events.push(GameEvent::CoopPlace { who, place: p });
+            }
+            _ => {
+                say!(self, "co-op: {who} is ready");
+                self.events.push(GameEvent::CoopReady { who });
+            }
+        }
+    }
+
+    /// The server parameters' start messages: enter (`1`), the start's stamp and time (`3`),
+    /// the start set (`5`).
+    fn params_msg(&mut self, b: &[u8]) {
+        let Some(obj) = self.params_obj else { return };
+        let answer = |stamp: Option<u8>, ch: &mut Channel| {
+            let mut body = match stamp {
+                None => vec![2],
+                Some(s) => vec![4, s],
+            };
+            body.extend_from_slice(&(USER_ID | 0x8000).to_be_bytes());
+            ch.send_guaranteed(obj, body);
+        };
+        match b.first() {
+            Some(1) if b.len() >= 2 => {
+                say!(self, "co-op: entering (stamp {})", b[1]);
+                self.sync_stamp = Some(b[1]);
+                answer(None, &mut self.ch);
+            }
+            Some(3) if b.len() >= 6 => {
+                let ms = i32::from_be_bytes([b[2], b[3], b[4], b[5]]).max(0) as u64;
+                let at = self.ms() + ms;
+                if self.sync_stamp != Some(b[1]) {
+                    say!(self, "co-op: stamp {}, start in {ms} ms", b[1]);
+                    answer(Some(b[1]), &mut self.ch);
+                    self.sync_stamp = Some(b[1]);
+                    self.start_at = Some(at);
+                } else if self.start_at.is_none_or(|t| at < t) {
+                    self.start_at = Some(at);
+                }
+            }
+            Some(5) => {
+                say!(self, "co-op: the start is set");
+                self.go = true;
+            }
+            _ => {}
+        }
+    }
+
     fn spawn(&mut self, s: Spawn) {
         let c = s.class;
         if c == class_id(NET_CONTROL) {
@@ -477,6 +577,13 @@ impl Client {
                 self.users.insert(s.id, u.name);
             }
         } else if c == class_id(NET_SERVER_PARAMS) {
+            self.params_obj = Some(s.id);
+            if let Some(p) = il2_net::objects::ServerParams::parse(&s.data) {
+                self.coop = p.flags & 7 == 1;
+                if self.coop {
+                    say!(self, "the server plays co-op");
+                }
+            }
             if !self.ready_sent {
                 self.ch.send_guaranteed(USER_ID | 0x8000, vec![1]);
                 self.ready_sent = true;
@@ -693,6 +800,29 @@ impl Link for Client {
     }
     fn poll(&mut self) {
         self.poll_net();
+        if self.go && !self.started && self.start_at.is_none_or(|t| self.ms() >= t) {
+            say!(self, "co-op: the mission starts");
+            self.started = true;
+        }
+    }
+    fn coop(&self) -> bool {
+        self.coop
+    }
+    fn coop_request(&mut self, place: Option<usize>) {
+        self.coop_place = None;
+        self.ch.send_guaranteed(
+            USER_ID | 0x8000,
+            vec![13, place.map_or(255, |p| p.min(254) as u8)],
+        );
+    }
+    fn coop_place(&self) -> Option<Option<usize>> {
+        self.coop_place
+    }
+    fn coop_ready(&mut self) {
+        self.ch.send_guaranteed(USER_ID | 0x8000, vec![15]);
+    }
+    fn coop_running(&self) -> bool {
+        !self.coop || self.started
     }
 
     fn take_events(&mut self) -> Vec<GameEvent> {

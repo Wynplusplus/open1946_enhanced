@@ -131,6 +131,25 @@ pub enum GameEvent {
         b: u16,
         bytes: Vec<u8>,
     },
+    /// Co-op: a mission aircraft's state from the server (`actor`: its actor id).
+    AiUpdate {
+        actor: u16,
+        update: il2_formats::ntrk_play::NetUpdate,
+    },
+    /// Co-op: a user's place (none: freed), a user ready.
+    CoopPlace {
+        who: String,
+        place: Option<usize>,
+    },
+    CoopReady {
+        who: String,
+    },
+    /// Co-op: news of a mission aircraft from the server (a client), or a message to one from a
+    /// client (the server: hits), references in our numbering.
+    AiNews {
+        actor: u16,
+        body: Vec<u8>,
+    },
 }
 
 /// The owner of the game's own objects in the relay.
@@ -284,6 +303,22 @@ pub struct Server {
     fingers: FingerTables,
     start: Instant,
     pub log: bool,
+    /// Co-op (`docs/network/coop.md`): the places, ours, the clients' places and readiness, and
+    /// the start.
+    coop: Option<CoopState>,
+    /// The mission's aircraft (wing aircraft) by actor id: their names (`r01000`).
+    wing_aircraft: HashMap<u16, String>,
+}
+
+/// The server's co-op lobby and start.
+struct CoopState {
+    places: Vec<crate::net_coop::CoopPlace>,
+    own: Option<usize>,
+    own_ready: bool,
+    taken: HashMap<ClientId, usize>,
+    ready: std::collections::HashSet<ClientId>,
+    sync: crate::net_coop::StartSync,
+    next_tell: u64,
 }
 
 /// Prints a line with the server's clock.
@@ -345,6 +380,13 @@ impl Server {
             .zip(&actor_ids)
             .find(|(e, _)| matches!(e, crate::net_actors::Entry::Houses))
             .map(|(_, &id)| id);
+        let wing_aircraft: HashMap<u16, String> = plan
+            .iter()
+            .zip(&actor_ids)
+            .filter(|(e, _)| matches!(e, crate::net_actors::Entry::Aircraft))
+            .map(|(_, &id)| id)
+            .zip(crate::net_actors::wing_aircraft(&text))
+            .collect();
         let born = born_places(&file);
         let m = il2_formats::mission::Mission::parse(text.as_bytes());
         let spots = crate::net_actors::first_static(vfs, &format!("maps/{}", m.map))
@@ -399,7 +441,276 @@ impl Server {
                 .unwrap_or_default(),
             start: Instant::now(),
             log: true,
+            coop: None,
+            wing_aircraft,
         })
+    }
+
+    /// Hosts the mission as co-op: the lobby's places and ours (the server's pilot).
+    pub fn set_coop(&mut self, places: Vec<crate::net_coop::CoopPlace>, own: Option<usize>) {
+        say!(self, "co-op: {} places, ours {own:?}", places.len());
+        self.coop = Some(CoopState {
+            places,
+            own,
+            own_ready: false,
+            taken: HashMap::new(),
+            ready: Default::default(),
+            sync: Default::default(),
+            next_tell: 0,
+        });
+    }
+
+    /// Co-op: the lobby as the game shows it: each pilot (ours first), its place and whether
+    /// it is ready.
+    pub fn coop_lobby(&self) -> Vec<(String, Option<crate::net_coop::CoopPlace>, bool)> {
+        let Some(c) = &self.coop else {
+            return Vec::new();
+        };
+        let mut out = vec![(
+            self.name.clone(),
+            c.own.and_then(|p| c.places.get(p).cloned()),
+            true,
+        )];
+        for cl in &self.clients {
+            if let Some((_, name)) = &cl.user {
+                out.push((
+                    name.clone(),
+                    c.taken.get(&cl.id).and_then(|&p| c.places.get(p).cloned()),
+                    c.ready.contains(&cl.id),
+                ));
+            }
+        }
+        out
+    }
+
+    /// Co-op: whether the mission is running (always, outside co-op).
+    pub fn coop_running(&self) -> bool {
+        self.coop
+            .as_ref()
+            .is_none_or(|c| c.sync.phase == crate::net_coop::Phase::Running)
+    }
+
+    /// Co-op: the milliseconds left to the start once it is set.
+    pub fn coop_countdown(&self) -> Option<u64> {
+        let now = self.ms();
+        match self.coop.as_ref()?.sync.phase {
+            crate::net_coop::Phase::Sync { start, .. }
+            | crate::net_coop::Phase::Starting { at: start } => Some(start.saturating_sub(now)),
+            _ => None,
+        }
+    }
+
+    /// Co-op: our pilot presses Fly. New pilots are refused from now on; `1` goes out.
+    pub fn coop_start(&mut self) {
+        let now = self.ms();
+        let users = self.coop_users();
+        let Some(c) = self.coop.as_mut() else { return };
+        c.own_ready = true;
+        self.listener.accepting = false;
+        match c.sync.begin(now, &users) {
+            Some(stamp) => {
+                say!(self, "co-op: starting (stamp {stamp})");
+                for cl in self.clients.iter_mut().filter(|c| c.user.is_some()) {
+                    cl.ch.send_guaranteed(ID_PARAMS | 0x8000, vec![1, stamp]);
+                }
+            }
+            None => {
+                say!(self, "co-op: started (no pilots waiting)");
+            }
+        }
+    }
+
+    /// The clients with users (`NetEnv.hosts()`).
+    fn coop_users(&self) -> Vec<u32> {
+        self.clients
+            .iter()
+            .filter(|c| c.user.is_some())
+            .map(|c| c.id)
+            .collect()
+    }
+
+    /// A step of the co-op start.
+    fn coop_step(&mut self) {
+        let now = self.ms();
+        let users = self.coop_users();
+        let Some(c) = self.coop.as_mut() else { return };
+        let out = c.sync.step(now, &users);
+        let tell = out.tell.filter(|_| {
+            let due = now >= c.next_tell;
+            if due {
+                c.next_tell = now + 50;
+            }
+            due
+        });
+        self.coop_out(out.drop, out.go, tell, out.started);
+    }
+
+    fn coop_out(&mut self, drop: Vec<u32>, go: bool, tell: Option<(u8, i32)>, started: bool) {
+        for id in drop {
+            say!(self, "co-op: client {id} never answered the start");
+            if let Some(i) = self.index(id) {
+                self.clients[i].ch.send_guaranteed(
+                    il2_net::channel::OBJ_CONTROL,
+                    il2_net::channel::Control::Close(Some("kicked".into())).encode(),
+                );
+            }
+            self.drop_client(id);
+        }
+        if let Some((stamp, ms)) = tell {
+            let mut body = vec![3, stamp];
+            body.extend_from_slice(&ms.to_be_bytes());
+            for cl in self.clients.iter_mut().filter(|c| c.user.is_some()) {
+                cl.ch.send_filtered(ID_PARAMS | 0x8000, None, body.clone());
+            }
+        }
+        if go {
+            say!(self, "co-op: the start is set");
+            for cl in self.clients.iter_mut().filter(|c| c.user.is_some()) {
+                cl.ch.send_guaranteed(ID_PARAMS | 0x8000, vec![5]);
+            }
+        }
+        if started {
+            say!(self, "co-op: the mission starts");
+        }
+    }
+
+    /// A message to our server parameters: a user entering (`2`) or answering a stamp (`4`).
+    fn params_message(&mut self, cid: ClientId, m: &Msg) {
+        let now = self.ms();
+        let users = self.coop_users();
+        let Some(c) = self.coop.as_mut() else { return };
+        let out = match m.body.first() {
+            Some(2) => c.sync.answer(cid, None, now, &users),
+            Some(4) if m.body.len() >= 2 => c.sync.answer(cid, Some(m.body[1]), now, &users),
+            _ => return,
+        };
+        say!(
+            self,
+            "co-op: client {cid} answers {:?}",
+            &m.body[..2.min(m.body.len())]
+        );
+        self.coop_out(out.drop, out.go, None, out.started);
+    }
+
+    /// `14` to every client: user `g` (global id; ours `ID_USER`) has place `p`.
+    fn coop_tell_place(&mut self, g: u16, p: Option<usize>) {
+        let to: Vec<ClientId> = self
+            .clients
+            .iter()
+            .filter(|c| c.user.is_some())
+            .map(|c| c.id)
+            .collect();
+        for to in to {
+            let r = if g == ID_USER {
+                ID_USER | 0x8000
+            } else {
+                self.relay.local(to, g)
+            };
+            let mut body = vec![14, p.map_or(255, |p| p as u8)];
+            body.extend_from_slice(&r.to_be_bytes());
+            if let Some(i) = self.index(to) {
+                self.clients[i].ch.send_guaranteed(ID_USER | 0x8000, body);
+            }
+        }
+    }
+
+    /// `16` to every client: user `g` is ready.
+    fn coop_tell_ready(&mut self, g: u16) {
+        let to: Vec<ClientId> = self
+            .clients
+            .iter()
+            .filter(|c| c.user.is_some())
+            .map(|c| c.id)
+            .collect();
+        for to in to {
+            let r = if g == ID_USER {
+                ID_USER | 0x8000
+            } else {
+                self.relay.local(to, g)
+            };
+            let mut body = vec![16];
+            body.extend_from_slice(&r.to_be_bytes());
+            if let Some(i) = self.index(to) {
+                self.clients[i].ch.send_guaranteed(ID_USER | 0x8000, body);
+            }
+        }
+    }
+
+    /// The global id of client `cid`'s user.
+    fn user_gid(&self, cid: ClientId) -> Option<u16> {
+        let i = self.index(cid)?;
+        let local = self.clients[i].user.as_ref()?.0;
+        Some(self.relay.global(cid, local | 0x8000))
+    }
+
+    /// A client asks for a place (`13`): given when nobody has it.
+    fn coop_request(&mut self, cid: ClientId, want: u8) {
+        let Some(c) = self.coop.as_mut() else { return };
+        let want = (want != 255)
+            .then_some(want as usize)
+            .filter(|&p| p < c.places.len());
+        let free =
+            want.filter(|p| c.own != Some(*p) && !c.taken.iter().any(|(&o, t)| o != cid && t == p));
+        match free {
+            Some(p) => {
+                c.taken.insert(cid, p);
+            }
+            None => {
+                c.taken.remove(&cid);
+            }
+        }
+        c.ready.remove(&cid);
+        say!(self, "co-op: client {cid} asks for {want:?}, gets {free:?}");
+        if let Some(g) = self.user_gid(cid) {
+            self.coop_tell_place(g, free);
+        }
+    }
+
+    /// A client is ready (`15`).
+    fn coop_ready(&mut self, cid: ClientId) {
+        let Some(c) = self.coop.as_mut() else { return };
+        if !c.taken.contains_key(&cid) {
+            return;
+        }
+        c.ready.insert(cid);
+        say!(self, "co-op: client {cid} is ready");
+        if let Some(g) = self.user_gid(cid) {
+            self.coop_tell_ready(g);
+        }
+    }
+
+    /// Co-op: a state update of the mission's aircraft `actor` (a filtered message from its
+    /// actor id, `NetUpdate`), to every client with the mission loaded.
+    pub fn ai_update(&mut self, actor: u16, body: &[u8]) {
+        for c in self.clients.iter_mut().filter(|c| c.loaded) {
+            c.ch.send_filtered(actor | 0x8000, None, body.to_vec());
+        }
+    }
+
+    /// Co-op: a guaranteed message from mission aircraft `actor` (cuts, death) to every client,
+    /// references in our numbering.
+    pub fn ai_message(&mut self, actor: u16, body: &[u8]) {
+        say!(self, "mission aircraft {actor} says: {}", hex(body));
+        let n = il2_net::relay::aircraft_refs(body).unwrap_or(0);
+        let to: Vec<ClientId> = self
+            .clients
+            .iter()
+            .filter(|c| c.loaded)
+            .map(|c| c.id)
+            .collect();
+        for to in to {
+            let relay = &self.relay;
+            // Our references: our own objects flagged, the clients' by their global ids.
+            let b = il2_net::relay::remap(body, n, |r| relay.local(to, relay.global(OWN, r)));
+            if let Some(i) = self.index(to) {
+                self.clients[i].ch.send_guaranteed(actor | 0x8000, b);
+            }
+        }
+    }
+
+    /// The mission's aircraft by actor id, with their names.
+    pub fn wing_aircraft(&self) -> &HashMap<u16, String> {
+        &self.wing_aircraft
     }
 
     fn ms(&self) -> u64 {
@@ -435,6 +746,10 @@ impl Server {
                     if self.password.is_some() {
                         p.flags |= il2_net::objects::FLAG_PROTECTED;
                     }
+                    // The mode, bits 0–2: 1 co-op.
+                    if self.coop.is_some() {
+                        p.flags = p.flags & !7 | 1;
+                    }
                     p.encode()
                 },
             },
@@ -468,6 +783,7 @@ impl Server {
                 let _ = self.sock.send_to(&p, c.addr);
             }
         }
+        self.coop_step();
         let relay = &self.relay;
         let (stay, gone): (Vec<u16>, Vec<u16>) =
             self.known.iter().partition(|&&g| relay.get(g).is_some());
@@ -511,6 +827,10 @@ impl Server {
             .index(id)
             .and_then(|i| self.clients[i].user.as_ref())
             .map(|u| u.1.clone());
+        if let Some(c) = self.coop.as_mut() {
+            c.taken.remove(&id);
+            c.ready.remove(&id);
+        }
         let out = self.relay.left(id);
         self.clients.retain(|c| c.id != id);
         self.send(out);
@@ -839,6 +1159,32 @@ impl Server {
                     self.clients[i].loaded = true;
                     let out = self.relay.catch_up(self.clients[i].peer());
                     self.send(out);
+                    // Co-op: everyone's places and readiness (ours first).
+                    if let Some(c) = &self.coop {
+                        let mut tell: Vec<(u16, Option<usize>, bool)> =
+                            vec![(ID_USER, c.own, c.own_ready)];
+                        for cl in &self.clients {
+                            if let (Some(&p), Some((local, _))) = (c.taken.get(&cl.id), &cl.user) {
+                                let g = self.relay.global(cl.id, local | 0x8000);
+                                tell.push((g, Some(p), c.ready.contains(&cl.id)));
+                            }
+                        }
+                        for (g, p, ready) in tell {
+                            let r = if g == ID_USER {
+                                ID_USER | 0x8000
+                            } else {
+                                self.relay.local(cid, g)
+                            };
+                            let mut body = vec![14, p.map_or(255, |p| p as u8)];
+                            body.extend_from_slice(&r.to_be_bytes());
+                            self.clients[i].ch.send_guaranteed(ID_USER | 0x8000, body);
+                            if ready {
+                                let mut body = vec![16];
+                                body.extend_from_slice(&r.to_be_bytes());
+                                self.clients[i].ch.send_guaranteed(ID_USER | 0x8000, body);
+                            }
+                        }
+                    }
                     // The houses' states where they differ from the mission's (`fullUpdateChannel`):
                     // block number (2) and 64 alive bits (8).
                     if let Some(hid) = self.houses_id {
@@ -912,6 +1258,26 @@ impl Server {
         }
         if m.obj == ID_CHAT {
             self.chat(cid, &m.body);
+            return;
+        }
+        if m.obj == ID_PARAMS {
+            self.params_message(cid, &m);
+            return;
+        }
+        // Co-op: a message to one of the mission's aircraft (hits and the like).
+        if self.coop.is_some() && self.wing_aircraft.contains_key(&m.obj) {
+            if let Some(n) = il2_net::relay::aircraft_refs(&m.body) {
+                let relay = &self.relay;
+                let body =
+                    il2_net::relay::remap(&m.body, n, |r| relay.local(OWN, relay.global(cid, r)));
+                say!(
+                    self,
+                    "client {cid} to mission aircraft {}: {}",
+                    m.obj,
+                    hex(&body)
+                );
+                self.events.push(GameEvent::AiNews { actor: m.obj, body });
+            }
             return;
         }
         if self.relay.get(m.obj).is_some() {
@@ -1009,6 +1375,9 @@ impl Server {
                 let by = ref_at_end(&m.body).map_or(0, |r| self.relay.global(cid, r));
                 self.bridge_death(b, seg, m.body[5], by, true);
             }
+            // Co-op: a place asked for (`13`), ready (`15`).
+            Some(13) if m.body.len() >= 2 => self.coop_request(cid, m.body[1]),
+            Some(15) => self.coop_ready(cid),
             // Zuti requests needing no answer here.
             Some(0x2b) | Some(0x2d) => {}
             _ => say!(self, "client {cid} user msg: {}", hex(&m.body)),
@@ -1343,6 +1712,36 @@ pub trait Link {
     fn map_house_death(&mut self, key: i32, n: u16);
     /// We destroyed a bridge's half.
     fn bridge_death(&mut self, b: u16, seg: u16, half: u8);
+    /// Co-op: whether the server plays co-op.
+    fn coop(&self) -> bool {
+        false
+    }
+    /// Co-op: asks for a place (a client) or takes it (the server).
+    fn coop_request(&mut self, _place: Option<usize>) {}
+    /// Co-op: the place we were given, once answered.
+    fn coop_place(&self) -> Option<Option<usize>> {
+        None
+    }
+    /// Co-op: we pressed Fly (a client says it is ready; the server starts).
+    fn coop_ready(&mut self) {}
+    /// Co-op: whether the mission runs (always outside co-op).
+    fn coop_running(&self) -> bool {
+        true
+    }
+    /// Co-op: a state update of a mission aircraft (the server).
+    fn ai_update(&mut self, _actor: u16, _body: &[u8]) {}
+    /// Co-op: news of a mission aircraft to the clients (the server).
+    fn ai_message(&mut self, _actor: u16, _body: &[u8]) {}
+    /// Co-op: hosts the mission as co-op with these places and ours (the server).
+    fn coop_setup(&mut self, _places: Vec<crate::net_coop::CoopPlace>, _own: Option<usize>) {}
+    /// Co-op: each pilot, its place and whether it is ready (the server).
+    fn coop_lobby(&self) -> Vec<(String, Option<crate::net_coop::CoopPlace>, bool)> {
+        Vec::new()
+    }
+    /// Co-op: milliseconds left to the start, once set (the server).
+    fn coop_countdown(&self) -> Option<u64> {
+        None
+    }
     /// The game has paired the mission's actors; the `[Buildings]` manager is `houses`.
     fn bind_actors(&mut self, _houses: Option<u16>) {}
 }
@@ -1364,6 +1763,39 @@ impl Link for Server {
     fn map_house_death(&mut self, key: i32, n: u16) {
         let by = if self.own_flying { self.own_gid() } else { 0 };
         Server::map_house_death(self, key, n, by, ID_USER, None);
+    }
+    fn coop(&self) -> bool {
+        self.coop.is_some()
+    }
+    fn coop_request(&mut self, place: Option<usize>) {
+        if let Some(c) = self.coop.as_mut() {
+            c.own = place;
+        }
+        self.coop_tell_place(ID_USER, place);
+    }
+    fn coop_place(&self) -> Option<Option<usize>> {
+        self.coop.as_ref().map(|c| c.own)
+    }
+    fn coop_ready(&mut self) {
+        self.coop_start();
+    }
+    fn coop_running(&self) -> bool {
+        Server::coop_running(self)
+    }
+    fn ai_update(&mut self, actor: u16, body: &[u8]) {
+        Server::ai_update(self, actor, body)
+    }
+    fn ai_message(&mut self, actor: u16, body: &[u8]) {
+        Server::ai_message(self, actor, body)
+    }
+    fn coop_setup(&mut self, places: Vec<crate::net_coop::CoopPlace>, own: Option<usize>) {
+        self.set_coop(places, own)
+    }
+    fn coop_lobby(&self) -> Vec<(String, Option<crate::net_coop::CoopPlace>, bool)> {
+        Server::coop_lobby(self)
+    }
+    fn coop_countdown(&self) -> Option<u64> {
+        Server::coop_countdown(self)
     }
     fn bridge_death(&mut self, b: u16, seg: u16, half: u8) {
         let by = if self.own_flying { self.own_gid() } else { 0 };
@@ -1610,6 +2042,9 @@ fn actor_ids(
     let g = crate::ground::Ground::from_mission(vfs, fms, &m, &field, "summer");
     let kinds: Vec<_> = g.actors.iter().map(|a| a.0).collect();
     let plan = crate::net_actors::plan(vfs, text, &kinds, &|x, y| field.is_water(x, y));
+    if std::env::var_os("IL2_PLAN").is_some() {
+        eprintln!("plan (server): {:?}", crate::net_actors::summary(&plan));
+    }
     let ids = crate::net_actors::ids(&plan, ID_ACTORS);
     let count = |e: crate::net_actors::Entry| plan.iter().filter(|&&x| x == e).count();
     eprintln!(

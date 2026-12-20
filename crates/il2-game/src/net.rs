@@ -181,6 +181,21 @@ struct Original {
     /// The mission's statics and guns: ground unit (column, unit) ↔ actor id.
     ground: HashMap<(usize, usize), (u16, il2_formats::ntrk_play::UnitKind)>,
     ground_rev: HashMap<u16, (usize, usize)>,
+    /// Co-op: the mission's aircraft (actor id, name `r01000`), in the actor list's order;
+    /// those paired with the game's AI aircraft (actor id ↔ 1 + AI index).
+    wing_ids: Vec<(u16, String)>,
+    ai_of: HashMap<u16, u32>,
+    actor_of: HashMap<u32, u16>,
+    /// Co-op client: the server's AI aircraft as last told, and whether news came since.
+    latest: HashMap<u32, AircraftState>,
+    fresh: bool,
+    next_ai: f64,
+    /// Co-op: our aircraft's name (`r01000`; its spawn is a co-op one), and whether we said
+    /// we are ready.
+    coop_name: Option<String>,
+    ready_sent: bool,
+    /// Co-op host: the AI aircraft's intact parts and death as last told (by actor id).
+    ai_told: HashMap<u16, (u64, bool)>,
 }
 
 /// The type bit for messages to an aircraft's owner (`docs/network/relay.md`).
@@ -213,6 +228,10 @@ pub enum Event {
     GroundDead(u32, usize, usize),
     /// Mission house `n` destroyed elsewhere (original protocol).
     HouseDead(u32),
+    /// Co-op client over the original protocol: the server's AI aircraft `n` lost a part, or
+    /// died (killer as a remote id, 0 none).
+    AiCut(usize, usize),
+    AiDead(usize, u32),
     /// The map's house `n` of block `key` destroyed elsewhere; a block's destruction bytes.
     MapHouseDead(u32, usize),
     MapHouses(u32, Vec<u8>),
@@ -508,6 +527,15 @@ impl Net {
                 ground: HashMap::new(),
                 ground_rev: HashMap::new(),
                 systems: None,
+                wing_ids: Vec::new(),
+                ai_of: HashMap::new(),
+                actor_of: HashMap::new(),
+                latest: HashMap::new(),
+                fresh: false,
+                next_ai: 0.0,
+                coop_name: None,
+                ready_sent: false,
+                ai_told: HashMap::new(),
             })),
             id: 0,
             name: name.to_owned(),
@@ -970,7 +998,96 @@ impl Net {
         events
     }
 
+    /// Co-op over the original protocol: pairs the mission's aircraft with the game's AI
+    /// aircraft (`index(name)`: 1 + its AI index, for an aircraft named `r01000`).
+    pub fn coop_bind(&mut self, index: impl Fn(&str) -> Option<u32>) {
+        let Role::Original(o) = &mut self.role else {
+            return;
+        };
+        for (id, name) in &o.wing_ids {
+            if let Some(n) = index(name) {
+                o.ai_of.insert(*id, n);
+                o.actor_of.insert(n, *id);
+            }
+        }
+        eprintln!("net: {} mission aircraft paired", o.ai_of.len());
+    }
+
+    /// Co-op over the original protocol: our place's aircraft name (`r01000`).
+    pub fn set_coop_name(&mut self, name: &str, class: &str, army: u8) {
+        if let Role::Original(o) = &mut self.role {
+            o.coop_name = Some(name.to_owned());
+            o.key = class.to_owned();
+            o.army = army;
+        }
+    }
+
+    /// Co-op over the original protocol: whether the server plays co-op.
+    pub fn original_coop(&self) -> bool {
+        matches!(&self.role, Role::Original(o) if o.server.coop())
+    }
+
+    /// Co-op over the original protocol: asks for a place (a client; the server takes it).
+    pub fn coop_request(&mut self, place: Option<usize>) {
+        if let Role::Original(o) = &mut self.role {
+            o.server.coop_request(place);
+        }
+    }
+
+    /// Co-op over the original protocol: the place we were given, once answered.
+    pub fn coop_given(&mut self) -> Option<Option<usize>> {
+        match &mut self.role {
+            Role::Original(o) => {
+                o.server.poll();
+                o.server.coop_place()
+            }
+            _ => None,
+        }
+    }
+
+    /// Co-op over the original protocol: we pressed Fly (ready; the server starts).
+    pub fn coop_ready(&mut self) {
+        if let Role::Original(o) = &mut self.role {
+            o.server.coop_ready();
+        }
+    }
+
+    /// Whether the mission runs (co-op over the original protocol waits for the start).
+    pub fn coop_running(&self) -> bool {
+        match &self.role {
+            Role::Original(o) => o.server.coop_running(),
+            _ => true,
+        }
+    }
+
+    /// Co-op host over the original protocol: sets the lobby up.
+    pub fn coop_setup(&mut self, places: Vec<crate::net_coop::CoopPlace>, own: Option<usize>) {
+        if let Role::Original(o) = &mut self.role {
+            o.server.coop_setup(places, own);
+        }
+    }
+
+    /// Co-op host over the original protocol: the lobby and the time left to the start.
+    pub fn coop_lobby(
+        &self,
+    ) -> (
+        Vec<(String, Option<crate::net_coop::CoopPlace>, bool)>,
+        Option<u64>,
+    ) {
+        match &self.role {
+            Role::Original(o) => (o.server.coop_lobby(), o.server.coop_countdown()),
+            _ => (Vec::new(), None),
+        }
+    }
+
+    /// Whether the co-op view lists every AI aircraft each time (OpenIL2's protocol), so those
+    /// missing are gone.
+    pub fn coop_lists_all(&self) -> bool {
+        !matches!(self.role, Role::Original(_))
+    }
+
     /// Original protocol: the server's news become remote aircraft, their states and messages.
+    #[allow(clippy::too_many_lines)]
     fn poll_original(
         &mut self,
         vfs: &Vfs,
@@ -989,6 +1106,55 @@ impl Net {
         use crate::net_server::GameEvent;
         for e in news {
             match e {
+                GameEvent::AiUpdate { actor, update } => {
+                    if let Role::Original(o) = &mut self.role {
+                        if let Some(&n) = o.ai_of.get(&actor) {
+                            o.latest.insert(n, state_of(n, &update));
+                            o.fresh = true;
+                        }
+                    }
+                }
+                GameEvent::CoopPlace { who, place } => {
+                    let _ = (who, place);
+                }
+                GameEvent::AiNews { actor, body } => {
+                    let Role::Original(o) = &mut self.role else {
+                        continue;
+                    };
+                    let Some(&n) = o.ai_of.get(&actor) else {
+                        continue;
+                    };
+                    let n = n as usize - 1;
+                    let refd = |i: usize| -> u32 {
+                        body.get(i..i + 2)
+                            .map_or(0, |b| u32::from(u16::from_be_bytes([b[0], b[1]]) & 0x7fff))
+                    };
+                    match body.first().map(|t| t & 0x7f) {
+                        // A hit on it (the host): count and kind, the part, the shooter.
+                        Some(6) if o.master && body.len() >= 3 => {
+                            let levels = (body[1] & 15) as usize;
+                            if let Some(name) = il2_fm::damage::PART_NAMES.get(body[2] as usize) {
+                                events.push(Event::AiDamage(
+                                    refd(3),
+                                    n + 1,
+                                    format!("{name}_D0"),
+                                    levels as u8,
+                                ));
+                            }
+                        }
+                        // Its news (a client): a part torn off, the airframe blown apart, its
+                        // death.
+                        Some(8) if !o.master && body.len() >= 2 => {
+                            events.push(Event::AiCut(n, body[1] as usize))
+                        }
+                        Some(9) if !o.master => events.push(Event::AiCut(n, il2_fm::damage::CF)),
+                        Some(10) if !o.master => events.push(Event::AiDead(n, refd(1))),
+                        _ => {}
+                    }
+                }
+                GameEvent::CoopReady { who } => {
+                    events.push(Event::Message(format!("{who} is ready")));
+                }
                 GameEvent::Added {
                     gid,
                     pilot,
@@ -997,7 +1163,23 @@ impl Net {
                 } => {
                     let plane = key.strip_prefix("air.").unwrap_or(&key);
                     events.push(Event::Message(format!("{pilot} flies a {plane}")));
-                    self.add_remote(vfs, fms, field, gid as u32, &pilot, &key, spawn.army);
+                    // Co-op: the pilot's aircraft takes the place of the mission's of its name.
+                    let army = if spawn.coop {
+                        let armies = crate::traffic::armies(vfs);
+                        crate::traffic::wing_army(
+                            &armies,
+                            &spawn.name[..spawn.name.len().saturating_sub(1)],
+                        )
+                    } else {
+                        spawn.army
+                    };
+                    if spawn.coop && spawn.name.len() > 1 {
+                        let (wing, k) = spawn.name.split_at(spawn.name.len() - 1);
+                        if let Ok(k) = k.parse::<usize>() {
+                            events.push(Event::CoopJoined(gid as u32, wing.to_owned(), k));
+                        }
+                    }
+                    self.add_remote(vfs, fms, field, gid as u32, &pilot, &key, army);
                     if let Role::Original(o) = &mut self.role {
                         o.test_hits.push((gid, now + 5.0));
                     }
@@ -1096,6 +1278,18 @@ impl Net {
                 }
             }
         }
+        // Co-op client: the server's AI aircraft as last told, one frame per poll with news.
+        if let (Role::Original(o), Some(c)) = (&mut self.role, self.coop.as_mut()) {
+            if o.fresh {
+                o.fresh = false;
+                let mut v: Vec<AircraftState> = o.latest.values().cloned().collect();
+                v.sort_by_key(|s| s.id);
+                c.frames.push_back((now, v));
+                while c.frames.len() > 40 {
+                    c.frames.pop_front();
+                }
+            }
+        }
     }
 
     /// Original protocol: our aircraft appears on the clients, then sends its state.
@@ -1116,9 +1310,9 @@ impl Net {
                 .net_name
                 .clone()
                 .unwrap_or_else(|| format!("{}0001", if o.army == 2 { "g01" } else { "r01" }));
-            let spawn = il2_net::aircraft::AircraftSpawn::fresh(
+            let mut spawn = il2_net::aircraft::AircraftSpawn::fresh(
                 o.army,
-                &net_name,
+                o.coop_name.as_deref().unwrap_or(&net_name),
                 &o.loadout,
                 1.0,
                 sim.pos.as_vec3().to_array(),
@@ -1126,8 +1320,15 @@ impl Net {
                 sim.vel.as_vec3().to_array(),
                 0,
             );
+            // Co-op: the mission's aircraft of our place (no army byte).
+            spawn.coop = o.coop_name.is_some();
             o.server.fly_own(class, spawn);
             o.spawned = true;
+            // A co-op client is ready once its aircraft exists (`15`).
+            if o.coop_name.is_some() && !o.master && !o.ready_sent {
+                o.server.coop_ready();
+                o.ready_sent = true;
+            }
         }
         // Parts torn off since the last look, and our death, go to everyone.
         let ops = sim.structure.ops();
@@ -1500,6 +1701,9 @@ impl Net {
             .unwrap_or_default();
         let plan = crate::net_actors::plan(vfs, text, &kinds, &|x, y| field.is_water(x, y));
         let ids = o.server.actor_ids();
+        if std::env::var_os("IL2_PLAN").is_some() {
+            eprintln!("plan (game): {:?}", crate::net_actors::summary(&plan));
+        }
         if ids.len() != plan.len() {
             eprintln!(
                 "net: {} actor ids for {} actors; ground objects not shared",
@@ -1515,6 +1719,13 @@ impl Net {
             .find(|(e, _)| matches!(e, crate::net_actors::Entry::Houses))
             .map(|(_, &id)| id);
         o.server.bind_actors(houses);
+        o.wing_ids = plan
+            .iter()
+            .zip(&ids)
+            .filter(|(e, _)| matches!(e, crate::net_actors::Entry::Aircraft))
+            .map(|(_, &id)| id)
+            .zip(crate::net_actors::wing_aircraft(text))
+            .collect();
         let Some(ground) = ground else { return };
         let mut k = 0;
         for (e, &id) in plan.iter().zip(&ids) {
@@ -1546,6 +1757,18 @@ impl Net {
     /// Co-op host: sends the AI aircraft's states (at the Network speed).
     pub fn coop_send(&mut self, states: &[AircraftState]) {
         let now = self.now();
+        if let Role::Original(o) = &mut self.role {
+            if !o.master || now < o.next_ai || !o.server.coop_running() {
+                return;
+            }
+            o.next_ai = now + 0.1;
+            for st in states {
+                if let Some(&actor) = o.actor_of.get(&st.id) {
+                    o.server.ai_update(actor, &update_of_state(st).encode());
+                }
+            }
+            return;
+        }
         let step = self.send_step;
         let Some(c) = self.coop.as_mut() else { return };
         if now < c.next_send {
@@ -1645,8 +1868,63 @@ impl Net {
         self.send(&p, None);
     }
 
+    /// Original protocol: our aircraft as our references name it (0 elsewhere).
+    pub fn own_ref(&self) -> u16 {
+        match &self.role {
+            Role::Original(o) => o.server.own_local() | 0x8000,
+            _ => 0,
+        }
+    }
+
+    /// Co-op host over the original protocol: each AI aircraft's intact parts, whether it is
+    /// destroyed and who did it (1 + AI index; the killer as our references name it, 0 none). Parts torn
+    /// off since the last look and deaths go out from the aircraft's actor id.
+    pub fn coop_news(&mut self, planes: &[(u32, u64, bool, u32)]) {
+        let Role::Original(o) = &mut self.role else {
+            return;
+        };
+        if !o.master {
+            return;
+        }
+        for &(id, ops, dead, by) in planes {
+            let Some(&actor) = o.actor_of.get(&id) else {
+                continue;
+            };
+            let (was_ops, was_dead) = *o.ai_told.entry(actor).or_insert((ops, dead));
+            let by = (by as u16).to_be_bytes();
+            let lost = was_ops & !ops;
+            for part in (0..il2_fm::damage::NULL_PART).filter(|p| lost & (1 << p) != 0) {
+                o.server
+                    .ai_message(actor, &[8, part as u8, 2, by[0], by[1]]);
+            }
+            if dead && !was_dead {
+                o.server
+                    .ai_message(actor, &[10, by[0], by[1], by[0], by[1]]);
+            }
+            o.ai_told.insert(actor, (ops, dead));
+        }
+    }
+
     /// Co-op client: damage we did to the host's AI aircraft `n`.
     pub fn coop_damage(&mut self, n: usize, chunk: &str, levels: usize) {
+        // Over the original protocol: hits on the mission aircraft, to the server.
+        if let Role::Original(o) = &mut self.role {
+            let Some(&actor) = o.actor_of.get(&(n as u32)) else {
+                return;
+            };
+            let part = il2_fm::damage::part(chunk) as u8;
+            let shooter = (o.server.own_local() | 0x8000).to_be_bytes();
+            let mut left = levels;
+            while left > 0 {
+                let k = left.min(4);
+                left -= k;
+                o.server.to_aircraft(
+                    actor,
+                    &[TO_OWNER | 6, k as u8 | 2 << 4, part, shooter[0], shooter[1]],
+                );
+            }
+            return;
+        }
         let p = packet(AI_DAMAGE, |w| {
             w.u32(n as u32);
             w.str(chunk);
@@ -1790,6 +2068,32 @@ fn state_of(id: u32, u: &il2_formats::ntrk_play::NetUpdate) -> AircraftState {
         ],
         destroyed: false,
         triggers: u.wct,
+    }
+}
+
+/// An AI aircraft's state as an original-protocol update.
+fn update_of_state(s: &AircraftState) -> il2_formats::ntrk_play::NetUpdate {
+    use il2_formats::ntrk_play::NetUpdate;
+    let c = s.ct;
+    let flaps = match c[3] {
+        f if f < 0.1 => 0,
+        f if f < 0.27 => 2,
+        f if f < 0.6 => 4,
+        _ => 6,
+    };
+    let ctl = (c[4] > 0.5) as u8 | flaps | ((c[6] > 0.5) as u8) << 6;
+    NetUpdate {
+        flags: 1,
+        lag_ms: 0,
+        ctl,
+        wct: s.triggers,
+        pos: s.pos.to_array(),
+        ypr: ypr_deg(s.ori.as_dquat()),
+        rot: [0.0; 3],
+        vel: s.vel.to_array(),
+        accel: [0.0; 3],
+        engines: vec![(c[5] * 250.0, 0.8)],
+        controls: Some([c[0], c[1], c[2]]),
     }
 }
 

@@ -100,7 +100,7 @@ pub struct AiPlane {
     ga_class: bool,
     /// Who damaged it last and before that (0 the player, 1 + n AI aircraft n), and whether
     /// its death has been credited.
-    damagers: [Option<usize>; 2],
+    pub damagers: [Option<usize>; 2],
     credited: bool,
     /// Its loss has been reported to the player (Kill Info), and its bail-out on the radio.
     kill_logged: bool,

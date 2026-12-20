@@ -637,6 +637,10 @@ impl Ground {
                 }
                 continue;
             }
+            // Columns emptied for multiplayer (`statics_only`) have nothing to place.
+            if col.units.is_empty() {
+                continue;
+            }
             let classes = &self.classes;
             let ship = classes[col.units[0].class].ship;
             // Vehicles keep the column's formation (`ChiefGround`): single file at the widest

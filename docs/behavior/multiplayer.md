@@ -21,6 +21,9 @@ with `--original` (as the menu's Join does) joins this way instead; `rinfo` is a
 host's callsign as the server name, the co-op flag when hosting co-op, and the pilot count.
 
 ## Co-op
+With `--original`, co-op missions are hosted and joined over the original protocol instead,
+with the original's lobby and synchronized start (`network/coop.md`); the rest of this section
+is OpenIL2's own protocol.
 
 A host on this protocol with a mission that is not a dogfight (`--host <port> --mission <m>`, and
 `--coop-wing <flight>` for co-op missions, which name no player flight; without it the mission's

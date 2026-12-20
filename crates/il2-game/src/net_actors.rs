@@ -136,6 +136,38 @@ pub fn first_static(vfs: &Vfs, map_ini: &str) -> Option<il2_formats::statics::St
 }
 
 /// Network ids for a plan: one per entry, from `first` upwards.
+/// The names of the mission's aircraft that start with it, in the actor list's order (wing
+/// name and number: `r01000`).
+pub fn wing_aircraft(text: &str) -> Vec<String> {
+    let m = il2_formats::mission::Mission::parse(text.as_bytes());
+    let sect = il2_net::mission::SectFile::parse(text);
+    let mut out = Vec::new();
+    for w in &m.wings {
+        let start = sect
+            .section(&w.name)
+            .and_then(|l| l.iter().find(|(k, _)| k == "StartTime"))
+            .and_then(|(_, v)| v.trim().parse::<i32>().ok())
+            .unwrap_or(0);
+        if start <= 0 {
+            out.extend((0..w.planes as usize).map(|k| format!("{}{k}", w.name)));
+        }
+    }
+    out
+}
+
+/// Tests: how many entries of each kind a plan has.
+pub fn summary(plan: &[Entry]) -> Vec<(String, usize)> {
+    let mut out: Vec<(String, usize)> = Vec::new();
+    for e in plan {
+        let k = format!("{e:?}");
+        match out.iter_mut().find(|x| x.0 == k) {
+            Some(x) => x.1 += 1,
+            None => out.push((k, 1)),
+        }
+    }
+    out
+}
+
 pub fn ids(plan: &[Entry], first: u16) -> Vec<u16> {
     (0..plan.len() as u16).map(|i| first + i).collect()
 }

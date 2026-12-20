@@ -72,10 +72,10 @@ What works today through OpenIL2's own designs, and would be replaced by ports o
 - the original network protocol: `records/*.ntrk` tracks play (flight paths, gunfire and
   bombs, damage, smoke and fire, bail-outs, kills, ships and columns on their routes, the
   ground units the recording destroyed) and `*.TRK` batches play their tracks in turn
-  (`formats/ntrk.md`). Dogfight multiplayer over the protocol is done (M7 below); not yet:
-  cooperative missions, and moving columns and ships (deaths of statics, guns, houses and
-  bridges are shared, `network/relay.md`)
-  in multiplayer, and following a server to its next mission without rejoining;
+  (`formats/ntrk.md`). Dogfight and co-op multiplayer over the protocol are done (M7 below,
+  `network/coop.md`); not yet: moving columns and ships (deaths of statics, guns, houses and
+  bridges are shared, `network/relay.md`), gunner places in co-op, and following a server to
+  its next mission without rejoining;
 - AI: `Maneuver` (with the Hs 293, Fritz X and ToKG attacks), `AirGroup`, `ChiefGround`
   formations, bridges and making way, armed vehicles and ships, and the ships' damage model
   are ported;
