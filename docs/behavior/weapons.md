@@ -66,8 +66,9 @@ gunnery"; without it there is neither drag nor gravity). A round lives `timeLife
 - **Jettison (`AUX_A`, `Aircraft.dropExternalStores`):** every bomb and torpedo rack (not drop
   tanks, rockets or guided bombs) lets go of all it holds, its bomb-bay doors opening. The
   bombs are jettisoned (`Bomb.setJettisoned`): never armed, they break up where they land
-  without exploding or counting as strikes. The original then drops the WfrGr 21 rocket tubes
-  if no bomb went; OpenIL2 doesn't.
+  without exploding or counting as strikes. If no bomb went, the WfrGr 21 rocket tubes are
+  dropped instead (`dropWfrGr21`, once): their rockets are gone with them. (OpenIL2 draws no
+  pylons, so nothing else changes in sight.)
 - **Release modes (the player's; `Controls`):**
   - **Racks in order.** The racks of a trigger are taken in the loadout's slot order. A rack
     hangs on a wing when its hook's chunk name starts with `wing`, on the fuselage when it

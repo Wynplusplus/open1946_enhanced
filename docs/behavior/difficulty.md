@@ -100,8 +100,9 @@ What the runtime does with each flag, and what OpenIL2 does so far:
   every 120/n s) and wound the pilot's arms (roll and pitch authority × 0.6) or legs (yaw
   × 0.2); off, hits only injure. The aircraft class code OpenIL2 interprets reads every
   `diffCur` field from the flight's difficulty (`difficulty::WORLD`). Done.
-- Rocket Spread and Realistic Bombsights: no code in this version reads Rocket Spread; the
-  bombsight flag is read only by the bombers' sight code, which OpenIL2 does not run.
+- Rocket Spread and Realistic Bombsights: no code in this version reads Rocket Spread. The
+  bombsight flag is read by the bombers' sight code: off, the sight sets its altitude and speed
+  itself (`weapons.md`, "Simple sights"). Done.
 - No Instant Success (`GUICampaignStat`, `GUIDGenDeBriefing`): a mission counts as complete when
   the player came through and the primary objectives were met or the flight lasted more than
   20 minutes; with the flag off, coming through is enough. Done.

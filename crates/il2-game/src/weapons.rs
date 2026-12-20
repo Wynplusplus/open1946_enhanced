@@ -1443,8 +1443,8 @@ pub fn mount_stores(
 }
 
 /// Jettisons the bombs and torpedoes (`Aircraft.dropExternalStores`; not drop tanks, rockets or
-/// guided bombs): every rack lets go of all it holds, unarmed. Whether anything went, and
-/// whether from a bomb bay (its doors open).
+/// guided bombs): every rack lets go of all it holds, unarmed; with none, the WfrGr 21 tubes
+/// go. Whether anything went, and whether from a bomb bay (its doors open).
 pub fn jettison(
     stores: &mut [Store],
     pos: DVec3,
@@ -1482,7 +1482,19 @@ pub fn jettison(
     for p in &mut out[before..] {
         p.jettisoned = true;
     }
-    (out.len() > before, from_bay)
+    // No bomb went: the WfrGr 21 rocket tubes are dropped instead, with their rockets
+    // (`dropWfrGr21`).
+    if out.len() == before {
+        let mut dropped = false;
+        for st in stores.iter_mut() {
+            if st.spec.name.contains("WfrGr21") && st.count != 0 {
+                st.count = 0;
+                dropped = true;
+            }
+        }
+        return (dropped, false);
+    }
+    (true, from_bay)
 }
 
 /// Releases bombs (trigger 3) and fires rockets (trigger 2). True when something left a bomb

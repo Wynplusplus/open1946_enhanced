@@ -38,7 +38,8 @@ below). The rest is OpenIL2's own:
   `[RespawnTime]` (seconds, 1800 when missing, 20–1 000 000) × a random 1–1.2. Other statics,
   columns, and everything in other missions stay destroyed; track playback leaves respawns to
   the track. Over the original protocol the runtime's master sends the respawn as message 82;
-  OpenIL2 does not replicate ground objects there (`docs/roadmap.md`).
+  OpenIL2 shares deaths of statics and guns there but leaves respawns to each machine's timer
+  (`network/relay.md`, "Ground objects").
 
 ## Column formations (`ChiefGround`)
 A vehicle column moves at its slowest live unit's `SpeedAverage` (`groupSpeed`), or the
