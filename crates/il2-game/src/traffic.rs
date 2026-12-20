@@ -5,7 +5,7 @@ use crate::ai::{AiPilot, Phase};
 use crate::airframe::Airframe;
 use crate::weapons::{self, Bullet, Gun, Projectile, Rng, Store};
 use crate::world::{self, AircraftAssets};
-use glam::{DMat4, DVec3};
+use glam::{DMat3, DMat4, DVec3};
 use il2_fm::Sim;
 use il2_formats::map::HeightField;
 use il2_formats::mission::{Mission, Wing};
@@ -42,6 +42,22 @@ pub enum RadioOrder {
     Break,
     /// `Aborting` (Technical): turn for home.
     ReturnHome,
+}
+
+/// A turret of an AI aircraft that a remote pilot mans (co-op, `NetGunner`).
+#[derive(Clone, Debug)]
+pub struct MannedTurret {
+    /// The remote gunner (its network id).
+    pub gunner: u32,
+    /// The turret (0 for `Turret1`) and the trigger group it fires.
+    pub turret: usize,
+    pub trigger: i32,
+    /// Its angles (degrees: yaw right positive, pitch up) and trigger as last told.
+    pub yaw: f64,
+    pub pitch: f64,
+    pub fire: bool,
+    /// Seconds since the last update: the guns fall silent after 2 s without one.
+    pub age: f64,
 }
 
 pub struct AiPlane {
@@ -133,6 +149,8 @@ pub struct AiPlane {
     /// Enemies the gunners have picked up (`visCheckTurret`), and when they look again.
     gun_seen: Vec<usize>,
     gun_look: f64,
+    /// Co-op: a turret a remote pilot mans (`NetGunner`), steered and fired by its updates.
+    pub manned: Option<MannedTurret>,
     /// The ground unit this pilot attacks (`target_ground`, a `ground.rs` id).
     ground_unit: Option<usize>,
     /// Smoke and fire of its damaged systems.
@@ -140,6 +158,12 @@ pub struct AiPlane {
 }
 
 impl Traffic {
+    /// AI aircraft `n`'s class (`air.IL_2_1940Early`).
+    pub fn plane_class(&self, n: usize) -> Option<&str> {
+        let p = self.planes.get(n)?;
+        Some(&self.classes.get(p.class)?.assets.class)
+    }
+
     /// Plane `i`'s visibility sphere and short class name (the far icons).
     pub fn icon_info(&self, i: usize) -> (f64, &str) {
         let c = &self.classes[self.planes[i].class];
@@ -154,6 +178,8 @@ pub struct Traffic {
     classes: Vec<ClassAssets>,
     /// Per class: each turret's watch side (`obsDir`), turret 1 first.
     obs: HashMap<usize, Vec<u8>>,
+    /// Per class: each turret's rest frame (chunk `Turret<k>A` at rest), turret 1 first.
+    turret_rest: HashMap<usize, Vec<DMat3>>,
     pub planes: Vec<AiPlane>,
     /// The player's side.
     pub player_army: u8,
@@ -358,6 +384,7 @@ impl Traffic {
             .map_or(1, |w| wing_army(&armies, w));
         let mut t = Traffic {
             obs: HashMap::new(),
+            turret_rest: HashMap::new(),
             classes: Vec::new(),
             planes: Vec::new(),
             player_army,
@@ -636,6 +663,7 @@ impl Traffic {
                     dead_stick: None,
                     gun_seen: Vec::new(),
                     gun_look: 0.0,
+                    manned: None,
                     trails: Default::default(),
                 });
                 let (fighter, stormovik, dive) = {
@@ -710,6 +738,7 @@ impl Traffic {
         );
         Some(Traffic {
             obs: HashMap::new(),
+            turret_rest: HashMap::new(),
             classes: vec![ClassAssets {
                 vis_r: 8.0,
                 short: String::new(),
@@ -812,6 +841,7 @@ impl Traffic {
                 dead_stick: None,
                 gun_seen: Vec::new(),
                 gun_look: 0.0,
+                manned: None,
                 trails: Default::default(),
             }],
         })
@@ -2501,6 +2531,22 @@ impl Traffic {
                     .collect::<Vec<u8>>()
             });
         }
+        for p in &self.planes {
+            let c = &self.classes[p.class].assets;
+            self.turret_rest.entry(p.class).or_insert_with(|| {
+                let names = &c.rig.names;
+                let find = |n: &str| names.iter().position(|s| s.eq_ignore_ascii_case(n));
+                let rest = c.rig.pose(&[]);
+                (1..=9)
+                    .map_while(|k| {
+                        let a = find(&format!("Turret{k}A_D0"))?;
+                        find(&format!("Turret{k}B_D0"))?;
+                        let m = rest.get(a)?.as_dmat4();
+                        Some(DMat3::from_mat4(m))
+                    })
+                    .collect()
+            });
+        }
         let obs = &self.obs;
         for (n, p) in self.planes.iter_mut().enumerate() {
             p.look += 1;
@@ -3565,9 +3611,30 @@ impl Traffic {
                     .map(|c| (c.1, c.2))
                     .collect();
                 let arcs = self.classes[p.class].assets.turret_arcs.as_deref();
+                // A turret a remote pilot mans fires where it is told, for show: the gunner's
+                // own game decides its hits (`NetAircraft.netCockpitAuto`).
+                if let Some(m) = p.manned.as_mut() {
+                    m.age += dt;
+                    let rest = self.turret_rest.get(&p.class).and_then(|v| v.get(m.turret));
+                    let (y, q) = (m.yaw.to_radians(), m.pitch.to_radians());
+                    let local = DVec3::new(q.cos() * y.cos(), -q.cos() * y.sin(), q.sin());
+                    let dir = rest.map_or(local, |r| *r * local);
+                    crate::gunners::fire_manned(
+                        &mut p.guns,
+                        m.trigger,
+                        p.sim.pos,
+                        p.sim.ori,
+                        p.sim.vel,
+                        p.sim.ori * dir,
+                        m.fire && m.age < 2.0,
+                        dt,
+                        usize::MAX,
+                        bullets,
+                    );
+                }
                 crate::gunners::fire(
                     &mut p.guns,
-                    None,
+                    p.manned.as_ref().map(|m| m.trigger),
                     arcs,
                     p.sim.pos,
                     p.sim.ori,

@@ -13,6 +13,8 @@ pub type ClientId = u32;
 pub enum Kind {
     User,
     Aircraft,
+    /// A pilot at a gun of another's aircraft (`NetGunner`, co-op).
+    Gunner,
 }
 
 /// What a client may receive: users once it is approved, aircraft once its mission is loaded.
@@ -27,7 +29,7 @@ impl Peer {
     fn takes(&self, k: Kind) -> bool {
         match k {
             Kind::User => self.users,
-            Kind::Aircraft => self.aircraft,
+            Kind::Aircraft | Kind::Gunner => self.aircraft,
         }
     }
 }
@@ -238,6 +240,8 @@ impl Relay {
         let refs = match kind {
             Kind::User => user_refs(body),
             Kind::Aircraft => aircraft_refs(body),
+            // Its crew controls for the aircraft (copilot, bombardier): no references.
+            Kind::Gunner => Some(0),
         };
         let Some(n) = refs else {
             return Vec::new();
@@ -262,6 +266,7 @@ impl Relay {
                     h.push((g, n));
                 }
             }
+            Kind::Gunner => {}
         }
         out
     }
@@ -377,7 +382,7 @@ impl Relay {
     /// Peer `p` may now take more kinds: sends it the objects it lacks, users first.
     pub fn catch_up(&mut self, p: Peer) -> Vec<Out> {
         let mut out = Vec::new();
-        for kind in [Kind::User, Kind::Aircraft] {
+        for kind in [Kind::User, Kind::Aircraft, Kind::Gunner] {
             if !p.takes(kind) {
                 continue;
             }

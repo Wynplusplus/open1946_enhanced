@@ -241,6 +241,17 @@ pub enum Event {
     /// A bridge's half destroyed elsewhere (bridge, segment, half); a bridge's state bytes.
     BridgeDead(usize, usize, usize),
     Bridge(usize, Vec<u8>),
+    /// Co-op host over the original protocol: a remote pilot took the gun of cockpit `cockpit`
+    /// of AI aircraft `plane` (gunner id), or gave it back to the AI (`None`).
+    AiManned {
+        plane: usize,
+        cockpit: usize,
+        gunner: Option<u32>,
+    },
+    /// A remote gunner's aim (degrees, yaw right positive) and trigger.
+    GunnerAim(u32, f32, f32, bool),
+    /// A remote gunner left its gun.
+    GunnerGone(u32),
 }
 
 /// A kill the host credits to a client pilot (`Tally::credit` as the client sees it).
@@ -1131,6 +1142,19 @@ impl Net {
                 GameEvent::CoopPlace { who, place } => {
                     let _ = (who, place);
                 }
+                GameEvent::Gunner {
+                    gid,
+                    aircraft,
+                    cockpit,
+                } => {
+                    eprintln!("net: a gunner ({gid}) mans {aircraft}, cockpit {cockpit}");
+                }
+                GameEvent::GunnerAim {
+                    gid,
+                    yaw,
+                    pitch,
+                    fire,
+                } => events.push(Event::GunnerAim(gid as u32, yaw, pitch, fire)),
                 GameEvent::AiNews { actor, body } => {
                     let Role::Original(o) = &mut self.role else {
                         continue;
@@ -1144,6 +1168,16 @@ impl Net {
                             .map_or(0, |b| u32::from(u16::from_be_bytes([b[0], b[1]]) & 0x7fff))
                     };
                     match body.first().map(|t| t & 0x7f) {
+                        // A pilot takes a gun of it from the AI, or gives it back (`13`: the
+                        // cockpit, bit 7 back to the AI, the rounds left, the gunner).
+                        Some(13) if o.master && body.len() >= 4 => {
+                            let gunner = refd(body.len() - 2);
+                            events.push(Event::AiManned {
+                                plane: n,
+                                cockpit: (body[1] & 0x7f) as usize,
+                                gunner: (body[1] & 0x80 == 0).then_some(gunner),
+                            });
+                        }
                         // A hit on it (the host): count and kind, the part, the shooter.
                         Some(6) if o.master && body.len() >= 3 => {
                             let levels = (body[1] & 15) as usize;
@@ -1210,6 +1244,7 @@ impl Net {
                     if let Some(i) = self.remotes.iter().position(|r| r.id == gid as u32) {
                         self.remotes.remove(i);
                     }
+                    events.push(Event::GunnerGone(gid as u32));
                 }
                 GameEvent::ToOwn(body) => {
                     if body.len() >= 4 && body[0] & 0x7f == 0 {

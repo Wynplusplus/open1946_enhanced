@@ -2,6 +2,8 @@
 
 /// Class names.
 pub const NET_USER: &str = "com.maddox.il2.net.NetUser";
+/// A pilot at a gun of another's aircraft (co-op).
+pub const NET_GUNNER: &str = "com.maddox.il2.objects.air.NetGunner";
 pub const NET_SERVER_PARAMS: &str = "com.maddox.il2.net.NetServerParams";
 
 fn put255(v: &mut Vec<u8>, s: &str) {

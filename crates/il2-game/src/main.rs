@@ -5045,6 +5045,73 @@ impl Game {
                         p.airframe.cut_part(&mut p.sim, part);
                     }
                 }
+                // Co-op: a remote pilot at a gun of an AI aircraft (`NetGunner`).
+                net::Event::AiManned {
+                    plane,
+                    cockpit,
+                    gunner,
+                } => {
+                    let Some(t) = self.traffic.as_mut() else {
+                        continue;
+                    };
+                    let seat = t.plane_class(plane).and_then(|c| {
+                        il2_data::Classes::new(&self.vfs, &self.fms.keys)
+                            .seat_infos(c)?
+                            .get(cockpit)
+                            .copied()
+                    });
+                    let Some(p) = t.planes.get_mut(plane) else {
+                        continue;
+                    };
+                    p.manned = match (gunner, seat) {
+                        (Some(g), Some(s))
+                            if s.kind != il2_data::CockpitKind::Pilot && s.turret >= 0 =>
+                        {
+                            eprintln!(
+                                "net: gunner {g} takes turret {} of {} (trigger {})",
+                                s.turret + 1,
+                                p.name,
+                                s.weapon_control
+                            );
+                            Some(traffic::MannedTurret {
+                                gunner: g,
+                                turret: s.turret as usize,
+                                trigger: s.weapon_control,
+                                yaw: 0.0,
+                                pitch: 0.0,
+                                fire: false,
+                                age: 0.0,
+                            })
+                        }
+                        _ => None,
+                    };
+                }
+                net::Event::GunnerAim(g, yaw, pitch, fire) => {
+                    if let Some(t) = self.traffic.as_mut() {
+                        for p in &mut t.planes {
+                            if let Some(m) = p.manned.as_mut().filter(|m| m.gunner == g) {
+                                if fire != m.fire && std::env::var_os("IL2_NET_LOG").is_some() {
+                                    eprintln!(
+                                        "net: gunner {g} at {yaw:.0}/{pitch:.0} fires {fire}"
+                                    );
+                                }
+                                m.yaw = yaw as f64;
+                                m.pitch = pitch as f64;
+                                m.fire = fire;
+                                m.age = 0.0;
+                            }
+                        }
+                    }
+                }
+                net::Event::GunnerGone(g) => {
+                    if let Some(t) = self.traffic.as_mut() {
+                        for p in &mut t.planes {
+                            if p.manned.as_ref().is_some_and(|m| m.gunner == g) {
+                                p.manned = None;
+                            }
+                        }
+                    }
+                }
                 net::Event::AiDead(n, _by) => {
                     if let Some(p) = self.traffic.as_mut().and_then(|t| t.planes.get_mut(n)) {
                         p.sim.structure.destroyed = true;

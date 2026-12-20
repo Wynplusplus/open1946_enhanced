@@ -85,6 +85,31 @@ The mission's aircraft are the server's like a dogfight pilot's aircraft is its 
 comes of them, parts torn off (`8`) and death (`10`, the killer twice), from their actor ids to
 everyone.
 
+## Gunners
+A pilot who takes a gunner's place does not create an aircraft at Fly: it spawns a
+`com.maddox.il2.objects.air.NetGunner` instead. Its spawn data: the aircraft's name
+(length-prefixed: the wing and number, `r01001`), the cockpit (1: its index in the class's
+`cockpitClass` list, all cockpits counted in co-op), then the user (reference). The server passes
+it on like an aircraft (to the clients that have loaded the mission).
+
+When the mission starts and the gunner's game finds that aircraft, it tells the aircraft, as
+messages to its owner (the server for the mission's aircraft, the pilot's game for a pilot's):
+- `12`: the cockpit (1), the gunner (reference): it sits there now (`netCockpitEnter`).
+- `13`: the cockpit with bit 7 set when the gun goes back to the AI (1), with Limited Ammunition
+  the rounds left in each of the cockpit's guns (2 each, `-1` unlimited), the gunner
+  (reference): the gun is its (`netCockpitAuto`). The aircraft's AI stops working that turret
+  (the cockpit's `aiTuretNum`, firing trigger group `weaponControlNum`).
+
+The aircraft's owner passes both on to everyone else that has the aircraft. From then on the
+gunner sends filtered updates from its `NetGunner` about ten times a second: the turret's yaw
+(2: `(yaw + 180)·65000/360`), its pitch with the trigger in bit 15 (2: `(pitch + 180)·32000/360`)
+and the multi-function switch (1). The angles are those of the original's `Turret.tu`: in the
+frame of the turret's first chunk (`Turret<k>A`) at rest, yaw to the right positive, pitch up.
+Every game that has the aircraft turns that turret and fires its guns as told; the guns belong to
+the gunner, whose own game decides what they hit. Without an update for 2 s the guns fall silent.
+Copilot and bombardier places send their controls as guaranteed `NetGunner` messages instead
+(`666` copilot, `667` bomb sight, `668` instruments back): not done by OpenIL2.
+
 ## OpenIL2
 `openil2 --host <port> --original --mission <co-op mission>` hosts this way (without
 `--original` co-op uses OpenIL2's own protocol, `behavior/multiplayer.md`). The game starts
@@ -96,6 +121,16 @@ damage the host's AI. The host's columns move and its guns fire as in single pla
 the columns where the mission puts them, and an OpenIL2 client shows the host's AI as it is
 told. Test hook: `IL2_COOP_HIT=n,t` (a client) tears the left wing off the host's AI aircraft n
 at t s.
+An original client may take a gunner's place in one of the host's AI aircraft: the host's AI
+leaves that turret alone and it fires where the client aims (for show: the client reports its
+hits). Not yet: gunners in pilots' aircraft, OpenIL2 clients in gunner places.
+
+**Known problem:** on FinsGulf (`IBCo-op1-GulfEscort`) the original client numbers the mission's
+aircraft five lower than OpenIL2's actor list does (it addresses `7GvShAP302` as 2626, OpenIL2
+expects 2631). So on that map it puts the host's AI updates and messages on the wrong
+aircraft. On Netmountains (`RRG_CoOp_02`) both agree. The airfields (55, two on water) and the
+bridges (1576) are made as the original makes them, so the five missing entries are still unexplained.
+
 Tested with the original 4.13 client joining an OpenIL2 host: it lists the same places, takes
 one, flies, starts in step with the host and sees the host's aircraft and AI (taking off, then
 flying the mission). The original's event log entries (user message 31) are written to the

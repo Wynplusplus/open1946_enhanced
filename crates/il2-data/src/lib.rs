@@ -325,6 +325,17 @@ impl<'a> Classes<'a> {
     /// hierarchy loads: its kind and its crew place (`astatePilotIndx`, default 0). `None` when
     /// the class names no cockpits; a single cockpit (not a list) gives `Some` of one seat.
     pub fn seats(&self, class: &str) -> Option<Vec<(CockpitKind, i32)>> {
+        Some(
+            self.seat_infos(class)?
+                .into_iter()
+                .map(|s| (s.kind, s.crew))
+                .collect(),
+        )
+    }
+
+    /// Like `seats`, with each cockpit's weapon trigger group (`weaponControlNum`, default 10)
+    /// and AI turret (`aiTuretNum`, default 0).
+    pub fn seat_infos(&self, class: &str) -> Option<Vec<SeatInfo>> {
         let full = if class.starts_with("com.") {
             class.to_owned()
         } else {
@@ -371,19 +382,27 @@ impl<'a> Classes<'a> {
                     } else {
                         CockpitKind::Other
                     };
-                    let index = chain
-                        .iter()
-                        .find_map(|c| {
-                            match self
-                                .class_properties(&c.this_class.replace('/', "."))
-                                .get("astatePilotIndx")?
-                            {
-                                anim::Value::Num(n) => Some(*n as i32),
-                                _ => None,
-                            }
-                        })
-                        .unwrap_or(0);
-                    (kind, index)
+                    // `Property.intValue` looks up the class, then its superclasses.
+                    let prop = |key: &str, default: i32| {
+                        chain
+                            .iter()
+                            .find_map(|c| {
+                                match self
+                                    .class_properties(&c.this_class.replace('/', "."))
+                                    .get(key)?
+                                {
+                                    anim::Value::Num(n) => Some(*n as i32),
+                                    _ => None,
+                                }
+                            })
+                            .unwrap_or(default)
+                    };
+                    SeatInfo {
+                        kind,
+                        crew: prop("astatePilotIndx", 0),
+                        weapon_control: prop("weaponControlNum", 10),
+                        turret: prop("aiTuretNum", 0),
+                    }
                 })
                 .collect(),
         )
@@ -788,6 +807,16 @@ pub enum CockpitKind {
     Bombardier,
     Gunner,
     Other,
+}
+
+/// One cockpit of an aircraft class (`Classes::seat_infos`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeatInfo {
+    pub kind: CockpitKind,
+    /// The crew place (`astatePilotIndx`).
+    pub crew: i32,
+    pub weapon_control: i32,
+    pub turret: i32,
 }
 
 /// One crew station of an aircraft (`Classes::cockpits`).

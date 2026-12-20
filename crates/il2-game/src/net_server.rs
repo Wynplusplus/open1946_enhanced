@@ -5,7 +5,7 @@ use il2_formats::ntrk_play::UnitKind;
 use il2_net::channel::{Channel, Incoming, Msg, OBJ_DESTROY, OBJ_SPAWN};
 use il2_net::control::{class_id, ServerControl, ServerEvent, Spawn};
 use il2_net::mission::{FingerTables, MissionEvent, MissionServer, SectFile};
-use il2_net::objects::{ServerParams, UserSpawn, NET_SERVER_PARAMS, NET_USER};
+use il2_net::objects::{ServerParams, UserSpawn, NET_GUNNER, NET_SERVER_PARAMS, NET_USER};
 use il2_net::relay::{ChatMsg, ClientId, Kind, Out, Peer, Relay, CHAT};
 use il2_net::stat::UserStat;
 use il2_net::{ChannelKey, Event, Listener};
@@ -150,6 +150,42 @@ pub enum GameEvent {
         actor: u16,
         body: Vec<u8>,
     },
+    /// Co-op: a client's pilot at a gun of the aircraft named `aircraft` (`NetGunner`): its
+    /// cockpit (index in the class's `cockpitClass` list).
+    Gunner {
+        gid: u16,
+        aircraft: String,
+        cockpit: u8,
+    },
+    /// A gunner's aim and trigger (`NetGunner` update): the turret's yaw (right positive) and
+    /// pitch in degrees.
+    GunnerAim {
+        gid: u16,
+        yaw: f32,
+        pitch: f32,
+        fire: bool,
+    },
+}
+
+/// A gunner's update (`NetGunner.Master.netUpdate`): yaw (2), pitch with the trigger in bit 15
+/// (2), the multi-function switch (1).
+pub fn gunner_aim(body: &[u8]) -> Option<(f32, f32, bool)> {
+    if body.len() < 4 {
+        return None;
+    }
+    let y = u16::from_be_bytes([body[0], body[1]]);
+    let p = u16::from_be_bytes([body[2], body[3]]);
+    let yaw = (y as f64 * 360.0 / 65000.0 - 180.0) as f32;
+    let pitch = ((p & 0x7fff) as f64 * 360.0 / 32000.0 - 180.0) as f32;
+    Some((yaw, pitch, p & 0x8000 != 0))
+}
+
+/// The `NetGunner` spawn data: the aircraft's name, the cockpit (the user reference trails).
+pub fn gunner_spawn(data: &[u8]) -> Option<(String, u8)> {
+    let n = *data.first()? as usize;
+    let name = data.get(1..1 + n)?;
+    let cockpit = *data.get(1 + n)?;
+    Some((String::from_utf8_lossy(name).into_owned(), cockpit))
 }
 
 /// The owner of the game's own objects in the relay.
@@ -451,6 +487,13 @@ impl Server {
     /// Hosts the mission as co-op: the lobby's places and ours (the server's pilot).
     pub fn set_coop(&mut self, places: Vec<crate::net_coop::CoopPlace>, own: Option<usize>) {
         say!(self, "co-op: {} places, ours {own:?}", places.len());
+        let mut ids: Vec<(&u16, &String)> = self.wing_aircraft.iter().collect();
+        ids.sort();
+        say!(
+            self,
+            "co-op: mission aircraft {:?}",
+            ids.iter().take(8).collect::<Vec<_>>()
+        );
         self.coop = Some(CoopState {
             places,
             own,
@@ -1046,6 +1089,16 @@ impl Server {
                                 self.events.push(GameEvent::Update { gid: o.gid, update });
                             }
                         }
+                        if o.kind == Kind::Gunner {
+                            if let Some((yaw, pitch, fire)) = gunner_aim(&f.body) {
+                                self.events.push(GameEvent::GunnerAim {
+                                    gid: o.gid,
+                                    yaw,
+                                    pitch,
+                                    fire,
+                                });
+                            }
+                        }
                     }
                 }
                 let out = self.relay.filtered(cid, f.obj, &f.body);
@@ -1122,6 +1175,27 @@ impl Server {
                         pilot,
                         key,
                         spawn,
+                    });
+                    self.known.push(o.gid);
+                }
+            } else if s.class == class_id(NET_GUNNER) {
+                let Some((aircraft, cockpit)) = gunner_spawn(&s.data) else {
+                    return;
+                };
+                say!(
+                    self,
+                    "client {cid} mans {aircraft} cockpit {cockpit} as {}",
+                    s.id
+                );
+                let out = self
+                    .relay
+                    .spawn(cid, s.id, s.class, Kind::Gunner, &s.data, 1, &peers);
+                self.send(out);
+                if let Some(o) = self.relay.find(cid, s.id) {
+                    self.events.push(GameEvent::Gunner {
+                        gid: o.gid,
+                        aircraft,
+                        cockpit,
                     });
                     self.known.push(o.gid);
                 }
@@ -1288,6 +1362,23 @@ impl Server {
                     m.obj,
                     hex(&body)
                 );
+                // A gunner takes its place (`12`) or the gun from the AI (`13`): the others
+                // hear it from the aircraft (`netCockpitEnter`, `netCockpitAuto` pass it on).
+                if matches!(m.body.first(), Some(12) | Some(13)) {
+                    let g = il2_net::relay::remap(&m.body, n, |r| self.relay.global(cid, r));
+                    let to: Vec<ClientId> = self
+                        .clients
+                        .iter()
+                        .filter(|c| c.loaded && c.id != cid)
+                        .map(|c| c.id)
+                        .collect();
+                    for t in to {
+                        let b = il2_net::relay::remap(&g, n, |r| self.relay.local(t, r));
+                        if let Some(i) = self.index(t) {
+                            self.clients[i].ch.send_guaranteed(m.obj | 0x8000, b);
+                        }
+                    }
+                }
                 self.events.push(GameEvent::AiNews { actor: m.obj, body });
             }
             return;
@@ -2157,6 +2248,22 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn gunner_messages_decode() {
+        // Yaw 0 (32500), pitch 10 degrees (16000 + 444) with the trigger, the multi switch.
+        let p = 16000 + (10.0f64 * 32000.0 / 360.0).round() as u16;
+        let mut b = 32500u16.to_be_bytes().to_vec();
+        b.extend_from_slice(&(p | 0x8000).to_be_bytes());
+        b.push(0);
+        let (yaw, pitch, fire) = gunner_aim(&b).unwrap();
+        assert!(yaw.abs() < 0.01 && (pitch - 10.0).abs() < 0.02 && fire);
+        // The spawn: the aircraft's name, the cockpit (the user's reference trails).
+        let mut s = vec![6];
+        s.extend_from_slice(b"r01001");
+        s.extend_from_slice(&[1, 0x80, 0x02]);
+        assert_eq!(gunner_spawn(&s), Some(("r01001".to_owned(), 1)));
     }
 
     #[test]
