@@ -28,6 +28,18 @@ aircraft. The aircraft's class id is the fingerprint of its Java class:
 line (for example `air.A_20C`). The aircraft spawn data ends with one reference: the user
 flying it.
 
+Aircraft spawn data, in order: a co-op flag (1); unless it is set, the army (1); fuel as a
+fraction of full (float); markings on (1); the network name and the loadout name
+(length-prefixed); position, orientation (azimuth, pitch, roll) and velocity (nine floats);
+damage levels of the 44 parts (22 bytes, one per pair of parts); the intact
+parts (8, long, a bit per part); the propeller and gun pod bits (1); then the weapon states,
+one bit per weapon of the loadout (each filled slot of the class's `weaponsRegister` list for
+that loadout, in order), set while that weapon has rounds, rounded up to whole bytes and absent
+when the loadout has no weapons; then the aircraft's state (engines, tanks, lights and so on),
+which a receiver may find cut short. The weapon states must be there: a receiver reads them
+before the state, and a spawn without them throws in its handler and the aircraft never
+appears (seen with the original client in co-op).
+
 The server keeps a copy of each and spawns it on the other clients under an id of its own:
 users on every approved client, aircraft on clients that have loaded the mission (a client
 that gets there later receives the ones already flying). A relayed user's host path is the

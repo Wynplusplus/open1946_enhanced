@@ -308,6 +308,7 @@ pub struct Server {
     coop: Option<CoopState>,
     /// The mission's aircraft (wing aircraft) by actor id: their names (`r01000`).
     wing_aircraft: HashMap<u16, String>,
+    last_ai_log: u64,
 }
 
 /// The server's co-op lobby and start.
@@ -443,6 +444,7 @@ impl Server {
             log: true,
             coop: None,
             wing_aircraft,
+            last_ai_log: 0,
         })
     }
 
@@ -682,6 +684,16 @@ impl Server {
     /// Co-op: a state update of the mission's aircraft `actor` (a filtered message from its
     /// actor id, `NetUpdate`), to every client with the mission loaded.
     pub fn ai_update(&mut self, actor: u16, body: &[u8]) {
+        // Every 5 s, one aircraft's position (the log only).
+        if self.log {
+            let now = self.ms();
+            if now / 5000 != self.last_ai_log / 5000 {
+                self.last_ai_log = now;
+                if let Some(u) = il2_formats::ntrk_play::NetUpdate::parse(body) {
+                    say!(self, "mission aircraft {actor} at {:.0?}", u.pos);
+                }
+            }
+        }
         for c in self.clients.iter_mut().filter(|c| c.loaded) {
             c.ch.send_filtered(actor | 0x8000, None, body.to_vec());
         }
@@ -1378,6 +1390,25 @@ impl Server {
             // Co-op: a place asked for (`13`), ready (`15`).
             Some(13) if m.body.len() >= 2 => self.coop_request(cid, m.body[1]),
             Some(15) => self.coop_ready(cid),
+            // An entry for the server's event log (`31`: kind, time, two names, a number and
+            // a place; `NetUser.replicateEventLog`). OpenIL2 keeps no event log file: logged.
+            Some(31) => {
+                let b = &m.body;
+                let name = |p: usize| -> Option<(String, usize)> {
+                    let n = *b.get(p)? as usize;
+                    let s = b.get(p + 1..p + 1 + n)?;
+                    Some((String::from_utf8_lossy(s).into_owned(), p + 1 + n))
+                };
+                if let Some((a, p)) = name(6) {
+                    if let Some((who, _)) = name(p) {
+                        say!(
+                            self,
+                            "client {cid} event {}: {a} {who}",
+                            b.get(1).unwrap_or(&0)
+                        );
+                    }
+                }
+            }
             // Zuti requests needing no answer here.
             Some(0x2b) | Some(0x2d) => {}
             _ => say!(self, "client {cid} user msg: {}", hex(&m.body)),
@@ -1888,6 +1919,7 @@ impl Server {
     pub fn fly_own(&mut self, class: i32, mut spawn: il2_net::aircraft::AircraftSpawn) {
         self.land_own();
         spawn.user = ID_USER;
+        let spawn_data = spawn.encode();
         let peers = self.peers();
         let out = self.relay.spawn_global(
             OWN,
@@ -1901,6 +1933,7 @@ impl Server {
         self.send(out);
         self.own_flying = true;
         say!(self, "our aircraft flies as {}", self.own_gid());
+        say!(self, "  spawn: {}", hex(&spawn_data));
     }
 
     /// Our aircraft's state update (filtered, `NetUpdate`).

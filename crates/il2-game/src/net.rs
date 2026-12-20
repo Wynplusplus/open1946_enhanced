@@ -196,6 +196,9 @@ struct Original {
     ready_sent: bool,
     /// Co-op host: the AI aircraft's intact parts and death as last told (by actor id).
     ai_told: HashMap<u16, (u64, bool)>,
+    /// Our spawn's weapon states (`getWeaponsBitStates`: a bit per weapon of the loadout, set
+    /// while it has rounds), which receivers read after the propeller byte.
+    weapon_bits: Vec<u8>,
 }
 
 /// The type bit for messages to an aircraft's owner (`docs/network/relay.md`).
@@ -442,6 +445,7 @@ impl Net {
         let mut n = Net::original(Box::new(server), name, army, key, loadout);
         if let Role::Original(o) = &mut n.role {
             o.master = true;
+            o.weapon_bits = weapon_bits(vfs, fms, key, loadout);
         }
         Ok(n)
     }
@@ -484,10 +488,11 @@ impl Net {
             "net: joined {addr}, mission {} (original protocol)",
             client.mission_name
         );
-        Ok((
-            Net::original(Box::new(client), name, army, key, loadout),
-            path,
-        ))
+        let mut n = Net::original(Box::new(client), name, army, key, loadout);
+        if let Role::Original(o) = &mut n.role {
+            o.weapon_bits = weapon_bits(vfs, fms, key, loadout);
+        }
+        Ok((n, path))
     }
 
     /// The network name our aircraft takes over the original protocol (the dogfight arming
@@ -536,6 +541,7 @@ impl Net {
                 coop_name: None,
                 ready_sent: false,
                 ai_told: HashMap::new(),
+                weapon_bits: Vec::new(),
             })),
             id: 0,
             name: name.to_owned(),
@@ -1014,11 +1020,19 @@ impl Net {
     }
 
     /// Co-op over the original protocol: our place's aircraft name (`r01000`).
-    pub fn set_coop_name(&mut self, name: &str, class: &str, army: u8) {
+    pub fn set_coop_name(
+        &mut self,
+        vfs: &Vfs,
+        fms: &il2_data::FlightModels,
+        name: &str,
+        class: &str,
+        army: u8,
+    ) {
         if let Role::Original(o) = &mut self.role {
             o.coop_name = Some(name.to_owned());
             o.key = class.to_owned();
             o.army = army;
+            o.weapon_bits = weapon_bits(vfs, fms, class, &o.loadout);
         }
     }
 
@@ -1322,6 +1336,7 @@ impl Net {
             );
             // Co-op: the mission's aircraft of our place (no army byte).
             spawn.coop = o.coop_name.is_some();
+            spawn.rest = o.weapon_bits.clone();
             o.server.fly_own(class, spawn);
             o.spawned = true;
             // A co-op client is ready once its aircraft exists (`15`).
@@ -2069,6 +2084,27 @@ fn state_of(id: u32, u: &il2_formats::ntrk_play::NetUpdate) -> AircraftState {
         destroyed: false,
         triggers: u.wct,
     }
+}
+
+/// A fresh aircraft's weapon states for its spawn (`getWeaponsBitStates`): one bit per weapon
+/// of the loadout (each filled slot of `weaponsRegister`), all set (every weapon has rounds).
+pub fn weapon_bits(vfs: &Vfs, fms: &il2_data::FlightModels, class: &str, loadout: &str) -> Vec<u8> {
+    let classes = il2_data::Classes::new(vfs, &fms.keys);
+    let n = classes
+        .aircraft_weapons(class)
+        .and_then(|w| {
+            w.loadouts
+                .iter()
+                .find(|(name, _)| name == loadout)
+                .or_else(|| w.loadouts.iter().find(|(name, _)| name == "default"))
+                .map(|(_, slots)| slots.iter().filter(|s| s.is_some()).count())
+        })
+        .unwrap_or(0);
+    let mut out = vec![0u8; n.div_ceil(8)];
+    for k in 0..n {
+        out[k / 8] |= 1 << (k % 8);
+    }
+    out
 }
 
 /// An AI aircraft's state as an original-protocol update.

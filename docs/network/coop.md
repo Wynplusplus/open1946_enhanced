@@ -96,6 +96,10 @@ damage the host's AI. The host's columns move and its guns fire as in single pla
 the columns where the mission puts them, and an OpenIL2 client shows the host's AI as it is
 told. Test hook: `IL2_COOP_HIT=n,t` (a client) tears the left wing off the host's AI aircraft n
 at t s.
+Tested with the original 4.13 client joining an OpenIL2 host: it lists the same places, takes
+one, flies, starts in step with the host and sees the host's aircraft and AI (taking off, then
+flying the mission). The original's event log entries (user message 31) are written to the
+network log.
 `openil2 --join <host:port> --original` with a co-op server asks for the place
 `--coop-wing`/`--coop-slot` (else the first free pilot's place), creates its aircraft, says it
 is ready and starts with the server.

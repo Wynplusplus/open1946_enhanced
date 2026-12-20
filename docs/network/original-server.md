@@ -52,8 +52,8 @@ OpenIL2's own multiplayer protocol.
   taken, so clients choosing that born place get other spots. `--at` starts airborne instead.
 - The player's aircraft belongs to the server's own side of the relay: its spawn goes to every
   client (and to late joiners from the object's history), and the client knows its pilot as
-  the server's user object. The spawn is a fresh one (`objects.md`): no aircraft-specific tail
-  and operate −1. Its network name must parse like a mission aircraft's: a regiment that
+  the server's user object. The spawn is a fresh one: all weapons loaded (the weapon states,
+  `relay.md`), nothing of the aircraft's state after them, and operate −1. Its network name must parse like a mission aircraft's: a regiment that
   exists, then squadron and wing digits and a two-digit number (`r010001` for red, `g010001`
   for blue) unless the arming screen's regiment, squadron and number name it,
   `arming.md`). A name that does not parse throws in the client's spawn handler, and the aircraft

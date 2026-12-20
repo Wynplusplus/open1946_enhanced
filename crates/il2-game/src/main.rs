@@ -9593,7 +9593,7 @@ fn main() {
                         .and_then(|p| places.get(p).cloned())
                         .unwrap_or_else(|| fail("co-op: no free place"));
                     eprintln!("net: co-op place {} ({})", place.aircraft(), place.class);
-                    n.set_coop_name(&place.aircraft(), &place.class, place.army);
+                    n.set_coop_name(&vfs, &fms, &place.aircraft(), &place.class, place.army);
                     args.coop_wing = Some(place.wing.clone());
                     args.coop_slot = Some(place.plane);
                     args.aircraft = place.class.clone();
@@ -9684,7 +9684,7 @@ fn main() {
                 .iter()
                 .position(|p| Some(&p.wing) == wing.as_ref() && p.plane == num && p.cockpit == 0);
             if let Some(p) = own.and_then(|i| places.get(i)) {
-                n.set_coop_name(&p.aircraft(), &p.class, p.army);
+                n.set_coop_name(&vfs, &fms, &p.aircraft(), &p.class, p.army);
                 args.aircraft = p.class.clone();
                 args.army = p.army;
                 args.coop_wing = Some(p.wing.clone());
