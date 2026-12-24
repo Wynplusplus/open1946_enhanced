@@ -207,6 +207,30 @@ struct ShipState {
     dying: bool,
     /// The speed it can still make, m/s (`CURRSPEED`).
     speed_cap: Option<f64>,
+    /// A network mirror's part damage still to report to the master (`80`): part, damage,
+    /// hit from the right. Kept only when `record` is set.
+    net_dmg: Vec<(usize, f64, bool)>,
+    record: bool,
+}
+
+/// A big ship as the network tells it (`BigshipGeneric`, docs/network/relay.md "Big ships").
+#[derive(Clone, Debug, PartialEq)]
+pub struct BigShipNet {
+    /// The speed it is down to, m/s rounded (0…126), or 127 at full speed.
+    pub speed: u8,
+    /// The parts' states (0 whole, 1 damaged, 2 destroyed), four to a byte.
+    pub states: Vec<u8>,
+    /// Where it settles to: depth (m), pitch and roll (°); with the settling's start and end
+    /// on the ground clock (s).
+    pub b1: [f64; 3],
+    pub t0: f64,
+    pub t1: f64,
+    /// Sinking: the depth it goes down to, and when it gets there (s).
+    pub dying: bool,
+    pub sink: f64,
+    pub t_stop: f64,
+    /// The ground clock now (s).
+    pub clock: f64,
 }
 
 pub struct Unit {
@@ -808,6 +832,91 @@ impl Ground {
                 u.yaw = dir.y.atan2(dir.x);
             }
         }
+    }
+
+    /// A big ship's state for the network (`None` for anything else).
+    pub fn big_ship_net(&self, col: usize, unit: usize) -> Option<BigShipNet> {
+        let u = self.columns.get(col)?.units.get(unit)?;
+        let c = &self.classes[u.class];
+        if !c.ship || c.parts.is_empty() {
+            return None;
+        }
+        let mut states = vec![0u8; c.parts.len().div_ceil(4)];
+        for (k, p) in u.ship.parts.iter().enumerate() {
+            states[k / 4] |= (p.1 & 3) << (2 * (k % 4));
+        }
+        Some(BigShipNet {
+            speed: u
+                .ship
+                .speed_cap
+                .filter(|&v| v < 2.0 * c.ship_speed)
+                .map_or(127, |v| v.round().clamp(0.0, 126.0) as u8),
+            states,
+            b1: [u.ship.b1.depth, u.ship.b1.pitch, u.ship.b1.roll],
+            t0: u.ship.t0,
+            t1: u.ship.t1,
+            dying: u.ship.dying || !u.alive,
+            sink: u.ship.sink_depth.unwrap_or(u.ship.b1.depth),
+            t_stop: u.ship.t_stop.max(u.ship.t1),
+            clock: self.clock,
+        })
+    }
+
+    /// A big ship's first vital part (tests).
+    pub fn vital_part(&self, col: usize, unit: usize) -> Option<usize> {
+        let u = self.columns.get(col)?.units.get(unit)?;
+        let c = &self.classes[u.class];
+        (0..c.parts.len()).find(|&k| c.parts[k].vital.is_some())
+    }
+
+    /// A network mirror keeps its big ships' part damage for the master (`80`).
+    pub fn record_ship_damage(&mut self, on: bool) {
+        for col in &mut self.columns {
+            for u in &mut col.units {
+                u.ship.record = on;
+            }
+        }
+    }
+
+    /// The part damage done to big ships since the last call: column, unit, part, damage
+    /// (0…1) and whether from the right.
+    pub fn take_ship_damage(&mut self) -> Vec<(usize, usize, usize, f64, bool)> {
+        let mut out = Vec::new();
+        for (ci, col) in self.columns.iter_mut().enumerate() {
+            for (ui, u) in col.units.iter_mut().enumerate() {
+                for (k, d, r) in u.ship.net_dmg.drain(..) {
+                    out.push((ci, ui, k, d, r));
+                }
+            }
+        }
+        out
+    }
+
+    /// The master takes a mirror's report (`80`): part `k` of a big ship takes `dmg` from
+    /// the right or left, as its own hit would (`InjurePart`). Returns the ship's position
+    /// if this sank it.
+    pub fn ship_part_damage(
+        &mut self,
+        col: usize,
+        unit: usize,
+        k: usize,
+        dmg: f64,
+        right: bool,
+        by: Option<usize>,
+        rng: &mut crate::weapons::Rng,
+    ) -> Option<DVec3> {
+        let clock = self.clock;
+        let u = self.columns.get_mut(col)?.units.get_mut(unit)?;
+        let c = &self.classes[u.class];
+        if !u.alive || u.ship.dying || k >= c.parts.len() || u.ship.parts[k].1 == 2 {
+            return None;
+        }
+        if by.is_some() {
+            u.hit_by = by;
+        }
+        u.ship.parts[k].0 += dmg;
+        u.ship.parts[k].2 = right;
+        injure(u, c, k, clock, rng)
     }
 
     /// Whether unit (`col`, `unit`) is a small ship (`ShipGeneric`: no parts).
@@ -1632,6 +1741,9 @@ impl Ground {
         let right = (DQuat::from_rotation_z(-u.yaw) * dir).y > 0.0;
         u.ship.parts[k].2 = right;
         u.ship.parts[k].0 += got / st.shot_max;
+        if u.ship.record {
+            u.ship.net_dmg.push((k, got / st.shot_max, right));
+        }
         injure(u, c, k, clock, rng)
     }
 
@@ -2299,6 +2411,11 @@ fn ship_blast(
         if v >= st.hit_min {
             u.ship.parts[k].2 = right;
             u.ship.parts[k].0 += (v - st.hit_min) / st.hit_max;
+            if u.ship.record {
+                u.ship
+                    .net_dmg
+                    .push((k, (v - st.hit_min) / st.hit_max, right));
+            }
             sunk = sunk.or(injure(u, c, k, clock, rng));
         }
     }
@@ -2318,6 +2435,9 @@ fn ship_blast(
         if v >= part.stre.near_min {
             u.ship.parts[k].2 = right;
             u.ship.parts[k].0 += v / part.stre.near_max;
+            if u.ship.record {
+                u.ship.net_dmg.push((k, v / part.stre.near_max, right));
+            }
             sunk = sunk.or(injure(u, c, k, clock, rng));
         }
     }
@@ -2644,5 +2764,58 @@ mod respawn_tests {
                 None => assert!(!dogfight),
             }
         }
+    }
+
+    /// A big ship told over the network (`relay.md`, "Big ships"): a mirror given the
+    /// master's part states and settling ends where the master is; a mirror records its own
+    /// part damage for the master.
+    #[test]
+    fn big_ship_over_the_network() {
+        let Ok(root) = std::env::var("IL2_ROOT") else {
+            return;
+        };
+        let vfs = il2_vfs::Vfs::open_install(root).unwrap();
+        let fms = il2_data::FlightModels::open(&vfs).unwrap();
+        let field = HeightField::from_raw(4, 4, &[0; 16]);
+        let text = "[MAIN]\n  MAP Kiev/load.ini\n[NStationary]\n  1_Static ships.Ship$\
+                    Destroyer_USSR_Type7 1 500 500 0 0 0 1 0\n";
+        let m = Mission::parse(text.as_bytes());
+        let mut master = Ground::from_mission(&vfs, &fms, &m, &field, "summer");
+        let mut mirror = Ground::from_mission(&vfs, &fms, &m, &field, "summer");
+        let s0 = master.big_ship_net(0, 0).expect("a big ship");
+        assert_eq!(s0.speed, 127);
+        assert!(s0.states.iter().all(|&b| b == 0));
+        // A vital part badly hurt: damaged, the ship settles and slows.
+        let c = &master.classes[master.columns[0].units[0].class];
+        let k = (0..c.parts.len())
+            .find(|&k| c.parts[k].vital.is_some())
+            .expect("a vital part");
+        let mut rng = crate::weapons::Rng::new(7);
+        assert!(master
+            .ship_part_damage(0, 0, k, 0.8, true, Some(3), &mut rng)
+            .is_none());
+        let s1 = master.big_ship_net(0, 0).unwrap();
+        assert_eq!((s1.states[k / 4] >> (2 * (k % 4))) & 3, 1);
+        assert!(s1.speed < 127);
+        assert!(s1.b1[0] > 0.0 && s1.t1 > s1.t0);
+        mirror.ship_message(0, 0, &crate::net_server::big_parts(&s1, false));
+        mirror.ship_message(0, 0, &crate::net_server::big_drown(&s1, s1.t1 - s1.clock));
+        let s2 = mirror.big_ship_net(0, 0).unwrap();
+        assert_eq!((s2.states.clone(), s2.speed), (s1.states.clone(), s1.speed));
+        for i in 0..3 {
+            assert!((s2.b1[i] - s1.b1[i]).abs() < 0.1, "{:?} {:?}", s2.b1, s1.b1);
+        }
+        assert!(((s2.t1 - s2.clock) - (s1.t1 - s1.clock)).abs() < 0.1);
+        // The death message: time, killer, then the sinking.
+        let d = crate::net_server::big_death(&s1, 0x8005, 1234, true);
+        assert_eq!(d.len(), 1 + 8 + 2 + 16 + 8);
+        assert_eq!(u16::from_be_bytes([d[9], d[10]]), 0x8005);
+        // A mirror's own blast is kept for the master.
+        mirror.record_ship_damage(true);
+        let at = mirror.columns[0].units[0].pos;
+        mirror.explode(at, 50.0, 0, &mut rng);
+        let dmg = mirror.take_ship_damage();
+        assert!(!dmg.is_empty() && dmg.iter().all(|d| d.0 == 0 && d.1 == 0 && d.3 > 0.0));
+        assert!(mirror.take_ship_damage().is_empty());
     }
 }

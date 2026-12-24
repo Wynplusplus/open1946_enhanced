@@ -5183,10 +5183,30 @@ impl Game {
                 }
             }
         }
+        // Tests (`IL2_NET_DAMAGE_SHIP=k,t`): at t s a vital part of the k-th shared object
+        // (a big ship) takes 0.8 damage.
+        if let Some((k, t)) = std::env::var("IL2_NET_DAMAGE_SHIP").ok().and_then(|v| {
+            let (k, t) = v.split_once(',')?;
+            Some((k.parse::<usize>().ok()?, t.parse::<f64>().ok()?))
+        }) {
+            static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if self.clock >= t && !DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                if let (Some(&(c, u)), Some(g)) = (net.shared_ground().get(k), self.ground.as_mut())
+                {
+                    if let Some(part) = g.vital_part(c, u) {
+                        eprintln!("test: damaging part {part} of shared ground object {k}");
+                        g.ship_part_damage(c, u, part, 0.8, true, Some(0), &mut self.combat.rng);
+                    }
+                }
+            }
+        }
         // Our score for everyone's statistics (`NetUserStat.score`): kills, less friends.
         net.send_stat(self.combat.tally.score(&[], false, false) as f64);
-        if let Some(g) = self.ground.as_ref() {
+        if let Some(g) = self.ground.as_mut() {
             net.share_vehicles(g);
+            // A client keeps its damage to big ships for the master.
+            g.record_ship_damage(net.original_role() == Some(false));
+            net.share_big_ships(g);
         }
         for e in net.poll(&self.vfs, &self.fms, &self.field) {
             match e {
@@ -5350,6 +5370,18 @@ impl Game {
                     if let Some(g) = self.ground.as_mut() {
                         let by = (who != 0).then_some(traffic::REMOTE + who as usize);
                         g.destroy_remote(col, unit, by);
+                    }
+                }
+                net::Event::ShipMessage(col, unit, body) => {
+                    if let Some(g) = self.ground.as_mut() {
+                        g.ship_message(col, unit, &body);
+                    }
+                }
+                net::Event::ShipDamage(who, col, unit, part, dmg, right) => {
+                    // A sinking shows up among the ground's deaths, which the host tells.
+                    if let Some(g) = self.ground.as_mut() {
+                        let by = (who != 0).then_some(traffic::REMOTE + who as usize);
+                        g.ship_part_damage(col, unit, part, dmg, right, by, &mut self.combat.rng);
                     }
                 }
                 net::Event::Fire(spawns) => {

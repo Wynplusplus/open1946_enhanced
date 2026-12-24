@@ -111,6 +111,20 @@ pub enum GameEvent {
         id: u16,
         by: u16,
     },
+    /// A big ship's news from the master (`83` part states, `100` settling; a client).
+    ShipMessage {
+        id: u16,
+        body: Vec<u8>,
+    },
+    /// A mirror's damage to a big ship's part (`80`; the server): damage 0…1, from the
+    /// right, the one who did it.
+    ShipDamage {
+        id: u16,
+        part: usize,
+        dmg: f64,
+        right: bool,
+        by: u16,
+    },
     /// Mission house `n` (`[Buildings]` lines but plates, counted from 0) was destroyed.
     HouseDead {
         n: u32,
@@ -325,6 +339,9 @@ pub struct Server {
     vehicles: HashMap<u16, (VehicleState, bool, u64)>,
     /// Small ships sunk, with the server time of their death (ms).
     ships_sunk: HashMap<u16, u64>,
+    /// Big ships as last told (`relay.md`, "Big ships"): the state, the states sent last,
+    /// when the next `83` may go (ms), and whether their death went out.
+    big_ships: HashMap<u16, BigShip>,
     /// The `[Buildings]` manager's id, its houses' starting states (alive), and the houses
     /// destroyed since.
     houses_id: Option<u16>,
@@ -478,6 +495,7 @@ impl Server {
             dead_ground: HashMap::new(),
             vehicles: HashMap::new(),
             ships_sunk: HashMap::new(),
+            big_ships: HashMap::new(),
             houses_id,
             houses_init: m
                 .buildings
@@ -1100,6 +1118,22 @@ impl Server {
             Incoming::Filtered(f) => {
                 // A death request for a parked aircraft or a gun (`68`, the killer, untimed).
                 if f.obj & 0x8000 == 0 && self.ground_kinds.contains_key(&f.obj) {
+                    // A mirror's damage to a big ship's parts (`80`: part, damage byte,
+                    // the one who did it; up to 14).
+                    if f.body.first() == Some(&80) && self.big_ships.contains_key(&f.obj) {
+                        for c in f.body[1..].chunks_exact(4) {
+                            let r = u16::from_be_bytes([c[2], c[3]]);
+                            let by = if r == 0 { 0 } else { self.relay.global(cid, r) };
+                            self.events.push(GameEvent::ShipDamage {
+                                id: f.obj,
+                                part: c[0] as usize,
+                                dmg: ((c[1] & 127) as f64 + 1.0) / 128.0,
+                                right: c[1] & 128 != 0,
+                                by,
+                            });
+                        }
+                        return;
+                    }
                     if f.body.first() == Some(&68) {
                         let by = ref_at_end(&f.body).map_or(0, |r| self.relay.global(cid, r));
                         self.ground_death(f.obj, by);
@@ -1350,6 +1384,27 @@ impl Server {
                         .map(|e| *e.0)
                         .collect();
                     for id in ships {
+                        if let Some(b) = self.big_ships.get(&id) {
+                            // A big ship: `73` (−1), then its settling (`100`) or its sinking
+                            // (`68`, with how far it has got), then its parts (`83`).
+                            let mut body = vec![73];
+                            body.extend((-1i64).to_be_bytes());
+                            let st = &b.state;
+                            let dog = !self.born.is_empty();
+                            let mut out = vec![body];
+                            match b.killer {
+                                Some((by, t)) if st.dying => {
+                                    let by = self.relay.local(cid, by);
+                                    out.push(big_death(st, by, t, true));
+                                }
+                                _ => out.push(big_drown(st, st.t1 - st.clock)),
+                            }
+                            out.push(big_parts(st, dog));
+                            for body in out {
+                                self.clients[i].ch.send_guaranteed(id | 0x8000, body);
+                            }
+                            continue;
+                        }
                         let t = self.ships_sunk.get(&id).map_or(-1, |&t| t as i64);
                         let mut body = vec![73];
                         body.extend(t.to_be_bytes());
@@ -1754,6 +1809,13 @@ impl Server {
             self.ships_sunk.insert(id, now);
         }
         say!(self, "ground object {id} destroyed by {by}");
+        let now = self.ms();
+        if let Some(b) = self.big_ships.get_mut(&id) {
+            // A big ship's death goes out once its sinking is worked out (`big_ships`).
+            b.killer = Some((by, now));
+            self.events.push(GameEvent::GroundDead { id, by });
+            return;
+        }
         let to: Vec<ClientId> = self
             .clients
             .iter()
@@ -1957,6 +2019,74 @@ pub trait Link {
     fn set_ships(&mut self, _ids: &[u16]) {}
     /// The actor ids that are train wagons (`relay.md`, "Trains"): their deaths are shared.
     fn set_trains(&mut self, _ids: &[u16]) {}
+    /// The big ships' state, every frame (the server tells their parts, settling and
+    /// sinking; `relay.md`, "Big ships").
+    fn big_ships(&mut self, _states: &[(u16, crate::ground::BigShipNet)]) {}
+    /// Our damage to big ships' parts for the master (`80`; a client): ship, then part,
+    /// damage 0…1, from the right.
+    fn ship_damage(&mut self, _id: u16, _parts: &[(usize, f64, bool)]) {}
+}
+
+/// A big ship as the server keeps it.
+#[derive(Clone, Debug)]
+struct BigShip {
+    state: crate::ground::BigShipNet,
+    sent: Option<crate::ground::BigShipNet>,
+    next_parts: u64,
+    /// Killed: by whom and when (server ms); and whether its `68` went out.
+    killer: Option<(u16, u64)>,
+    death_sent: bool,
+}
+
+/// A value over `scale` as the big ships' shorts carry it: 0…32767, or −32767…32767 when
+/// `signed`.
+fn short_of(v: f64, scale: f64, signed: bool) -> [u8; 2] {
+    let x = (v / scale).clamp(if signed { -1.0 } else { 0.0 }, 1.0);
+    ((x * 32767.0) as i32).clamp(-32767, 32767).to_be_bytes()[2..]
+        .try_into()
+        .unwrap()
+}
+
+/// `master_sendDrown` (`100`): where the ship settles to and in how many seconds.
+pub(crate) fn big_drown(b: &crate::ground::BigShipNet, secs: f64) -> Vec<u8> {
+    let mut v = vec![100];
+    v.extend(short_of(b.b1[0], 1000.0, false));
+    v.extend(short_of(b.b1[1], 90.0, true));
+    v.extend(short_of(b.b1[2], 90.0, true));
+    v.extend(short_of(secs.max(0.0), 1200.0, false));
+    v
+}
+
+/// `send_bufferized_PartsState` (`83`): the speed it is down to (not in dogfights), then the
+/// parts' states.
+pub(crate) fn big_parts(b: &crate::ground::BigShipNet, dogfight: bool) -> Vec<u8> {
+    let mut v = vec![83];
+    if !dogfight {
+        v.push(b.speed);
+    }
+    v.extend(&b.states);
+    v
+}
+
+/// `send_DeathCommand` (`68`): the time of death, the killer, the settling it ends at and over
+/// how long, the sinking's depth (its pitch and roll 0, OpenIL2 keeps none) and how long that
+/// takes; to a joiner also how long ago the settling began (ms).
+pub(crate) fn big_death(b: &crate::ground::BigShipNet, by: u16, time: u64, join: bool) -> Vec<u8> {
+    let mut v = vec![68];
+    v.extend((time as i64).to_be_bytes());
+    v.extend(by.to_be_bytes());
+    v.extend(short_of(b.b1[0], 1000.0, false));
+    v.extend(short_of(b.b1[1], 90.0, true));
+    v.extend(short_of(b.b1[2], 90.0, true));
+    v.extend(short_of(b.t1 - b.t0, 1200.0, false));
+    v.extend(short_of(b.sink, 1000.0, false));
+    v.extend(short_of(0.0, 90.0, true));
+    v.extend(short_of(0.0, 90.0, true));
+    v.extend(short_of(b.t_stop - b.t1, 1200.0, false));
+    if join {
+        v.extend((((b.clock - b.t0) * 1000.0) as i64).to_be_bytes());
+    }
+    v
 }
 
 /// A shared vehicle as the game has it.
@@ -2032,6 +2162,74 @@ pub fn read_vehicle_move(body: &[u8]) -> Option<([f64; 3], f64)> {
 }
 
 impl Link for Server {
+    fn big_ships(&mut self, states: &[(u16, crate::ground::BigShipNet)]) {
+        let now = self.ms();
+        let dog = !self.born.is_empty();
+        let to: Vec<ClientId> = self
+            .clients
+            .iter()
+            .filter(|c| c.loaded)
+            .map(|c| c.id)
+            .collect();
+        let mut out = Vec::new();
+        for (id, st) in states {
+            let b = self.big_ships.entry(*id).or_insert_with(|| BigShip {
+                state: st.clone(),
+                sent: Some(st.clone()),
+                next_parts: 0,
+                killer: None,
+                death_sent: false,
+            });
+            b.state = st.clone();
+            let sent = b.sent.clone().unwrap_or_else(|| st.clone());
+            // The sinking, once worked out (or 2 s after the death at the latest).
+            if let Some((by, t)) = b.killer {
+                if !b.death_sent && (st.dying && st.t_stop > st.t1 || now >= t + 2000) {
+                    b.death_sent = true;
+                    for &c in &to {
+                        let by = self.relay.local(c, by);
+                        out.push(Out::Guaranteed {
+                            to: c,
+                            obj: id | 0x8000,
+                            body: big_death(st, by, t, false),
+                        });
+                    }
+                }
+                continue;
+            }
+            // A new settling (`100`).
+            if (st.b1 != sent.b1 || st.t1 != sent.t1) && !st.dying {
+                for &c in &to {
+                    out.push(Out::Guaranteed {
+                        to: c,
+                        obj: id | 0x8000,
+                        body: big_drown(st, st.t1 - st.clock),
+                    });
+                }
+                let mut s2 = sent.clone();
+                s2.b1 = st.b1;
+                s2.t1 = st.t1;
+                b.sent = Some(s2);
+            }
+            // The parts and speed (`83`), at most every 0.65–1.1 s.
+            let sent = b.sent.clone().unwrap_or_else(|| st.clone());
+            if (st.states != sent.states || st.speed != sent.speed) && now >= b.next_parts {
+                b.next_parts = now + 650 + (now.wrapping_mul(2_654_435_761) >> 7) % 451;
+                for &c in &to {
+                    out.push(Out::Guaranteed {
+                        to: c,
+                        obj: id | 0x8000,
+                        body: big_parts(st, dog),
+                    });
+                }
+                let mut s2 = sent;
+                s2.states = st.states.clone();
+                s2.speed = st.speed;
+                b.sent = Some(s2);
+            }
+        }
+        self.send(out);
+    }
     fn set_ships(&mut self, ids: &[u16]) {
         for &id in ids {
             self.ground_kinds.insert(id, UnitKind::Ship);

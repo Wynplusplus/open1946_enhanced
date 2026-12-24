@@ -79,8 +79,10 @@ pub struct Client {
     actor_msgs: Vec<(u16, Vec<u8>)>,
     /// The mission's vehicles (`relay.md`, "Columns").
     vehicle_ids: std::collections::HashSet<u16>,
-    /// The mission's small ships (`relay.md`, "Ships").
+    /// The mission's ships (`relay.md`, "Ships", "Big ships").
     ship_ids: std::collections::HashSet<u16>,
+    /// Our damage to big ships' parts not yet reported (under 1/128): ship and part.
+    ship_dmg: std::collections::HashMap<(u16, usize), (f64, bool)>,
     /// The mission's train wagons (`relay.md`, "Trains").
     train_ids: std::collections::HashSet<u16>,
     bound: bool,
@@ -205,6 +207,7 @@ impl Client {
             actor_msgs: Vec::new(),
             vehicle_ids: Default::default(),
             ship_ids: Default::default(),
+            ship_dmg: Default::default(),
             train_ids: Default::default(),
             bound: false,
             houses_id: None,
@@ -464,12 +467,23 @@ impl Client {
             }
             if self.ship_ids.contains(&id) {
                 // Small ships: `68` sunk (time, killer), `73` the time of death (−1 afloat).
+                // Big ships also: `83` parts, `100` settling; their `68` carries the
+                // sinking after the killer (`relay.md`, "Big ships").
+                if matches!(body.first(), Some(83 | 100)) {
+                    say!(self, "ship {id}: {}", hex(&body));
+                    self.events.push(GameEvent::ShipMessage { id, body });
+                    continue;
+                }
                 let t = body
                     .get(1..9)
                     .map_or(-1, |b| i64::from_be_bytes(b.try_into().unwrap()));
                 match body.first() {
                     Some(68) if t >= 0 => {
-                        let r = ref_at(&body);
+                        let r = if body.len() > 11 {
+                            u16::from_be_bytes([body[9], body[10]])
+                        } else {
+                            ref_at(&body)
+                        };
                         let by = if body.len() >= 11 && r & 0x8000 != 0 {
                             r & 0x7fff
                         } else {
@@ -822,6 +836,38 @@ impl Link for Client {
     }
     fn set_ships(&mut self, ids: &[u16]) {
         self.ship_ids = ids.iter().copied().collect();
+    }
+    fn ship_damage(&mut self, id: u16, parts: &[(usize, f64, bool)]) {
+        // `mirror_send_bufferized_Damage`: per part the damage in 128ths (less one) with the
+        // right side in the top bit, and us as the one who did it; damage under 1/128 waits.
+        let by = self.own.map_or(0, |o| o | 0x8000);
+        for &(k, d, r) in parts {
+            let e = self.ship_dmg.entry((id, k)).or_insert((0.0, r));
+            e.0 += d;
+            e.1 = r;
+        }
+        let ready: Vec<(usize, f64, bool)> = self
+            .ship_dmg
+            .iter()
+            .filter(|(key, v)| key.0 == id && v.0 >= 1.0 / 128.0)
+            .map(|(key, v)| (key.1, v.0, v.1))
+            .collect();
+        for chunk in ready.chunks(14) {
+            let mut m = vec![80];
+            for &(k, d, r) in chunk {
+                self.ship_dmg.remove(&(id, k));
+                if k > 255 {
+                    continue;
+                }
+                let b = ((d * 128.0) as i32 - 1).clamp(0, 127) as u8 | if r { 128 } else { 0 };
+                m.push(k as u8);
+                m.push(b);
+                m.extend(by.to_be_bytes());
+            }
+            if m.len() > 1 {
+                self.ch.send_filtered(id, None, m);
+            }
+        }
     }
     fn set_trains(&mut self, ids: &[u16]) {
         self.train_ids = ids.iter().copied().collect();

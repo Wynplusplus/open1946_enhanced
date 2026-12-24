@@ -229,6 +229,12 @@ pub enum Event {
     Credit(Credit),
     /// Co-op: ground unit (column, unit) destroyed, by pilot `from` (0 the host's side).
     GroundDead(u32, usize, usize),
+    /// Over the original protocol: a big ship's news from the master (column, unit, the
+    /// message; `Ground::ship_message`).
+    ShipMessage(usize, usize, Vec<u8>),
+    /// Over the original protocol, as master: pilot `from` damaged part `part` of big ship
+    /// (column, unit) by `dmg`, from the right or not.
+    ShipDamage(u32, usize, usize, usize, f64, bool),
     /// Over the original protocol: the server orders vehicle (column, unit) to `dst` (x, y),
     /// arriving in the seconds given (0: stop).
     VehicleMove(usize, usize, glam::DVec2, f64),
@@ -1336,6 +1342,26 @@ impl Net {
                         events.push(Event::GroundDead(u32::from(by), c, u));
                     }
                 }
+                GameEvent::ShipMessage { id, body } => {
+                    if let Role::Original(o) = &self.role {
+                        if let Some(&(c, u)) = o.ground_rev.get(&id) {
+                            events.push(Event::ShipMessage(c, u, body));
+                        }
+                    }
+                }
+                GameEvent::ShipDamage {
+                    id,
+                    part,
+                    dmg,
+                    right,
+                    by,
+                } => {
+                    if let Role::Original(o) = &self.role {
+                        if let Some(&(c, u)) = o.ground_rev.get(&id) {
+                            events.push(Event::ShipDamage(u32::from(by), c, u, part, dmg, right));
+                        }
+                    }
+                }
             }
         }
         // Co-op client: the server's AI aircraft as last told, one frame per poll with news.
@@ -1779,7 +1805,6 @@ impl Net {
             .zip(&ids)
             .find(|(e, _)| matches!(e, crate::net_actors::Entry::Houses))
             .map(|(_, &id)| id);
-        o.server.bind_actors(houses);
         o.wing_ids = plan
             .iter()
             .zip(&ids)
@@ -1787,12 +1812,16 @@ impl Net {
             .map(|(_, &id)| id)
             .zip(crate::net_actors::wing_aircraft(text))
             .collect();
-        let Some(ground) = ground else { return };
+        let Some(ground) = ground else {
+            o.server.bind_actors(houses);
+            return;
+        };
         let mut k = 0;
         for (e, &id) in plan.iter().zip(&ids) {
             if let crate::net_actors::Entry::Unit(kind) = e {
                 if let Some((_, Some(cu))) = ground.actors.get(k) {
-                    let small_ship = *kind == UnitKind::Ship && ground.is_small_ship(cu.0, cu.1);
+                    // Small and big ships (`relay.md`, "Ships", "Big ships").
+                    let small_ship = *kind == UnitKind::Ship;
                     let train = *kind == UnitKind::Unknown && ground.is_train(cu.0, cu.1);
                     if small_ship
                         || train
@@ -1827,6 +1856,35 @@ impl Net {
             .map(|v| v.0)
             .collect();
         o.server.set_trains(&trains);
+        // Last: the actors' news held till now is read with every kind known (a joiner's
+        // ships, vehicles and wagons come before the game has paired them).
+        o.server.bind_actors(houses);
+    }
+
+    /// Over the original protocol: the big ships' state to the link (a host tells their parts,
+    /// settling and sinking), and a client's damage to them for the master. Every frame.
+    pub fn share_big_ships(&mut self, ground: &mut crate::ground::Ground) {
+        use il2_formats::ntrk_play::UnitKind;
+        let Role::Original(o) = &mut self.role else {
+            return;
+        };
+        let states: Vec<(u16, crate::ground::BigShipNet)> = o
+            .ground
+            .iter()
+            .filter(|(_, v)| v.1 == UnitKind::Ship)
+            .filter_map(|(&(c, u), &(id, _))| Some((id, ground.big_ship_net(c, u)?)))
+            .collect();
+        o.server.big_ships(&states);
+        let mut by_ship: std::collections::BTreeMap<u16, Vec<(usize, f64, bool)>> =
+            Default::default();
+        for (c, u, k, d, r) in ground.take_ship_damage() {
+            if let Some(&(id, _)) = o.ground.get(&(c, u)) {
+                by_ship.entry(id).or_default().push((k, d, r));
+            }
+        }
+        for (id, parts) in by_ship {
+            o.server.ship_damage(id, &parts);
+        }
     }
 
     /// Over the original protocol: tells the link where the shared vehicles are (a host sends

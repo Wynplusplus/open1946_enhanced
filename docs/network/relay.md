@@ -131,6 +131,8 @@ a mirror. Their deaths:
   of waiting for the master. Respawns (`82`) are left to each machine's own respawn timer.
   Columns, small ships and trains are shared (below). Test hook:
   `IL2_NET_KILL_GROUND=k,t` destroys the k-th shared object at t s as if we had.
+  `IL2_NET_DAMAGE_SHIP=k,t` gives a vital part of the k-th shared object (a big ship) 0.8
+  damage at t s.
 
 ## Columns (`TankGeneric`, `CarGeneric`)
 A column's vehicles move on the master only; each mirror is driven by its messages.
@@ -166,8 +168,43 @@ server started, `NetServerParams.getServerTime`); only their deaths travel.
 - **Joining**: guaranteed `73` with the time of death, −1 for a ship afloat.
 - **Dogfight respawn**: guaranteed `82`.
 - Gunfire goes out as filtered `70` (gun, time float, target, aim) and `84` (tracking).
-- Big ships (`BigshipGeneric`) have their own messages (parts, drowning) and are not shared by
-  OpenIL2 yet. OpenIL2 shares small ships' deaths both ways and sends no gunfire.
+- OpenIL2 shares small ships' deaths both ways and sends no gunfire.
+
+## Big ships (`BigshipGeneric`)
+A big ship's parts are damaged on the master; mirrors report their hits and show what the
+master tells. A short below scales a value v as `v / scale` clamped (to 0…1, or −1…1 when
+signed) × 32767.
+- **Damage reports** (mirror → master, filtered, untimed, at most every 65–115 ms): `80`, then
+  up to 14 entries: part (byte), damage (byte: damage × 128 − 1, clamped 0…127, plus 128 when
+  hit from the right), the one who did it (reference). Parts already destroyed, and damage
+  under 1/128, are left out; the master adds each entry's `(byte & 127 + 1) / 128` to the part
+  and works the part out as for its own hits. A dying ship ignores them.
+- **Part states** (master, guaranteed, when they change, at most every 0.65–1.1 s): `83`, then
+  outside dogfights the speed the ship is down to (rounded m/s, 0…126; 127 at full speed),
+  then the parts' states (0 whole, 1 damaged, 2 destroyed) four to a byte, the first part in
+  the lowest two bits. A mirror only raises its parts' states, and only lowers its speed.
+- **Settling** (master, guaranteed, when a vital part's damage changes where the ship settles
+  to): `100`, then four shorts: depth (scale 1000 m), pitch and roll (90°, signed), and the
+  time to get there (1200 s).
+- **Death** (master, guaranteed): `68`, the time of death (long, server ms), the killer
+  (reference), then eight shorts: the settled depth, pitch and roll as above, the settling's
+  length (1200 s), the sinking's depth (1000 m), pitch and roll (90°), and the sinking's length
+  after the settling (1200 s). A joiner's copy adds a long: how long ago the settling began
+  (ms).
+- **Joining**: `73` with −1 (long), then `100` with the settling still to come, or the death,
+  then `83`. A joiner reads these only once it has paired the mission's actors, so it keeps
+  every actor message till then and reads them with all the kinds known.
+- **Speed** (mirror → master, guaranteed): `86` and the speed byte; the master only slows
+  down. Carrier deck places: `93` (below).
+- **OpenIL2:**
+  - As master it sends `83`, `100`, the death once its own sinking is worked out (at the
+    latest 2 s after), and the joiner's three messages. OpenIL2 keeps no sinking pitch or
+    roll, so those go as 0.
+  - As a mirror it applies `83` and `100` and sinks the ship by its own model on `68`.
+  - It sends `80` for the part damage its own hits do. It also keeps its own damage, as it
+    does for every unit it destroys.
+  - Not sent: the gunfire messages (`224` + n), speed reports (`86`). In multiplayer over
+    the original protocol only stationary ships exist, because moving columns are left out.
 
 ## Trains (`Wagon`)
 Each wagon and the locomotive is a mission actor. Trains run their routes on every machine.
