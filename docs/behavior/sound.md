@@ -157,7 +157,13 @@ OpenIL2 says, as the original:
   the player's own aircraft and the AI mans its first turret (`actorVoice` 4), the gunner
   (actor 5) says "Maneuver immediately, enemy on our tail", "Break right" or "Break left" instead,
   on the same 27 s clock, while the seat after the last turret's (`astatePilotStates[turrets]`) is
-  hurt under 90. The original's call as a wing turns to defend itself is not ported;
+  hurt under 90;
+- turning to defend (`Pilot.setPriorities`, docs/behavior/ai.md): an AI aircraft of our side
+  that turns to defend against a pressing fighter or attack aircraft asks for the same "clear
+  my tail" call (`speakClearTail` directly, on its 37 s clock only). Not ported: the
+  original's tiny chance (2 in 30000 a pass, for timid pilots) that the pilot bails out
+  instead, and an attack aircraft without bombs asking the next of its flight to cover it
+  ("Check your six" from the attacked pilot);
 - the player's gunners pick up an enemy with none in sight before (`speakRearGunEA`, docs/
   behavior/ai.md "Gunners"): actor 1 says "Attention", "Fighters" (fighters), "Bombers" (bombers
   and dive bombers) or "bandits", and its clock place (`speakTarget_O_Clock`), at most every 60 s,

@@ -775,7 +775,9 @@ point and under 600 m: machine guns inside `convAI + (4 − skill)·200/g`, cann
 rotation rate.
 
 Every 8 ticks a pilot whose danger passes `(1 − 0.12·skill)·U(0.95, 1.01)` turns to defence,
-with the maneuvers above. Otherwise the flight's tasks (`AirGroup`, below) decide whether it
+with the maneuvers above. The danger must be a fighter or an attack aircraft (`TypeStormovik`)
+that is flying and fit. Each such pass the pilot also calls "clear my tail" (docs/behavior/
+sound.md). Otherwise the flight's tasks (`AirGroup`, below) decide whether it
 attacks or keeps to the route. Being shot at follows `Pilot.setAsDanger` (skill 0 notices 2 %, skill 1 3 %, skill
 2–3 after a second in the maneuver). Danger grows with `nDanCoeff` from every look an
 attacker takes.

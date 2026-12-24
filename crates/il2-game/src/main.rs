@@ -3136,12 +3136,14 @@ impl Game {
                     ][(self.combat.rng.uniform() * 2.0) as usize % 2];
                     said.push((c, v, vec![o.to_owned(), w.to_owned()]));
                 }
-                traffic::Shout::ClearTail => {
-                    // `speakDanger` (27 s) → `speakClearTail` (37 s).
+                traffic::Shout::ClearTail | traffic::Shout::Defending => {
+                    // `speakDanger` (27 s) → `speakClearTail` (37 s); turning to defend asks
+                    // `speakClearTail` directly.
                     let Some(ti) = t.squadron_place(who).and_then(radio::this_is) else {
                         continue;
                     };
-                    if !self.radio.ready("danger", who, now, 27.0)
+                    if (shout == traffic::Shout::ClearTail
+                        && !self.radio.ready("danger", who, now, 27.0))
                         || !self.radio.ready("cleartail", who, now, 37.0)
                     {
                         continue;

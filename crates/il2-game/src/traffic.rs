@@ -61,6 +61,8 @@ pub struct MannedTurret {
 }
 
 pub struct AiPlane {
+    /// What `decide` has the pilot say this pass (`setPriorities`' "clear my tail").
+    shout: Option<Shout>,
     pub name: String,
     /// Its number as painted (`typedName`).
     pub typed: String,
@@ -591,6 +593,7 @@ impl Traffic {
                     _ => String::new(),
                 };
                 t.planes.push(AiPlane {
+                    shout: None,
                     typed,
                     name: format!("{}{}", wing.name, i),
                     army: wing_army(&armies, &wing.name),
@@ -792,6 +795,7 @@ impl Traffic {
             player_queue_shift: None,
             airfields: Vec::new(),
             planes: vec![AiPlane {
+                shout: None,
                 name: "target".into(),
                 typed: String::new(),
                 army: 1,
@@ -3207,6 +3211,9 @@ impl Traffic {
                     enemy_fighters: self.enemy_fighters.contains(&p.wing),
                 };
                 decide(p, fighter, bullet_speed.is_some(), &others, &known, &ctx);
+                if let (Some(sh), Some(d)) = (p.shout.take(), p.man.danger) {
+                    self.shouts.push((n, d, sh));
+                }
                 if p.man.task == crate::maneuver::TASK_ATTACK_AIR {
                     self.air_attack.insert(p.wing.clone());
                 }
@@ -4002,8 +4009,12 @@ fn decide(
     );
     let skill = p.man.skill as f64;
     let thr = (1.0 - 0.12 * skill) * p.man.rnd.range(0.95, 1.01);
-    let danger = ok(p.man.danger).filter(|d| d.fighter).cloned();
+    let danger = ok(p.man.danger)
+        .filter(|d| d.fighter || d.stormovik)
+        .cloned();
     if let (Some(d), true) = (danger, p.man.danger_aggressiveness > thr) {
+        // "Clear my tail" on its own clock (`speakClearTail`, 37 s), not `speakDanger`'s.
+        p.shout = Some(Shout::Defending);
         if n != TASK_DEFENCE {
             p.man.set_task(TASK_DEFENCE);
             p.man.clear_stack();
@@ -4667,6 +4678,9 @@ pub enum Shout {
     CheckFire,
     /// An enemy fighter: "clear my tail".
     ClearTail,
+    /// Turning to defend against a pressing attacker (`setPriorities`): "clear my tail",
+    /// without `speakDanger`'s clock.
+    Defending,
 }
 
 /// What an aircraft shows to the eye (`VisCheck`): (conspicuous, bright). Bright is fire on
@@ -5216,5 +5230,93 @@ mod score_tests {
         u.player_wing = Some("g0100".into());
         u.planes[0].said = [false; 3];
         assert!(u.leader_calls().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod defend_tests {
+    use glam::DVec3;
+
+    fn attacker(stormovik: bool) -> crate::maneuver::Other {
+        crate::maneuver::Other {
+            id: 0,
+            pos: DVec3::new(-300.0, 0.0, 1000.0),
+            vel: DVec3::X * 100.0,
+            ori: glam::DQuat::IDENTITY,
+            w: DVec3::ZERO,
+            army: 2,
+            ok: true,
+            fighter: !stormovik,
+            energy: 9.81 * 1000.0 + 5000.0,
+            t_turn: 20.0,
+            vmax_allowed: 200.0,
+            wing: "g0100".into(),
+            busy: false,
+            aoa: 0.0,
+            engines: Vec::new(),
+            radius: 6.0,
+            crew: 1,
+            stormovik,
+            bomber: false,
+            bombs_out: false,
+            danger: None,
+            danger_aggr: 0.0,
+            half_span: 5.5,
+            conspicuous: false,
+            bright: false,
+            firing: false,
+            overload: 1.0,
+            vmax_h: 160.0,
+        }
+    }
+
+    /// `setPriorities`: pressed hard by a fighter or an attack aircraft, the pilot turns to
+    /// defend and calls "clear my tail"; a mild threat changes nothing.
+    #[test]
+    fn turning_to_defend_calls_for_help() {
+        use crate::maneuver::TASK_DEFENCE;
+        let Ok(root) = std::env::var("IL2_ROOT") else {
+            return;
+        };
+        let vfs = il2_vfs::Vfs::open_install(root).unwrap();
+        let fms = il2_data::FlightModels::open(&vfs).unwrap();
+        let pos = DVec3::new(0.0, 0.0, 1000.0);
+        let ctx = super::AttackCtx {
+            order: Vec::new(),
+            target_group: None,
+            hold: false,
+            opening: false,
+            enemy_fighters: true,
+        };
+        for (stormovik, aggr, defends) in
+            [(false, 1.0, true), (true, 1.0, true), (false, 0.2, false)]
+        {
+            let mut t = super::Traffic::single(
+                &vfs,
+                &fms,
+                "air.LAGG_3SERIES29",
+                pos,
+                pos + DVec3::X,
+                100.0,
+            )
+            .unwrap();
+            let p = &mut t.planes[0];
+            p.man.danger = Some(0);
+            p.man.danger_aggressiveness = aggr;
+            super::decide(
+                p,
+                true,
+                true,
+                &[attacker(stormovik)],
+                &Default::default(),
+                &ctx,
+            );
+            assert_eq!(p.man.task == TASK_DEFENCE, defends, "{stormovik} {aggr}");
+            assert_eq!(
+                p.shout.take() == Some(super::Shout::Defending),
+                defends,
+                "{stormovik} {aggr}"
+            );
+        }
     }
 }
