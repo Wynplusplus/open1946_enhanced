@@ -88,6 +88,64 @@ pub struct Frame<'a> {
     pub heading_bug: f64,
     /// The waypoint flown to.
     pub waypoint: Option<DVec2>,
+    /// The game clock, s (`Time.current()` / 1000).
+    pub clock: f64,
+}
+
+/// The receiver's looping sounds (`SndAircraft.playMorseEffect`), by index: the samples of the
+/// `aircraft.morse` and `aircraft.morse.extra` presets.
+pub const LOOP_FILES: [&str; 10] = [
+    "BeaconCarrier.wav",
+    "BeaconStatic.wav",
+    "Lorenz_Dash.wav",
+    "Lorenz_Dot.wav",
+    "Lorenz_Solid.wav",
+    "Lorenz_Outer_Marker.wav",
+    "Lorenz_Inner_Marker.wav",
+    "Static.wav",
+    "RadioStatic.wav",
+    "RadioStatic2.wav",
+];
+const CARRIER: usize = 0;
+const BEACON_STATIC: usize = 1;
+const DASH: usize = 2;
+const DOT: usize = 3;
+const SOLID: usize = 4;
+const OUTER: usize = 5;
+const INNER: usize = 6;
+const YG_CARRIER: usize = 7;
+const STATIC1: usize = 8;
+const STATIC2: usize = 9;
+
+/// The music volume the receiver's loudness follows (`AudioDevice.vMusic`, 0…14): OpenIL2
+/// keeps the original's default.
+const MUSIC_VOLUME: f64 = 8.0;
+
+/// The rotating YG beacon's sector letters, one per 30° (`Cockpit.updateBeacons`).
+const YG_SECTORS: &[u8; 12] = b"DWRKANUGMLFS";
+
+/// How `getSignalAttenuation` is asked.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Beacon,
+    Station,
+    Yg,
+    /// Only the terrain ring advances.
+    Sample,
+}
+
+/// The sample of a morse character (`SndAircraft.getCharArray`), if it has one.
+pub fn morse_file(c: char) -> Option<String> {
+    let name = match c {
+        'A'..='Z' | '0'..='9' => c.to_string(),
+        ',' => "comma".into(),
+        '.' => "period".into(),
+        '?' => "question".into(),
+        '-' => "hyphen".into(),
+        ' ' => "space".into(),
+        _ => return None,
+    };
+    Some(format!("Morse_{name}.wav"))
 }
 
 /// The receiver: the tuned channel, the signal model's memory and this frame's readings.
@@ -113,6 +171,15 @@ pub struct Radio {
     pub needle: f64,
     pub beam: Beam,
     rng: u32,
+    /// The looping sounds' levels, by `LOOP_FILES` index.
+    pub loops: [f32; 10],
+    /// Morse characters still to play, their level, and when the one playing ends (clock, s).
+    pub morse: std::collections::VecDeque<char>,
+    pub morse_level: f32,
+    pub morse_until: f64,
+    statics: [f64; 2],
+    yg_clear: bool,
+    yg_chars: u32,
 }
 
 impl Default for Radio {
@@ -135,6 +202,13 @@ impl Default for Radio {
             needle: 0.0,
             beam: Beam::default(),
             rng: 0x2545_F491,
+            loops: [0.0; 10],
+            morse: Default::default(),
+            morse_level: 0.0,
+            morse_until: 0.0,
+            statics: [0.0; 2],
+            yg_clear: true,
+            yg_chars: 0,
         }
     }
 }
@@ -225,6 +299,7 @@ impl Radio {
         }
         self.channel = to;
         self.beam = Beam::default();
+        self.silence();
         if to == 0 {
             self.listen = Listen::None;
             self.off = false;
@@ -261,7 +336,56 @@ impl Radio {
         self.listen = Listen::None;
         self.off = false;
         self.beam = Beam::default();
+        self.silence();
         true
+    }
+
+    /// `stopMorseSounds`.
+    fn silence(&mut self) {
+        self.loops = [0.0; 10];
+        self.morse.clear();
+    }
+
+    /// `isMorseSequencePlaying`.
+    fn morse_playing(&self, clock: f64) -> bool {
+        !self.morse.is_empty() || clock < self.morse_until
+    }
+
+    /// `morseSequenceStart`: the text's characters, one after the other, at `level`.
+    fn morse_start(&mut self, text: &str, level: f64) {
+        self.morse = text
+            .to_uppercase()
+            .chars()
+            .filter(|&c| morse_file(c).is_some())
+            .collect();
+        self.morse_level = level as f32;
+    }
+
+    /// Plays this frame's receiver sounds: the loops at their levels and the next morse
+    /// character when the last one has ended. `on`: the cockpit is in use.
+    pub fn play(
+        &mut self,
+        audio: &mut crate::audio::Audio,
+        vfs: &il2_vfs::Vfs,
+        clock: f64,
+        on: bool,
+    ) {
+        const KEY: u64 = 0xBEAC_0000_0000;
+        for (i, file) in LOOP_FILES.iter().enumerate() {
+            let gain = if on { self.loops[i] } else { 0.0 };
+            audio.loop_sample(vfs, KEY + i as u64, file, gain);
+        }
+        if !on {
+            self.morse.clear();
+            return;
+        }
+        if clock >= self.morse_until {
+            if let Some(c) = self.morse.pop_front() {
+                let len =
+                    morse_file(c).map_or(0.0, |f| audio.once_sample(vfs, &f, self.morse_level));
+                self.morse_until = clock + len.max(0.05);
+            }
+        }
     }
 
     /// The beacon followed (`Cockpit.getBeacon`): none for YG beacons; the other side's decoy at
@@ -292,59 +416,201 @@ impl Radio {
 
     /// `updateBeacons`, once a frame with the cockpit in use.
     pub fn update(&mut self, f: &Frame, list: &[Beacon], decoys: &[DVec2], t: &Tables) {
+        let music = (MUSIC_VOLUME + 1.0) / 15.0;
         match self.listen {
             Listen::Lorenz => {
                 self.beam = Beam::default();
-                if let (Some(p), Some(b)) = (
+                match (
                     self.followed(list, decoys, f.pos, f.field),
                     list.get(self.channel.wrapping_sub(1)),
                 ) {
-                    self.beam = ride_beam(b, p, f);
+                    (Some(p), Some(b)) => {
+                        self.beam = ride_beam(b, p, f);
+                        self.lorenz_sound();
+                    }
+                    _ => self.silence(),
+                }
+                // `isOnBlindLandingMarker`, which the cockpits ask each frame.
+                if self.beam.inner {
+                    self.loops[INNER] = 1.0;
+                } else if self.beam.outer {
+                    self.loops[OUTER] = 1.0;
+                } else {
+                    self.loops[INNER] = 0.0;
+                    self.loops[OUTER] = 0.0;
                 }
             }
             Listen::Beacon | Listen::Station => {
                 let station = self.listen == Listen::Station;
-                match self.followed(list, decoys, f.pos, f.field) {
-                    Some(p) => {
-                        let p = p + DVec3::Z * 20.0;
-                        let d = f.pos - p;
-                        let mut rel = d.y.atan2(d.x).to_degrees() - (f.yaw + 180.0);
-                        rel = (rel + 180.0) % 360.0;
-                        while rel < 0.0 {
-                            rel += 360.0;
-                        }
-                        while rel >= 360.0 {
-                            rel -= 360.0;
-                        }
-                        if rel > 270.0 {
-                            rel -= 360.0;
-                        }
-                        if rel > 90.0 {
-                            rel = -(rel - 180.0);
-                        }
-                        self.range = self.attenuation(p, f, station, t);
-                        if self.rnd() < 0.02 {
-                            self.error = self.terrain_night_error(f);
-                        }
-                        rel += self.error;
-                        let v = floatindex(cvt(1.0 - self.range, 0.0, 1.0, 0.0, 9.0), &t.volume);
-                        self.needle = v * rel + (self.rnd() - 0.5) * self.range;
-                        return;
+                if let Some(p) = self.followed(list, decoys, f.pos, f.field) {
+                    let p = p + DVec3::Z * 20.0;
+                    let d = f.pos - p;
+                    let mut rel = d.y.atan2(d.x).to_degrees() - (f.yaw + 180.0);
+                    rel = (rel + 180.0) % 360.0;
+                    while rel < 0.0 {
+                        rel += 360.0;
                     }
-                    None => {}
+                    while rel >= 360.0 {
+                        rel -= 360.0;
+                    }
+                    if rel > 270.0 {
+                        rel -= 360.0;
+                    }
+                    if rel > 90.0 {
+                        rel = -(rel - 180.0);
+                    }
+                    let mode = if station { Mode::Station } else { Mode::Beacon };
+                    self.range = self.attenuation(p, f, mode, t);
+                    if self.rnd() < 0.02 {
+                        self.error = self.terrain_night_error(f);
+                    }
+                    rel += self.error;
+                    let v = floatindex(cvt(1.0 - self.range, 0.0, 1.0, 0.0, 9.0), &t.volume);
+                    if station {
+                        // The station's music is not played; its static is.
+                        self.radio_static((-0.5 + (1.0 - v * music)) * 2.0);
+                    } else {
+                        let noise = self.rnd() * self.range;
+                        let ms = (f.clock * 1000.0) % 60_000.0;
+                        if ms <= 500.0 && !self.morse_playing(f.clock) {
+                            let id = list[self.channel - 1].id.clone();
+                            self.morse_start(&id, v * music * 0.75);
+                        } else {
+                            let level = v * music * 0.75 - noise;
+                            self.loops[CARRIER] = (level * 0.85) as f32;
+                            self.loops[BEACON_STATIC] = ((-0.7 + (1.0 - level)) * 3.333) as f32;
+                        }
+                    }
+                    self.needle = v * rel + (self.rnd() - 0.5) * self.range;
+                    return;
                 }
                 self.range = 1.0;
                 self.needle = 0.0;
+                if !station {
+                    self.loops[CARRIER] = 0.0;
+                    self.loops[BEACON_STATIC] = 0.0;
+                }
             }
-            _ => {
+            Listen::Yg => {
+                self.range = 1.0;
+                self.needle = 0.0;
+                if let Some(b) = list.get(self.channel.wrapping_sub(1)) {
+                    self.yg_sound(b, f, t);
+                }
+            }
+            Listen::None => {
                 self.range = 1.0;
                 self.needle = 0.0;
             }
         }
     }
 
-    /// `getSignalAttenuation` for a non-directional beacon or a station at `p`.
-    fn attenuation(&mut self, p: DVec3, f: &Frame, station: bool, t: &Tables) -> f64 {
+    /// The Lorenz receiver's tones (`listenLorenzBlindLanding`): a steady tone on the beam,
+    /// dots to one side and dashes to the other, louder with the signal.
+    fn lorenz_sound(&mut self) {
+        let (angle, signal) = (self.beam.angle, self.beam.signal);
+        let fade = self.rnd() * (0.5 - signal);
+        let level = cvt(signal * 2.0, 0.0, 0.75, 0.0, 1.2) - fade;
+        if angle.abs() < 0.3 {
+            self.loops[DASH] = 0.0;
+            self.loops[DOT] = 0.0;
+            self.loops[SOLID] = level as f32;
+        } else {
+            let (dot, dash) = if angle > 12.0 {
+                (1.0, 0.0)
+            } else if angle < -12.0 {
+                (0.0, 1.0)
+            } else {
+                (
+                    cvt(angle, -6.0, 3.0, 0.0, 1.0),
+                    cvt(angle, -3.0, 6.0, 1.0, 0.0),
+                )
+            };
+            self.loops[SOLID] = 0.0;
+            self.loops[DASH] = (dash * level) as f32;
+            self.loops[DOT] = (dot * level) as f32;
+        }
+    }
+
+    /// `playRadioStatic`: two static loops wandering in level, the louder one at `level`.
+    fn radio_static(&mut self, level: f64) {
+        for i in 0..2 {
+            let r = self.rnd();
+            let d = if r < 0.2 {
+                -1.0
+            } else if r > 0.8 {
+                1.0
+            } else {
+                0.0
+            };
+            self.statics[i] = (self.statics[i] + d * 0.1).max(0.0);
+        }
+        if self.statics[0] > self.statics[1] {
+            self.statics[0] = level;
+        } else {
+            self.statics[1] = level;
+        }
+        self.loops[STATIC1] = self.statics[0] as f32;
+        self.loops[STATIC2] = self.statics[1] as f32;
+    }
+
+    /// `playYEYGMorseCode`: the rotating beacon sweeps a 30° beam round every 30 s, sending
+    /// its sector's letter; for the first 30 s of every five minutes it sends its identifier's
+    /// letters in turn instead.
+    fn yg_sound(&mut self, b: &Beacon, f: &Frame, t: &Tables) {
+        let ms = f.clock * 1000.0;
+        let sweep = cvt(ms % 30_000.0, 0.0, 30_000.0, 0.0, 360.0);
+        let ident = ms % 300_000.0 <= 30_000.0;
+        let d = f.pos - DVec3::new(b.x, b.y, 0.0);
+        let mut bearing = d.x.atan2(d.y).to_degrees() - 180.0;
+        bearing = (bearing + 180.0) % 360.0;
+        while bearing < 0.0 {
+            bearing += 360.0;
+        }
+        while bearing >= 360.0 {
+            bearing -= 360.0;
+        }
+        let off = (sweep - bearing).abs();
+        let p = DVec3::new(b.x, b.y, f.field.height_at(b.x, b.y) + 40.0);
+        let width = 15.0;
+        if off > width {
+            self.attenuation(p, f, Mode::Sample, t);
+            self.loops[YG_CARRIER] = 0.0;
+            self.yg_clear = true;
+            return;
+        }
+        let a = self.attenuation(p, f, Mode::Yg, t);
+        if a == 1.0 {
+            return;
+        }
+        let level = (1.0 - a) * ((width - off) / width);
+        self.loops[YG_CARRIER] = (level * 0.5) as f32;
+        let deg = sweep as i32;
+        if deg % 15 == 0 {
+            self.yg_clear = true;
+        }
+        if deg % 13 == 0 && (!self.morse_playing(f.clock) || self.yg_clear) {
+            let c = if ident {
+                let id: Vec<char> = b.id.chars().collect();
+                let c = id.get((self.yg_chars % 2) as usize).copied().unwrap_or(' ');
+                self.yg_chars += 1;
+                c
+            } else {
+                self.yg_chars = 0;
+                let mut i = (sweep / 30.0) as usize;
+                if i >= YG_SECTORS.len() {
+                    i = 0;
+                }
+                YG_SECTORS[i] as char
+            };
+            self.morse_start(&c.to_string(), level);
+            self.yg_clear = false;
+        }
+    }
+
+    /// `getSignalAttenuation` for an emitting point `p`.
+    fn attenuation(&mut self, p: DVec3, f: &Frame, mode: Mode, t: &Tables) -> f64 {
+        let station = mode == Mode::Station;
         let v = f.pos - p;
         let dist = v.length().max(1e-3);
         let step = dist / 500.0;
@@ -371,8 +637,17 @@ impl Radio {
             prev = a;
         }
         shadow *= 0.166666;
-        self.sample_mountains(f);
+        if mode == Mode::Sample {
+            return 0.0;
+        }
         let horizon = line_of_sight_delta(p.z, alt, dist);
+        if mode == Mode::Yg {
+            let r = cvt(shadow, 0.0, 500_000.0, 0.0, 1.0)
+                + cvt(horizon, -10_000.0, 0.0, 1.0, 0.0)
+                + floatindex(cvt(dist, 0.0, 190_000.0, 0.0, 6.0), &t.propagation);
+            return r.min(1.0);
+        }
+        self.sample_mountains(f);
         let dh = alt - p.z;
         let cone = 1.0 - cvt((dist - dh).atan2(dh).to_degrees(), 20.0, 40.0, 0.0, 1.0);
         let (k, lo, hi, extra, span, reach) = if station {
@@ -744,6 +1019,7 @@ mod tests {
                 realistic: true,
                 heading_bug: 0.0,
                 waypoint: None,
+                clock: 0.0,
             };
             radio.update(&f, &list, &[], &Tables::default());
             let t = radio.table(&f, &list, &[]);
@@ -773,9 +1049,89 @@ mod tests {
             realistic: true,
             heading_bug: 0.0,
             waypoint: None,
+            clock: 0.0,
         };
         radio.update(&f, &list, &[], &Tables::default());
         assert!(radio.beam.needle.abs() > 20.0, "{:?}", radio.beam);
+    }
+
+    /// Every sound the receiver plays is in the install.
+    #[test]
+    fn receiver_samples_in_install() {
+        let Ok(root) = std::env::var("IL2_ROOT") else {
+            return;
+        };
+        let vfs = il2_vfs::Vfs::open_install(&root).unwrap();
+        let mut files: Vec<String> = LOOP_FILES.iter().map(|f| f.to_string()).collect();
+        files.extend(
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789,.?- "
+                .chars()
+                .filter_map(morse_file),
+        );
+        for f in files {
+            let d = vfs.read(&format!("samples/{f}"));
+            assert!(d.is_ok(), "samples/{f}");
+            assert!(
+                crate::audio::decode_wav(&d.unwrap()).is_some(),
+                "{f} decodes"
+            );
+        }
+    }
+
+    #[test]
+    fn receiver_sounds() {
+        let field = HeightField {
+            width: 100,
+            height: 100,
+            heights: vec![0.0; 100 * 100],
+            water: Vec::new(),
+            mask: None,
+        };
+        let t = Tables {
+            propagation: vec![0.0, 0.4, 0.6, 0.77, 0.89, 0.97, 1.0],
+            volume: (0..10).map(|i| i as f32 / 9.0).collect(),
+        };
+        let mut nd = beacon(Kind::Beacon, false);
+        nd.x = 10_000.0;
+        nd.y = 10_000.0;
+        nd.id = "KX".into();
+        let list = vec![nd];
+        let mut r = Radio::default();
+        r.step(true, &list, false, false);
+        let frame = |clock: f64| Frame {
+            pos: DVec3::new(10_000.0, 2_000.0, 1500.0),
+            yaw: 90.0,
+            sun_z: 1.0,
+            field: &field,
+            realistic: true,
+            heading_bug: 0.0,
+            waypoint: None,
+            clock,
+        };
+        // At the top of a minute the identifier is keyed.
+        r.update(&frame(60.2), &list, &[], &t);
+        assert_eq!(r.morse.iter().collect::<String>(), "KX");
+        // Otherwise the carrier sounds.
+        r.morse.clear();
+        r.update(&frame(70.0), &list, &[], &t);
+        assert!(r.loops[CARRIER] > 0.0, "{:?}", r.loops);
+        // Tuning away silences everything.
+        r.step(false, &list, false, false);
+        assert_eq!(r.loops, [0.0; 10]);
+        // The Lorenz tones: steady on the beam, dots or dashes off it.
+        r.beam = Beam {
+            angle: 0.1,
+            signal: 0.6,
+            ..Default::default()
+        };
+        r.lorenz_sound();
+        assert!(r.loops[SOLID] > 0.0 && r.loops[DOT] == 0.0 && r.loops[DASH] == 0.0);
+        r.beam.angle = 20.0;
+        r.lorenz_sound();
+        assert!(r.loops[DOT] > 0.0 && r.loops[DASH] == 0.0 && r.loops[SOLID] == 0.0);
+        r.beam.angle = -20.0;
+        r.lorenz_sound();
+        assert!(r.loops[DASH] > 0.0 && r.loops[DOT] == 0.0);
     }
 
     #[test]
@@ -812,6 +1168,7 @@ mod tests {
                 realistic: true,
                 heading_bug: 0.0,
                 waypoint: None,
+                clock: 0.0,
             };
             ride_beam(&b, p, &f)
         };

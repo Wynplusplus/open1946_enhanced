@@ -155,9 +155,39 @@ aircraft at horizontal distance r from the beacon and height h above it:
 
 OpenIL2 answers these calls for every cockpit class that doesn't override them.
 
+## The receiver's sounds (`SndAircraft` morse effects, `aircraft.morse` presets)
+Heard only while a cockpit is in use. The loudness follows `(music volume + 1) / 15`; OpenIL2
+keeps the original's default music volume of 8. Tuning stops every sound below
+(`stopMorseSounds`).
+
+- **Non-directional beacon:**
+  - In the first half second of every minute, when no identifier is already playing, the
+    beacon's identifier is keyed in morse, one `Morse_<letter>` sample after another, at
+    `v × loudness × 0.75`.
+  - Otherwise the carrier (`BeaconCarrier`) plays at 0.85 × `level`, with `BeaconStatic` at
+    `(0.3 − level) × 3.333`. Here `level = v × loudness × 0.75 − rnd × range`.
+- **Station:** two static loops (`RadioStatic`, `RadioStatic2`) drift in level by 0.1 steps
+  at random. The louder of the two is set to `(0.5 − v × loudness) × 2` each frame. The
+  station's music is not played.
+- **Lorenz beam:**
+  - The level is `cvt(2 × signal, 0, 0.75, 0, 1.2) − rnd × (0.5 − signal)`.
+  - Within 0.3° of the beam, the steady tone (`Lorenz_Solid`) plays at that level.
+  - Otherwise dots (`Lorenz_Dot`) at `cvt(angle, −6, 3, 0, 1)` and dashes (`Lorenz_Dash`) at
+    `cvt(angle, −3, 6, 1, 0)` times the level, all dots past 12° and all dashes past −12°.
+  - The marker tones (`Lorenz_Inner_Marker`, else `Lorenz_Outer_Marker`) play at full level
+    over a marker.
+- **YG beacon:** a 30° beam sweeps round every 30 s.
+  - **Within 15° of the aircraft's bearing from the beacon:**
+    - `Static` plays at half of `(1 − range) × (15 − off) / 15`. The range is a YG variant of
+      the attenuation: `cvt(shadow, 0, 500 000, 0, 1) + cvt(lineOfSightDelta, −10 km, 0, 1, 0)
+      + floatindex(cvt(d, 0, 190 km, 0, 6), prop)`, from 40 m above the beacon.
+    - At each whole degree of the sweep divisible by 13, a letter is keyed:
+      - in the first 30 s of every five minutes, the identifier's two letters in turn;
+      - otherwise the sector's letter of `DWRKANUGMLFS`.
+  - **Elsewhere:** the static stops.
+
 ## Not in OpenIL2 yet
-- The receiver's sounds: morse identifiers, carrier tones, Lorenz dots, dashes and markers,
-  station music and static.
+- Station music, and showing morse as text (`showMorseAsText`).
 - Hayrake carrier beacons.
 - Lightning's interference.
 - Dead beacons: OpenIL2 doesn't place the beacon objects in the world, so they never die.

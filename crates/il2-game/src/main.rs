@@ -7953,6 +7953,7 @@ impl Game {
                     .has(difficulty::Flag::RealisticNavInstruments),
                 heading_bug: self.heading_bug,
                 waypoint: route.get(cur).map(|w| glam::DVec2::new(w.x, w.y)),
+                clock: self.clock,
             };
             self.nav.update(
                 &f,
@@ -8161,6 +8162,9 @@ impl Game {
                 _ => self.audio.stop(key),
             }
         }
+        // The receiver's beacon tones and morse, heard in the cockpit.
+        self.nav
+            .play(&mut self.audio, &self.vfs, self.clock, cam.is_some());
         for (at, power) in std::mem::take(&mut self.combat.booms) {
             let name = if power >= 50.0 {
                 "explode.big"

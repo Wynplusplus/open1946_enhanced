@@ -4,7 +4,13 @@ Status: **data layout specified**; the native sound engine (`mg_snd.dll`) is not
 curves are interpreted by their names (marked).
 
 ## Files
-- Samples: `samples/<file>.wav` (in `fb_sound*.SFS`), PCM, mostly mono 16-bit 44.1 kHz.
+- Samples: `samples/<file>.wav`, in the archives and in the install's loose `samples/` folder.
+  - Engine and weapon samples are PCM, mostly mono 16-bit at 22.05 or 44.1 kHz.
+  - Speech, the ambient `Sounds` and the radio receiver's samples (`Morse_*`, `Lorenz_*`,
+    beacon carriers and static) are MPEG layer 3 inside the WAV (format tag 0x55):
+    - mono at 44.1 kHz, the speech at 11 025 Hz (MPEG 2.5);
+    - the `fact` chunk's sample count is unreliable, so the decoded stream's length counts.
+  - OpenIL2 decodes both.
 - Presets: `presets/sounds/<name>.prs` (section-file syntax); `my_presets/sounds/` may override engine presets.
   - `[common]`: `mode`, `type` (`mixer`), `infinite`, EAX settings.
   - `[spl] <dB>`: loudness.

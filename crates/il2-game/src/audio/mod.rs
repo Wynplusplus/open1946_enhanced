@@ -17,6 +17,64 @@ pub struct Clip {
 }
 
 /// Decodes a PCM WAV file (8 or 16 bit, mono or stereo) to mono.
+/// Decodes an MPEG audio stream to mono samples, with its sample rate.
+fn decode_mp3(data: &[u8]) -> Option<(Vec<f32>, u32)> {
+    use symphonia::core::audio::SampleBuffer;
+    use symphonia::core::codecs::DecoderOptions;
+    use symphonia::core::errors::Error;
+    use symphonia::core::formats::FormatOptions;
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+    use symphonia::core::probe::Hint;
+    let mss = MediaSourceStream::new(
+        Box::new(std::io::Cursor::new(data.to_vec())),
+        Default::default(),
+    );
+    let mut hint = Hint::new();
+    hint.with_extension("mp3");
+    let probed = symphonia::default::get_probe()
+        .format(
+            &hint,
+            mss,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
+        .ok()?;
+    let mut format = probed.format;
+    let track = format.default_track()?;
+    let id = track.id;
+    let mut dec = symphonia::default::get_codecs()
+        .make(&track.codec_params, &DecoderOptions::default())
+        .ok()?;
+    let (mut out, mut rate) = (Vec::new(), track.codec_params.sample_rate.unwrap_or(44_100));
+    loop {
+        let pkt = match format.next_packet() {
+            Ok(p) => p,
+            Err(_) => break,
+        };
+        if pkt.track_id() != id {
+            continue;
+        }
+        match dec.decode(&pkt) {
+            Ok(buf) => {
+                let spec = *buf.spec();
+                rate = spec.rate;
+                let ch = spec.channels.count().max(1);
+                let mut sb = SampleBuffer::<f32>::new(buf.capacity() as u64, spec);
+                sb.copy_interleaved_ref(buf);
+                out.extend(
+                    sb.samples()
+                        .chunks(ch)
+                        .map(|f| f.iter().sum::<f32>() / ch as f32),
+                );
+            }
+            Err(Error::DecodeError(_)) => continue,
+            Err(_) => break,
+        }
+    }
+    (!out.is_empty()).then_some((out, rate))
+}
+
 pub fn decode_wav(d: &[u8]) -> Option<Clip> {
     if d.len() < 12 || &d[0..4] != b"RIFF" || &d[8..12] != b"WAVE" {
         return None;
@@ -41,6 +99,14 @@ pub fn decode_wav(d: &[u8]) -> Option<Clip> {
         u32::from_le_bytes(fmt[4..8].try_into().ok()?),
         u16_at(14),
     );
+    // Most of the install's samples are MPEG layer 3 in a WAV (format tag 0x55).
+    if tag == 0x55 {
+        let (samples, rate) = decode_mp3(data)?;
+        return Some(Clip {
+            data: Arc::new(samples),
+            rate: rate as f32,
+        });
+    }
     if tag != 1 {
         return None;
     }
@@ -403,6 +469,56 @@ impl Audio {
         secs
     }
 
+    /// Keeps the looping sample `file` playing under `key` at `gain` (started when needed,
+    /// stopped at 0).
+    pub fn loop_sample(&mut self, vfs: &Vfs, key: u64, file: &str, gain: f32) {
+        let gain = gain.max(0.0) * self.volume;
+        let Some(m) = self.mixer.clone() else { return };
+        let clip = if gain > 0.0 {
+            self.clip(vfs, file)
+        } else {
+            None
+        };
+        let mut mx = m.lock().unwrap();
+        match mx.voices.iter_mut().position(|v| v.key == key) {
+            Some(i) if gain <= 0.0 => {
+                mx.voices.remove(i);
+            }
+            Some(i) => mx.voices[i].gain = gain,
+            None => {
+                if let Some(clip) = clip {
+                    mx.voices.push(Voice {
+                        key,
+                        clip,
+                        pos: 0.0,
+                        pitch: 1.0,
+                        gain,
+                        looping: true,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Plays the sample `file` once at `gain`; returns its length (s), 0 when it can't play.
+    pub fn once_sample(&mut self, vfs: &Vfs, file: &str, gain: f32) -> f64 {
+        let Some(clip) = self.clip(vfs, file) else {
+            return 0.0;
+        };
+        let secs = clip.data.len() as f64 / clip.rate as f64;
+        if let Some(m) = self.mixer.clone() {
+            m.lock().unwrap().voices.push(Voice {
+                key: u64::MAX,
+                clip,
+                pos: 0.0,
+                pitch: 1.0,
+                gain: gain.max(0.0) * self.volume,
+                looping: false,
+            });
+        }
+        secs
+    }
+
     /// Plays one random sample of a preset once.
     pub fn play(&mut self, vfs: &Vfs, preset: &Preset, level: f32) {
         let level = level * self.volume;
@@ -465,5 +581,57 @@ mod tests {
         d.extend((-16384i16).to_le_bytes());
         let c = decode_wav(&d).unwrap();
         assert_eq!(c.data.as_slice(), &[0.5, -0.5]);
+    }
+}
+
+#[cfg(test)]
+mod install_tests {
+    /// The install's samples are nearly all MPEG layer 3 in WAV: every 40th of them decodes, as
+    /// long as its byte rate says.
+    #[test]
+    fn install_samples_decode() {
+        let Ok(root) = std::env::var("IL2_ROOT") else {
+            return;
+        };
+        let mut files = Vec::new();
+        let mut stack = vec![std::path::Path::new(&root).join("samples")];
+        while let Some(d) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&d) else {
+                continue;
+            };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("wav")) {
+                    files.push(p);
+                }
+            }
+        }
+        files.sort();
+        let (mut ok, mut n) = (0, 0);
+        for p in files.iter().step_by(40) {
+            let d = std::fs::read(p).unwrap();
+            n += 1;
+            let Some(c) = super::decode_wav(&d) else {
+                eprintln!("no decode: {}", p.display());
+                continue;
+            };
+            // The length the stream's byte rate gives (the `fact` counts are unreliable).
+            let at = |tag: &[u8]| d.windows(4).position(|w| w == tag);
+            if let (Some(f), Some(dt)) = (at(b"fmt "), at(b"data")) {
+                let u32_at = |i: usize| u32::from_le_bytes(d[i..i + 4].try_into().unwrap()) as f64;
+                let (rate, bytes_per_s, len) = (u32_at(f + 12), u32_at(f + 16), u32_at(dt + 4));
+                let want = len / bytes_per_s * rate;
+                let got = c.data.len() as f64;
+                assert!(
+                    (got - want).abs() <= want * 0.1 + 2304.0,
+                    "{}: {got} samples, {want} by the byte rate",
+                    p.display()
+                );
+            }
+            ok += 1;
+        }
+        assert!(n > 100 && ok * 100 >= n * 99, "{ok} of {n} decode");
     }
 }
