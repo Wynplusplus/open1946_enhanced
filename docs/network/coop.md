@@ -119,8 +119,8 @@ paused with the lobby on screen: each pilot, its place and whether it is ready. 
 their actor ids ten times a second, with their torn parts and deaths; clients' hits on them
 damage the host's AI. The host's columns move and its guns fire as in single play; clients see
 the columns where the mission puts them, and an OpenIL2 client shows the host's AI as it is
-told. Test hook: `IL2_COOP_HIT=n,t` (a client) tears the left wing off the host's AI aircraft n
-at t s.
+told. Test hook: `IL2_COOP_HIT=n,t[,chunk]` (a client) tears a chunk (the left wing's outer part by
+default; `CF` destroys it) off the host's AI aircraft n at t s.
 Gunners:
 - **In the host's AI aircraft:** a client (original or OpenIL2) may take a gunner's place in
   one of the host's AI aircraft. The host's AI leaves that turret alone and it fires where the
@@ -136,9 +136,12 @@ Gunners:
   rounds) and sends its gun's angles and trigger ten times a second. It keeps every mission
   aircraft in its AI (none is its own). Its aircraft stands where the ridden one is shown:
   the host's AI as told, or the pilot's aircraft. It sits at that cockpit's gun with the
-  seat keys locked, and fires its own rounds, whose hits it reports.
-- **Not done:** the ridden aircraft's damage and death on the gunner's side; copilot and
-  bomb-sight places (`666`, `667`, `668`); limited ammunition's rounds in `13`.
+  seat keys locked, and fires its own rounds, whose hits it reports. When the ridden aircraft
+  is destroyed or disappears, the gunner is dead with it (the original's player is that
+  aircraft).
+- **Not done:** the ridden aircraft's damage short of destruction on the gunner's side (its
+  model shows it, the gunner's own state does not); hits on the gunner's own crew position;
+  copilot and bomb-sight places (`666`, `667`, `668`); limited ammunition's rounds in `13`.
 
 **Fixed:** on FinsGulf (`IBCo-op1-GulfEscort`) the original client numbered the mission's
 aircraft five lower than OpenIL2 did (`7GvShAP302`: 2626 against 2631). The runtime decides

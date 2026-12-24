@@ -2187,6 +2187,7 @@ impl Net {
         // Over the original protocol: hits on the mission aircraft, to the server.
         if let Role::Original(o) = &mut self.role {
             let Some(&actor) = o.actor_of.get(&(n as u32)) else {
+                eprintln!("net: no mission aircraft {n} to hit");
                 return;
             };
             let part = il2_fm::damage::part(chunk) as u8;

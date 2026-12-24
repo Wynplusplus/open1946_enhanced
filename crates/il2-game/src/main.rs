@@ -5126,17 +5126,21 @@ impl Game {
     /// Multiplayer: messages in (damage to us, others' rounds, news), our state out.
     fn net_step(&mut self) {
         let Some(net) = self.net.as_mut() else { return };
-        // Tests (`IL2_COOP_HIT=n,t`, a co-op client): at t s we hit the host's AI aircraft n
-        // with enough on its left wing to tear it off.
-        if let Some((n, t)) = std::env::var("IL2_COOP_HIT").ok().and_then(|v| {
-            let (n, t) = v.split_once(',')?;
-            Some((n.parse::<usize>().ok()?, t.parse::<f64>().ok()?))
+        // Tests (`IL2_COOP_HIT=n,t[,chunk]`, a co-op client): at t s we hit the host's AI
+        // aircraft n with enough on a chunk (the left wing's outer part by default) to tear it
+        // off.
+        if let Some((n, t, chunk)) = std::env::var("IL2_COOP_HIT").ok().and_then(|v| {
+            let mut f = v.split(',');
+            let n = f.next()?.parse::<usize>().ok()?;
+            let t = f.next()?.parse::<f64>().ok()?;
+            let chunk = f.next().unwrap_or("WingLOut").to_string();
+            Some((n, t, chunk))
         }) {
             static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if self.clock >= t && !DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 eprintln!("test: hitting the host's aircraft {n}");
                 for _ in 0..6 {
-                    net.coop_damage(1 + n, "WingLOut_D0", 4);
+                    net.coop_damage(1 + n, &format!("{chunk}_D0"), 4);
                 }
             }
         }
@@ -6938,10 +6942,12 @@ impl Game {
         }
         let mut pose = None;
         let mut ids = Vec::new();
+        let mut lost = false;
         if let Some(t) = self.traffic.as_ref() {
             if let Some(i) = t.coop_place_index(&w, k) {
                 let p = &t.planes[i];
                 pose = Some((p.sim.pos, p.sim.ori, p.sim.vel));
+                lost = p.sim.structure.destroyed || p.removed;
                 ids.push(1 + i);
                 if let Some(h) = p.human {
                     ids.push(net::ID_BASE + h as usize);
@@ -6955,8 +6961,15 @@ impl Game {
                 .and_then(|n| n.craft_remote(&format!("{w}{k}")))
             {
                 pose = Some((r.sim.pos, r.sim.ori, r.sim.vel));
+                lost = r.sim.structure.destroyed;
                 ids.push(net::ID_BASE + r.id as usize);
             }
+        }
+        // The gunner shares its aircraft's fate: when it is destroyed or gone after the ride
+        // began, the gunner is dead too (the original's player is the ridden aircraft).
+        if (lost || pose.is_none() && !self.ride_ids.is_empty()) && !self.sim.structure.destroyed {
+            eprintln!("net: the aircraft our gun rides ({w}{k}) is lost");
+            self.sim.structure.destroyed = true;
         }
         if let Some((p, o, v)) = pose {
             self.sim.pos = p;
