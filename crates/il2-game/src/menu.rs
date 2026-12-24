@@ -2394,7 +2394,13 @@ impl Menu {
             .read("com/maddox/il2/objects/technics.ini")
             .map(|d| SectFile::parse(&d))
             .unwrap_or_default();
-        b.beacons = crate::beacons::for_army(&m, &technics, &crate::beacons::ids(&classes), b.army);
+        b.beacons = crate::beacons::for_army(
+            &m,
+            &technics,
+            &crate::beacons::ids(&classes),
+            b.army,
+            Some(&classes),
+        );
         // `nameTarget`: a column by its type's names, a flight by its class's short name.
         let tech = properties_vfs(&self.vfs, "i18n/technics", &lang);
         let t = |k: &str| tech.get(k).cloned().unwrap_or_else(|| k.to_owned());

@@ -322,6 +322,9 @@ fn desc_args(desc: &str) -> Vec<char> {
 }
 
 /// A number of the type a descriptor names.
+/// The cockpits' common base class, whose navigation helpers the game answers.
+const COCKPIT_BASE: &str = "com/maddox/il2/objects/air/Cockpit";
+
 fn typed(desc: &str, x: f64) -> V {
     match desc.chars().next() {
         Some('F') => V::F(x as f32),
@@ -477,6 +480,140 @@ impl<'a> Machine<'a> {
 
     /// The simulation's value at `path`, typed by `desc`: objects stay symbolic, numbers come from
     /// `world` (0 when unknown).
+    /// A new array of arrays with the given sizes; the innermost holds numbers when `prim`.
+    fn multi_array(&mut self, counts: &[i32], prim: bool) -> V {
+        match counts {
+            [] => V::Null,
+            [n] if prim => {
+                self.arrays.push(vec![0.0; *n as usize]);
+                V::Arr(self.arrays.len() - 1)
+            }
+            [n, rest @ ..] => {
+                let items = (0..*n).map(|_| self.multi_array(rest, prim)).collect();
+                self.oarrays.push(items);
+                V::OArr(self.oarrays.len() - 1)
+            }
+        }
+    }
+
+    /// A value the game put in the world table (0 when absent).
+    fn nav_value(&self, key: &str) -> f64 {
+        self.world
+            .as_ref()
+            .and_then(|w| w.get(key))
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    /// A uniform random number in `lo..hi` from a generator kept with the statics.
+    fn nav_rnd(&mut self, lo: f64, hi: f64) -> f64 {
+        let mut x = match self.statics.get("#nav.rng") {
+            Some(V::I(i)) if *i != 0 => *i as u32,
+            _ => 0x9E37_79B9,
+        };
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.statics.insert("#nav.rng".into(), V::I(x as i32));
+        lo + (hi - lo) * (x as f64 / u32::MAX as f64)
+    }
+
+    /// The base `Cockpit`'s waypoint, radio-compass and blind-landing helpers, answered from
+    /// the game's `#nav.` world values (docs/behavior/radio-navigation.md, "Instrument
+    /// answers"). `None` for any other method.
+    fn nav_helper(&mut self, name: &str, ret: &str, args: &[V]) -> Option<Option<V>> {
+        // The direction of (dx, dy) as `getWaypoint` gives it: plain `atan2(dx, dy)`,
+        // inverted `atan2(dy, dx)`, inverted minus `atan2(-dy, dx)`; brought into range by
+        // steps of 180°, as the original does.
+        let dir = |dx: f64, dy: f64, invert: bool, minus: bool| {
+            let mut a = match (invert, minus) {
+                (true, true) => (-dy).atan2(dx),
+                (true, false) => dy.atan2(dx),
+                _ => dx.atan2(dy),
+            }
+            .to_degrees();
+            while a <= -180.0 {
+                a += 180.0;
+            }
+            while a > 180.0 {
+                a -= 180.0;
+            }
+            a
+        };
+        let real = self.nav_value("#nav.real") != 0.0;
+        let x = match name {
+            "getBeaconDirection" => self.nav_value("#nav.dir"),
+            "getBeaconRange" => self.nav_value("#nav.range"),
+            "getGlidePath" => self.nav_value("#nav.glide"),
+            "isOnBlindLandingMarker" => self.nav_value("#nav.marker"),
+            "useRealisticNavigationInstruments" => real as u8 as f64,
+            "waypointAzimuth" | "waypointAzimuthInvert" | "waypointAzimuthInvertMinus" => {
+                let noise = match args.first() {
+                    Some(V::F(x)) => *x as f64,
+                    _ => 0.0,
+                };
+                if real {
+                    self.nav_value("#nav.bug")
+                } else if self.nav_value("#nav.wp") == 0.0 {
+                    0.0
+                } else {
+                    let (dx, dy) = (self.nav_value("#nav.wp.dx"), self.nav_value("#nav.wp.dy"));
+                    dir(dx, dy, name != "waypointAzimuth", name.ends_with("Minus"))
+                        + self.nav_rnd(-noise, noise)
+                }
+            }
+            "radioCompassAzimuthInvertMinus" => {
+                let azimut = self.nav_value("#nav.azimut");
+                if !real {
+                    if self.nav_value("#nav.wp") == 0.0 {
+                        0.0
+                    } else {
+                        dir(
+                            self.nav_value("#nav.wp.dx"),
+                            self.nav_value("#nav.wp.dy"),
+                            true,
+                            true,
+                        )
+                    }
+                } else if self.nav_value("#nav.beacons") == 0.0 {
+                    azimut
+                } else {
+                    // Every other call repeats the last answer.
+                    let skip = !matches!(self.statics.get("#nav.skip"), Some(V::I(1)));
+                    self.statics.insert("#nav.skip".into(), V::I(skip as i32));
+                    let prev = match self.statics.get("#nav.prev") {
+                        Some(V::D(p)) => *p,
+                        _ => 0.0,
+                    };
+                    if skip {
+                        prev
+                    } else {
+                        let a = if self.nav_value("#nav.rc") == 0.0 {
+                            azimut
+                        } else {
+                            let range = self.nav_value("#nav.range_raw");
+                            let a = dir(
+                                self.nav_value("#nav.rc.dx"),
+                                self.nav_value("#nav.rc.dy"),
+                                true,
+                                true,
+                            ) + self.nav_value("#nav.err");
+                            if range > 0.99 {
+                                azimut
+                            } else {
+                                a + self.nav_rnd(-range, range) * 30.0
+                            }
+                        };
+                        self.statics.insert("#nav.prev".into(), V::D(a));
+                        a
+                    }
+                }
+            }
+            _ => return None,
+        };
+        Some((ret != "V").then(|| typed(ret, x)))
+    }
+
     fn world_value(&mut self, path: String, desc: &str) -> Option<V> {
         // The player's flight model, however the code reaches it.
         let path = match path.strip_prefix("World.getPlayerFM()") {
@@ -1039,6 +1176,25 @@ impl<'a> Machine<'a> {
                 }
                 // checkcast: the reference stays.
                 0xC0 => next = pc + 3,
+                // `multianewarray`: nested arrays, numbers at the innermost level when the
+                // element type is primitive.
+                0xC5 => {
+                    let desc = cf.class_name(u16_at(pc + 1)?).ok_or(Abort)?.to_owned();
+                    let dims = u8_at(pc + 3)? as usize;
+                    let mut counts = Vec::with_capacity(dims);
+                    for _ in 0..dims {
+                        counts.push(popi!());
+                    }
+                    counts.reverse();
+                    if counts.iter().any(|&n| !(0..=4096).contains(&n)) {
+                        return Err(why("multianewarray size".into()));
+                    }
+                    let prim = desc.trim_start_matches('[').len() == 1;
+                    let v = self
+                        .multi_array(&counts, prim && counts.len() == desc.matches('[').count());
+                    st.push(v);
+                    next = pc + 4;
+                }
                 0xC2 | 0xC3 => {
                     pop!();
                 }
@@ -1511,9 +1667,16 @@ impl<'a> Machine<'a> {
                     }
                     return Ok(None);
                 }
-                let (cf, m) = self
-                    .resolve(special.then_some(class), name, desc)
-                    .ok_or_else(|| why(format!("this.{name}{desc}")))?;
+                let resolved = self.resolve(special.then_some(class), name, desc);
+                // The base `Cockpit`'s navigation helpers, unless the cockpit overrides them.
+                if self.world.is_some()
+                    && resolved.is_none_or(|(cf, _)| cf.this_class == COCKPIT_BASE)
+                {
+                    if let Some(r) = self.nav_helper(name, ret_of(desc), &args) {
+                        return Ok(r);
+                    }
+                }
+                let (cf, m) = resolved.ok_or_else(|| why(format!("this.{name}{desc}")))?;
                 let mut full = vec![V::This];
                 full.extend(args);
                 self.call(cf, m, full, depth + 1)
@@ -1847,6 +2010,47 @@ pub fn record_clinit(
         m.run_clinit(&name, 0);
     }
     m.recorded
+}
+
+/// Runs the first class's static initializer leniently and returns the float arrays it assigned
+/// to its own static fields, by field name (whatever it set before any failure).
+pub fn static_float_arrays(classes: &[ClassFile]) -> HashMap<String, Vec<f32>> {
+    let mut m = Machine {
+        chain: classes,
+        arrays: vec![vec![0.0; 3], vec![0.0; 3]],
+        oarrays: Vec::new(),
+        objects: Vec::new(),
+        out: BTreeMap::new(),
+        budget: 2_000_000,
+        statics: HashMap::new(),
+        fields: HashMap::new(),
+        clinit_done: HashSet::new(),
+        lenient: true,
+        record: &[],
+        recorded: Vec::new(),
+        world: None,
+        interps: Vec::new(),
+        missing: HashSet::new(),
+        pc: 0,
+        soft_error: None,
+        host: None,
+        shot_obj: None,
+    };
+    let Some(c) = classes.first() else {
+        return HashMap::new();
+    };
+    let name = c.this_class.clone();
+    m.run_clinit(&name, 0);
+    let prefix = format!("{name}.");
+    m.statics
+        .iter()
+        .filter_map(|(k, v)| match v {
+            V::Arr(a) => k
+                .strip_prefix(&prefix)
+                .map(|f| (f.to_owned(), m.arrays[*a].clone())),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Samples one channel of an aircraft; `None` if its methods cannot be evaluated.

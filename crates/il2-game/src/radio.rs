@@ -58,6 +58,9 @@ pub struct Radio {
     /// The orders menu's Frequency Enemy: only the other side is heard, and all that is said
     /// here is the player's side.
     pub enemy_freq: bool,
+    /// The radio is tuned away from any voice frequency (a beacon or a station in a
+    /// single-seater, docs/behavior/radio-navigation.md): nothing is heard.
+    pub off: bool,
     /// When each aircraft may say each kind again.
     per_aircraft: std::collections::HashMap<(&'static str, usize), f64>,
 }
@@ -119,6 +122,7 @@ impl Radio {
     ) {
         if !self.on
             || self.enemy_freq
+            || self.off
             || choices.is_empty()
             || self.next_ok.get(kind).is_some_and(|&t| now < t)
         {

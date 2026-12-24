@@ -229,7 +229,7 @@ pub struct Traffic {
     /// Local time at the start, date and latitude, and the light they give (`vis`), worked
     /// out again every minute.
     sky: (f64, (u32, u32, u32), f64),
-    light: crate::vis::Light,
+    pub light: crate::vis::Light,
     /// The clouds, when drawn (the difficulty's Clouds), for sight.
     pub cloud_sky: Option<std::sync::Arc<crate::clouds::Sky>>,
     light_t: f64,

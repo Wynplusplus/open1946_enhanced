@@ -116,6 +116,8 @@ pub const PILOT_NAMED: &[&str] = &[
     "EngineToggle6",
     "EngineToggle7",
     "EngineToggle8",
+    "BEACON_PLUS",
+    "BEACON_MINUS",
 ];
 
 /// Commands sent by name (their group's, the network statistics' and `PILOT_NAMED`).
@@ -245,6 +247,9 @@ pub const CMDS: &[Cmd] = &[
     cmd!("pilot", "Mix90", Meta, []),
     cmd!("pilot", "Mix100", Meta, []),
     cmd!("pilot", "MagnetoMinus", Meta, []),
+    // The radio's beacon channel (unbound in the original's defaults).
+    cmd!("pilot", "BEACON_PLUS", Meta, []),
+    cmd!("pilot", "BEACON_MINUS", Meta, []),
     cmd!("pilot", "EngineSelect5", Meta, []),
     cmd!("pilot", "EngineSelect6", Meta, []),
     cmd!("pilot", "EngineSelect7", Meta, []),

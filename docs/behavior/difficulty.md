@@ -119,7 +119,8 @@ What the runtime does with each flag, and what OpenIL2 does so far:
   (`useRealisticNavigationInstruments`: e.g. compass repeaters showing the course to the waypoint)
   and the map pad drops the line to the next waypoint. Ground control's vectors to home and target
   only come within the radio horizon and 90 km, and late (docs/behavior/controls.md "Radio
-  orders"). (The radio beacons' keys are not ported.)
+  orders"). The radio beacons can be tuned with `BEACON_PLUS` and `BEACON_MINUS`
+  (docs/behavior/radio-navigation.md).
 - Clouds: on, the mission's clouds are drawn (docs/behavior/weather.md "Clouds"); off, none.
 
 ## Flight model flags (`RealFlightModel`)

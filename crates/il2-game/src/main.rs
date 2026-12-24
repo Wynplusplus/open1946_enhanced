@@ -55,6 +55,7 @@ mod pilots;
 mod qmb_stats;
 mod quick;
 mod radio;
+mod radio_nav;
 mod roads;
 mod roster;
 mod score;
@@ -1920,6 +1921,13 @@ struct Game {
     /// Gunsight dimmer and cockpit lamps (`cockpitDimControl`, `cockpitLightControl`).
     cockpit_dim: bool,
     cockpit_light: bool,
+    /// The radio tuned to beacons (docs/behavior/radio-navigation.md), the side's decoys, the
+    /// installed tables, and whether the aircraft has a ZB receiver and one pilot or engine.
+    nav: radio_nav::Radio,
+    nav_decoys: Vec<glam::DVec2>,
+    nav_tables: radio_nav::Tables,
+    nav_zb: bool,
+    nav_single: bool,
     /// The gunsight reticle's brightness, 0 … 1.4 in steps of 0.2 (`CockpitPilot`
     /// `reticleBrightness`).
     reticle_brightness: f32,
@@ -2163,11 +2171,56 @@ fn key_axis(cur: f64, neg: bool, pos: bool, dt: f64) -> f64 {
     cur + (target - cur).clamp(-rate * dt, rate * dt)
 }
 
+/// The radio's channel messages replace each other in the control log (`hudLogBeaconId`).
+const BEACON_LOG_ID: u32 = 0x7e72;
+
 /// The reticle brightness messages replace each other in the control log
 /// (`hudLogSightReticleId`).
 const RETICLE_LOG_ID: u32 = 0x7e71;
 
 impl Game {
+    /// `beaconPlus` / `beaconMinus`: with Realistic Navigation Instruments, from the pilot's
+    /// or a navigator's seat (docs/behavior/radio-navigation.md, "Tuning").
+    fn tune_beacon(&mut self, up: bool) {
+        let seat_ok = self.station == 0
+            || self
+                .assets
+                .stations
+                .get(self.station - 1)
+                .is_some_and(|(info, _)| is_auxiliary(info));
+        if !self
+            .difficulty
+            .has(difficulty::Flag::RealisticNavInstruments)
+            || !seat_ok
+        {
+            return;
+        }
+        let Some((key, arg)) =
+            self.nav
+                .step(up, &self.map_pad.beacons, self.nav_zb, self.nav_single)
+        else {
+            return;
+        };
+        // Channel 0, a Lorenz or a YG beacon: back on the friendly frequency.
+        if matches!(
+            self.nav.listen,
+            radio_nav::Listen::None | radio_nav::Listen::Lorenz | radio_nav::Listen::Yg
+        ) {
+            self.order_freq_enemy = false;
+            self.radio.enemy_freq = false;
+        }
+        self.radio.off = self.nav.off;
+        if self.playback.is_none() && self.hud_log_on {
+            let text = self
+                .hud_log
+                .get(key)
+                .cloned()
+                .unwrap_or_else(|| key.to_owned())
+                .replace("{0}", &arg);
+            self.hud.log(BEACON_LOG_ID, text);
+        }
+    }
+
     /// `HUD.log`: a control's message from `i18n/hud_log` (not while a track plays).
     fn log(&mut self, key: &str) {
         if self.playback.is_some() || !self.hud_log_on {
@@ -2630,7 +2683,7 @@ impl Game {
                 continue;
             };
             let n = if i == last { 0 } else { i };
-            let c = if self.order_freq_enemy {
+            let c = if self.order_freq_enemy || self.nav.off {
                 [0.5, 0.5, 0.5, 0.5]
             } else if Self::order_greyed(m.page, i, &role) {
                 [0.5, 0.0, 0.0, 1.0]
@@ -3436,6 +3489,21 @@ impl Game {
                 }
             }
             orders::Entry::Sub { page, set, .. } => {
+                // With the radio tuned away, opening a page sets it back to channel 0
+                // (`Orders.run`).
+                if self.nav.off && self.nav.reset() {
+                    self.radio.off = false;
+                    self.order_freq_enemy = false;
+                    self.radio.enemy_freq = false;
+                    if self.playback.is_none() && self.hud_log_on {
+                        let text = self
+                            .hud_log
+                            .get("BeaconNONE")
+                            .cloned()
+                            .unwrap_or_else(|| "BeaconNONE".into());
+                        self.hud.log(BEACON_LOG_ID, text);
+                    }
+                }
                 if let Some(set) = set {
                     // On the enemy's frequency no one of ours hears the orders.
                     self.order_set = if self.order_freq_enemy {
@@ -6188,6 +6256,8 @@ impl Game {
             }
         }
         match (name, down) {
+            ("BEACON_PLUS", true) => self.tune_beacon(true),
+            ("BEACON_MINUS", true) => self.tune_beacon(false),
             ("RudderLeft", true) => self.rudder_full = -1,
             ("RudderRight", true) => self.rudder_full = 1,
             ("RudderLeft" | "RudderRight", false) => {
@@ -7868,6 +7938,30 @@ impl Game {
         if ordnance.is_none() {
             self.ord_view = false;
         }
+        // What the radio hears, for the cockpit's instruments (docs/behavior/radio-navigation.md).
+        let nav_table = {
+            let s = &self.sim;
+            let fwd = s.ori * DVec3::X;
+            let (route, cur) = self.map_pad.route();
+            let f = radio_nav::Frame {
+                pos: s.pos,
+                yaw: fwd.y.atan2(fwd.x).to_degrees(),
+                sun_z: self.traffic.as_ref().map_or(1.0, |t| t.light.to_sun.z),
+                field: &self.field,
+                realistic: self
+                    .difficulty
+                    .has(difficulty::Flag::RealisticNavInstruments),
+                heading_bug: self.heading_bug,
+                waypoint: route.get(cur).map(|w| glam::DVec2::new(w.x, w.y)),
+            };
+            self.nav.update(
+                &f,
+                &self.map_pad.beacons,
+                &self.nav_decoys,
+                &self.nav_tables,
+            );
+            self.nav.table(&f, &self.map_pad.beacons, &self.nav_decoys)
+        };
         let field = &self.field;
         let (Some(r), Some(terrain), Some(plane)) =
             (self.renderer.as_mut(), self.terrain.as_mut(), &self.plane)
@@ -7934,6 +8028,7 @@ impl Game {
         let station_nodes = station.map(|n| {
             let cp = &mut self.assets.stations[n].1;
             cp.extra = self.sight.table();
+            cp.extra.extend(nav_table.iter().copied());
             cp.reflect_airframe(self.airframe.chunk_states());
             cp.pose(s, &gun_readings(&self.combat.guns), self.time_of_day, dt)
         });
@@ -8009,6 +8104,7 @@ impl Game {
             let xf = DMat4::from_rotation_translation(s.ori, s.pos - eye).as_mat4();
             r.set_transform(c, xf);
             cs.reflect_airframe(self.airframe.chunk_states());
+            cs.extra.clone_from(&nav_table);
             let nodes = cs.pose(s, &gun_readings(&self.combat.guns), self.time_of_day, dt);
             mirror = cs
                 .mirror
@@ -10527,6 +10623,11 @@ fn main() {
     };
     let (guns, stores) = guns;
     let mut assets = assets;
+    let nav_zb = radio_nav::has_zb_receiver(
+        &il2_data::Classes::new(&vfs, &fms.keys).lineage(&assets.class),
+        player_country.as_deref().unwrap_or(""),
+    );
+    let nav_single = assets.fm.crew <= 1 || assets.fm.engines.len() <= 1;
     let plane_mesh = std::mem::take(&mut assets.mesh);
     let (h, pitch) = assets.parked;
     let mut sim = match start {
@@ -11259,6 +11360,11 @@ fn main() {
         cockpit_dim: false,
         cockpit_light: false,
         reticle_brightness: 1.0,
+        nav: radio_nav::Radio::default(),
+        nav_decoys: Vec::new(),
+        nav_tables: radio_nav::Tables::load(&il2_data::Classes::new(&vfs, &fms.keys)),
+        nav_zb,
+        nav_single,
         time_speed: 1.0,
         skip: None,
         player_para: None,
@@ -11480,7 +11586,10 @@ fn main() {
                 .read("com/maddox/il2/objects/technics.ini")
                 .map(|d| il2_formats::SectFile::parse(&d))
                 .unwrap_or_default();
-            game.map_pad.beacons = beacons::for_army(m, &technics, &ids, game.player_army);
+            let classes = il2_data::Classes::new(&game.vfs, &fms.keys);
+            game.map_pad.beacons =
+                beacons::for_army(m, &technics, &ids, game.player_army, Some(&classes));
+            game.nav_decoys = beacons::decoys(m, game.player_army);
         }
         game.hud.log_low = video_setup.misc[setup::LOW_INFO];
         // One airfield per group of runway ends within 3 km.
