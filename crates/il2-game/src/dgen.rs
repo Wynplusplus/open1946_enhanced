@@ -78,6 +78,8 @@ pub struct Options {
     pub ground_intensity: u8,
     /// `NoActiveFrontline` (the key anywhere on a line).
     pub no_active_frontline: bool,
+    /// `NoAirfieldHighlight`: the light anti-aircraft guns by the airfields are left out too.
+    pub no_airfield_highlight: bool,
 }
 
 impl Default for Options {
@@ -94,6 +96,7 @@ impl Default for Options {
             mission_distance: ANY_DISTANCE,
             ground_intensity: 1,
             no_active_frontline: false,
+            no_airfield_highlight: false,
         }
     }
 }
@@ -126,6 +129,9 @@ impl Options {
             }
             if l.contains("NoActiveFrontline") {
                 o.no_active_frontline = true;
+            }
+            if l.contains("NoAirfieldHighlight") {
+                o.no_airfield_highlight = true;
             }
             if l.contains("GroundIntensity") {
                 for (word, v) in [("High", 2), ("Medium", 1), ("Low", 0)] {
@@ -432,16 +438,12 @@ fn keep_static(
     ) else {
         return false;
     };
-    const LIGHT: [&str; 2] = [
-        "vehicles.artillery.Artillery$Flak30_20mm",
-        "vehicles.artillery.Artillery$Zenit25mm_1940",
-    ];
     const HEAVY: [&str; 3] = [
         "vehicles.artillery.Artillery$Flak18_88mm",
         "vehicles.artillery.Artillery$Zenit85mm_1939",
         "vehicles.artillery.Artillery$Wirbelwind",
     ];
-    if LIGHT.contains(class) || segment_dist((x, y), from, to) >= 15_000.0 {
+    if LIGHT_AA.contains(class) || segment_dist((x, y), from, to) >= 15_000.0 {
         return false;
     }
     if army != me && HEAVY.contains(class) {
@@ -449,6 +451,31 @@ fn keep_static(
         return *heavy_aa <= max_flak;
     }
     true
+}
+
+/// The light anti-aircraft guns DGen leaves out, but for those by their side's airfields.
+const LIGHT_AA: [&str; 2] = [
+    "vehicles.artillery.Artillery$Flak30_20mm",
+    "vehicles.artillery.Artillery$Zenit25mm_1940",
+];
+
+/// DGen's airfield highlight: a light anti-aircraft gun (`line` a `[NStationary]` entry)
+/// within 2.5 km of an airfield its side holds. `fields` are the airfields with their side's
+/// army (1 red, 2 blue).
+fn airfield_flak(line: &str, fields: &[(f64, f64, u8)]) -> bool {
+    let f: Vec<&str> = line.split_whitespace().collect();
+    let (Some(class), Some(army), Some(x), Some(y)) = (
+        f.get(1),
+        f.get(2).and_then(|a| a.parse::<u8>().ok()),
+        f.get(3).and_then(|a| a.parse::<f64>().ok()),
+        f.get(4).and_then(|a| a.parse::<f64>().ok()),
+    ) else {
+        return false;
+    };
+    LIGHT_AA.contains(class)
+        && fields
+            .iter()
+            .any(|&(fx, fy, a)| a == army && (fx - x).hypot(fy - y) < 2_500.0)
 }
 
 /// Distance from `p` to the segment `a`–`b`.
@@ -2246,16 +2273,30 @@ pub fn generate(
     let mut heavy_aa = 0;
     // `GroundIntensity=Low` and `NoActiveFrontline`: DGen reads none of the sides' statics.
     let statics = opts.ground_intensity > 0 && !opts.no_active_frontline;
+    // The airfields, held by the side whose forces are nearer (as `base_for`).
+    let held: Vec<(f64, f64, u8)> = if opts.no_airfield_highlight {
+        Vec::new()
+    } else {
+        fields
+            .iter()
+            .map(|f| {
+                let red = dist((f.0, f.1), centre[0]) < dist((f.0, f.1), centre[1]);
+                (f.0, f.1, if red { 1 } else { 2 })
+            })
+            .collect()
+    };
     for (side, b) in forces.iter().enumerate().filter(|_| statics) {
         for s in &b.stationary {
-            if keep_static(
-                s,
-                me as u8 + 1,
-                player_from,
-                target,
-                &mut heavy_aa,
-                opts.max_flak,
-            ) {
+            if airfield_flak(s, &held)
+                || keep_static(
+                    s,
+                    me as u8 + 1,
+                    player_from,
+                    target,
+                    &mut heavy_aa,
+                    opts.max_flak,
+                )
+            {
                 m += &format!("  {}{s}\n", ["r", "b"][side]);
             }
         }
@@ -2386,6 +2427,24 @@ mod tests {
         assert!(choose_operation(&names, &[0, 0, 0], "", &mut rng)
             .1
             .is_none());
+        // The airfield highlight: light AA within 2.5 km of an airfield of its own side.
+        let held = [(50_000.0, 0.0, 2), (0.0, 0.0, 1)];
+        let flak = "0_Static vehicles.artillery.Artillery$Flak30_20mm 2 51000 2000 0";
+        assert!(airfield_flak(flak, &held));
+        assert!(!airfield_flak(
+            "0_Static vehicles.artillery.Artillery$Flak30_20mm 2 52000 2000 0",
+            &held
+        ));
+        assert!(!airfield_flak(
+            "0_Static vehicles.artillery.Artillery$Flak30_20mm 1 51000 2000 0",
+            &held
+        ));
+        assert!(!airfield_flak(
+            "0_Static vehicles.stationary.Stationary$House 2 50000 0 0",
+            &held
+        ));
+        assert!(!airfield_flak(flak, &[]));
+        assert!(Options::parse("x NoAirfieldHighlight").no_airfield_highlight);
         // Statics in the mission: near the route, no light AA, at most 10 enemy heavy AA.
         let mut n = 0;
         let (a, b) = ((0.0, 0.0), (100_000.0, 0.0));

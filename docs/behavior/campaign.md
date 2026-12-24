@@ -366,6 +366,11 @@ anti-aircraft guns (`Flak18_88mm`, `Zenit85mm_1939`, `Wirbelwind`) count against
 This is the `MaxFLAK` option (DGen options below), 10 by default; once it is reached, the
 rest are left out too.
 
+The airfield highlight: unless `NoAirfieldHighlight` is set, DGen keeps the light guns that
+stand within 2.5 km of an airfield held by their own side, wherever the route runs. DGen keeps
+each airfield's side itself. OpenIL2 gives an airfield to the side whose forces are nearer,
+as it does for the bases.
+
 This is at DGen's `GroundIntensity` Medium (the default) and High. At Low, and with
 `NoActiveFrontline`, DGen does not read the sides' `[NStationary]` at all, so the mission has
 none of these statics (OpenIL2 does the same; its target clusters still come from them). At
@@ -505,7 +510,12 @@ on). The install's `[DGen]` section has `HistoricalRanks=1` and `CampaignLength=
   `OperationVictory`, `OperationDefeat`, `WarVictory` and `WarDefeat`. It writes `SlowFire` and
   `PromotionRate` back when it rewrites its options, but nothing in DGen or the game reads any
   of them, so they change nothing; `CampaignMissions` likewise.
-- Not ported: `NoAirfieldHighlight` and `UseParkedPlanes`.
+- `NoAirfieldHighlight` (the key anywhere on a line): the light anti-aircraft guns by the
+  airfields are left out like the others ("Statics in the mission").
+- Not ported: `UseParkedPlanes`. It makes DGen pick a flight's airfield through its
+  airfield-with-a-given-entry search, the one it always uses on the Murmansk and Kurland
+  maps, instead of its plain nearest-airfield search. OpenIL2's airfield choice is its own
+  ("Airfields").
   `GroundIntensity` and `NoActiveFrontline` act on the statics ("Statics in the mission").
 - `HistoricalRanks` (the key anywhere on a line, whatever its value): the ranks of replacements
   ("Roster" below).
