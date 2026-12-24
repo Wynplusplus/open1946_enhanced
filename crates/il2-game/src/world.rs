@@ -155,11 +155,31 @@ pub fn load_heights(vfs: &Vfs, ini_path: &str) -> Result<HeightField, String> {
     let img = image::load_from_memory_with_format(&data, image::ImageFormat::Tga)
         .map_err(|e| e.to_string())?
         .to_luma8();
-    Ok(HeightField::from_raw(
-        img.width() as usize,
-        img.height() as usize,
-        img.as_raw(),
-    ))
+    let mut field =
+        HeightField::from_raw(img.width() as usize, img.height() as usize, img.as_raw());
+    field.mask = water_mask(vfs, &ini, dir, field.width, field.height);
+    Ok(field)
+}
+
+/// The map's water mask (`docs/formats/map.md`, "Water mask"), when it has one.
+fn water_mask(
+    vfs: &Vfs,
+    ini: &SectFile,
+    dir: &str,
+    w: usize,
+    h: usize,
+) -> Option<il2_formats::water_mask::WaterMask> {
+    let c = ini
+        .section_ci("MAP")
+        .and_then(|s| s.get_ci("ColorMap"))
+        .map(|v| v.trim_start_matches(['=', ' ']).trim().to_owned())?;
+    let table = vfs.read(&format!("{dir}{c}_table")).ok()?;
+    let data = vfs.read(&format!("{dir}{c}")).ok()?;
+    let img = image::load_from_memory_with_format(&data, image::ImageFormat::Tga)
+        .ok()?
+        .to_luma8();
+    let aw = img.width() as usize;
+    il2_formats::water_mask::WaterMask::new(&table, aw, img.into_raw(), w, h)
 }
 
 /// Wheel contact points (`docs/behavior/gear.md`, "Contact points"): the gear-down hooks when the gear

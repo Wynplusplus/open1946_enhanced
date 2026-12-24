@@ -125,11 +125,10 @@ An original client may take a gunner's place in one of the host's AI aircraft: t
 leaves that turret alone and it fires where the client aims (for show: the client reports its
 hits). Not yet: gunners in pilots' aircraft, OpenIL2 clients in gunner places.
 
-**Known problem:** on FinsGulf (`IBCo-op1-GulfEscort`) the original client numbers the mission's
-aircraft five lower than OpenIL2's actor list does (it addresses `7GvShAP302` as 2626, OpenIL2
-expects 2631). So on that map it puts the host's AI updates and messages on the wrong
-aircraft. On Netmountains (`RRG_CoOp_02`) both agree. The airfields (55, two on water) and the
-bridges (1576) are made as the original makes them, so the five missing entries are still unexplained.
+**Fixed:** on FinsGulf (`IBCo-op1-GulfEscort`) the original client numbered the mission's
+aircraft five lower than OpenIL2 did (`7GvShAP302`: 2626 against 2631). The runtime decides
+seaplane bases with the map's 50 m water mask (`formats/map.md`, "Water mask"), which puts seven
+of FinsGulf's 55 airfields on water where the land types put two. OpenIL2 now uses that mask.
 
 Tested with the original 4.13 client joining an OpenIL2 host: it lists the same places, takes
 one, flies, starts in step with the host and sees the host's aircraft and AI (taking off, then

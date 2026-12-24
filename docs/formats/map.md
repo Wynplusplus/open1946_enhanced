@@ -45,11 +45,44 @@ OpenIL2 draws a water slot whose texture is not under `water/` with the `[WATER]
 (else `Water0`'s).
 
 Beyond the map's edges lies open sea: the renderer draws a sea-level quad around the camera with the
-water slot most common along the border, and `is_water` is true outside the map.
+water slot most common along the border. Where a map has no water mask (below), OpenIL2's
+water test uses the water slots and is true outside the map.
 The upper 3 bits are roads (see below).
 
 `[FIELDS]` values are texture paths relative to `maps/_Tex/`, optionally followed by `,N`. The native loader
 accepts only `N ∈ {−2, 1, 2, 4, 8}` (others: warning, treated as 1); OpenIL2 treats it as a tiling scale. Slot 0 (`LowLand0`) is required, and other slots may be empty.
+
+## Water mask (`ColorMap` + `<ColorMap>_table`)
+The runtime's "is this point water" test (used for seaplane bases when airfields are made, ditching,
+and so on) does **not** read the land types. It reads a 50 m water mask built from two files named
+after `[MAP] ColorMap` (usually `map_c.tga`). **Verified** from the runtime's water test and loader.
+
+- **`<ColorMap>_table`**: big-endian 32-bit integers. Header: mask width in cells (= 4 × height-map
+  width), mask height (= 4 × height-map height), then the table's width and height in blocks of
+  32 × 32 cells. Then one integer per block, rows top first: `0` = the whole block is water,
+  `1` = all land, otherwise the number of a tile in the atlas. The loader rejects headers whose
+  sizes are not 4 × the height map's.
+- **`<ColorMap>`**: an 8-bit greyscale TGA atlas of 32 × 32 texel tiles, laid out left to right,
+  then top to bottom (rows as the TGA's origin gives them, top first). Tile `n` sits at column
+  `n mod (atlas width / 32)`, row `n div (atlas width / 32)`. A texel below 128 is water.
+
+The test for world point `(x, y)`:
+1. Mask coordinates: `fx = 4 · x / 200` and `fy = 4 · ((rows − 1) − y / 200)`, with `rows` the
+   height map's height (row 0 at the top, as for the land types).
+2. Cell: `ix`, `iy` = the coordinates truncated after adding 0.0001 (or −0.9999 when negative, so
+   negative values round down), clamped to the mask.
+3. The block `(ix div 32, iy div 32)` gives `0` (water) or `1` (land) at once.
+4. Otherwise, within the tile: `u = fx − 32 · (ix div 32)`, `v` likewise. When step 2 clamped,
+   `u = fx mod 32` (plus 32 when negative) instead. Both are scaled by 30/31 and turned into
+   texel coordinates with 8 fractional bits: `X = ⌊256 · (u · 30/31 + tile column · 32)⌋`, `Y` likewise.
+5. The four texels at `(X >> 8, Y >> 8)` and its right, lower and lower-right neighbours. If all four
+   are equal, water when that value is below 128. Otherwise interpolate in integers: per row
+   `a + (b − a) · (X & 255) / 255` (kept times 255), then between the rows by `Y & 255`, shift right
+   16 and keep the low byte; water when that byte is below 128.
+
+On FinsGulf this mask makes seven airfields seaplane bases where the water land types give two.
+OpenIL2 uses the mask for every water test (seaplane bases, landing on water, ditching).
+This matters for network ids: the clients number airfields in creation order (`docs/network/coop.md`).
 
 ## OpenIL2 terrain rendering (own design, not a port)
 - Each fragment blends the textures of the four nearest cells bilinearly.

@@ -19,6 +19,7 @@ pub mod properties;
 pub mod sectfile;
 pub mod statics;
 pub mod tga;
+pub mod water_mask;
 
 pub use binsect::{RowFile, RowSection, Value};
 pub use sectfile::{SectFile, Section};

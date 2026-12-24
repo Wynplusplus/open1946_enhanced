@@ -25,6 +25,8 @@ pub struct HeightField {
     pub heights: Vec<f32>,
     /// Open water per land-type pixel, same layout (empty: no water anywhere).
     pub water: Vec<bool>,
+    /// The runtime's 50 m water mask; when present it decides `is_water`.
+    pub mask: Option<crate::water_mask::WaterMask>,
 }
 
 impl HeightField {
@@ -35,6 +37,7 @@ impl HeightField {
             height,
             heights: raw.iter().map(|&v| self::height(v)).collect(),
             water: Vec::new(),
+            mask: None,
         }
     }
 
@@ -46,6 +49,9 @@ impl HeightField {
     /// Whether the land-type pixel under world `(x, y)` is water. Beyond the map's edges lies
     /// open sea (where the map has a water type).
     pub fn is_water(&self, x: f64, y: f64) -> bool {
+        if let Some(m) = &self.mask {
+            return m.is_water(x, y);
+        }
         if self.water.is_empty() {
             return false;
         }

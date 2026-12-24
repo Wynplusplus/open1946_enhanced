@@ -57,8 +57,8 @@ setup, missing ones end the load with an index error. The order:
    per land airfield. Runway ends (`com.maddox.il2.objects.air.Runaway` objects) are grouped into
    airfields in file order: an end joins the first airfield that has an end lying 800–2500 m
    behind it, within 15 m of its centre line, and facing the opposite way (direction cosine below
-   −0.9); otherwise it starts a new one. Airfields whose first end stands on water are seaplane
-   bases and take no entry. Only versions newer than 102 list bridges and airfields (the shipped
+   −0.9); otherwise it starts a new one. Airfields whose first end stands on water (the map's 50 m water
+   mask, `formats/map.md` "Water mask", not the land types) are seaplane bases and take no entry. Only versions newer than 102 list bridges and airfields (the shipped
    tracks predate that). Given `0`, both are still built, but without a network object; a land
    airfield then fails on every update (its lights logic expects one), so name one for each.
 2. **Wings** that start with the mission (`StartTime` 0): one entry per aircraft. With `0` the

@@ -216,13 +216,17 @@ mod install_tests {
                 continue;
             };
             let m = Mission::parse(rec.mission.as_bytes());
-            let Ok(field) = crate::world::load_heights(&vfs, &format!("maps/{}", m.map)) else {
+            let Ok(mut field) = crate::world::load_heights(&vfs, &format!("maps/{}", m.map)) else {
                 println!("{}: no map {}", p.display(), m.map);
                 continue;
             };
             let g = crate::ground::Ground::from_mission(&vfs, &fms, &m, &field, "summer");
             let kinds: Vec<UnitKind> = g.actors.iter().map(|a| a.0).collect();
-            let plan = plan(&vfs, &rec.mission, &kinds, &|_, _| false);
+            let mut loader = il2_render::scene::Loader::new(&vfs);
+            if let Ok(t) = loader.load_terrain(&format!("maps/{}", m.map)) {
+                crate::world::set_water(&mut field, &t.types, &t.water);
+            }
+            let plan = plan(&vfs, &rec.mission, &kinds, &|x, y| field.is_water(x, y));
             let zeros_bad = rec
                 .units
                 .iter()

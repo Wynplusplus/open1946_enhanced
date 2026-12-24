@@ -75,8 +75,7 @@ What works today through OpenIL2's own designs, and would be replaced by ports o
   (`formats/ntrk.md`). Dogfight and co-op multiplayer over the protocol are done (M7 below,
   `network/coop.md`); not yet: moving columns and ships (deaths of statics, guns, houses and
   bridges are shared, `network/relay.md`), gunner places in pilots' aircraft and for OpenIL2
-  clients (original clients man the host's AI turrets), the FinsGulf actor numbering
-  (`network/coop.md`), and following a server to its next mission without rejoining;
+  clients (original clients man the host's AI turrets), and following a server to its next mission without rejoining;
 - AI: `Maneuver` (with the Hs 293, Fritz X and ToKG attacks), `AirGroup`, `ChiefGround`
   formations, bridges and making way, armed vehicles and ships, and the ships' damage model
   are ported;

@@ -387,9 +387,21 @@ impl Server {
         let (a, b) = classes
             .finger_tables()
             .ok_or("no fingerprint tables in the install")?;
-        let text = vfs
-            .read(&format!("Missions/{path}"))
-            .map_err(|e| format!("{path}: {e}"))?;
+        // A mission outside the install (an absolute path) is offered as `Net/<file>`:
+        // clients lack it, so they download it.
+        let (text, path) = if std::path::Path::new(path).is_absolute() {
+            let text = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+            let file = std::path::Path::new(path)
+                .file_name()
+                .map_or_else(String::new, |f| f.to_string_lossy().into_owned());
+            (text, format!("Net/{file}"))
+        } else {
+            let text = vfs
+                .read(&format!("Missions/{path}"))
+                .map_err(|e| format!("{path}: {e}"))?;
+            (text, path.to_owned())
+        };
+        let path = path.as_str();
         let text = String::from_utf8_lossy(&text).into_owned();
         let file = SectFile::parse(&text);
         let fingers = FingerTables { a, b };
