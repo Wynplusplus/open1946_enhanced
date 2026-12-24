@@ -201,6 +201,8 @@ struct Original {
     gunner_told: bool,
     /// Co-op: the pilots' aircraft by name (`r01000`).
     craft_of: HashMap<String, u16>,
+    /// Our `13`'s rounds (`set_gunner_rounds`).
+    gunner_rounds: Vec<i16>,
     /// Co-op host: the AI aircraft's intact parts and death as last told (by actor id).
     ai_told: HashMap<u16, (u64, bool)>,
     /// Our spawn's weapon states (`getWeaponsBitStates`: a bit per weapon of the loadout, set
@@ -263,12 +265,16 @@ pub enum Event {
         plane: usize,
         cockpit: usize,
         gunner: Option<u32>,
+        /// With Limited Ammunition, the rounds left in each gun of the cockpit's trigger
+        /// group (-1 unlimited); empty without.
+        rounds: Vec<i16>,
     },
     /// A remote pilot took the gun of cockpit `cockpit` of our own aircraft (gunner id), or
     /// gave it back (`None`; `13` to our aircraft, `docs/network/coop.md`, "Gunners").
     OwnManned {
         cockpit: usize,
         gunner: Option<u32>,
+        rounds: Vec<i16>,
     },
     /// A remote gunner's aim (degrees, yaw right positive) and trigger.
     GunnerAim(u32, f32, f32, bool),
@@ -586,6 +592,7 @@ impl Net {
                 gunner_aim: (0.0, 0.0, false),
                 gunner_told: false,
                 craft_of: HashMap::new(),
+                gunner_rounds: Vec::new(),
                 ai_told: HashMap::new(),
                 weapon_bits: Vec::new(),
             })),
@@ -1073,6 +1080,13 @@ impl Net {
         }
     }
 
+    /// Co-op gunner with Limited Ammunition: the rounds of the cockpit's guns, for our `13`.
+    pub fn set_gunner_rounds(&mut self, rounds: Vec<i16>) {
+        if let Role::Original(o) = &mut self.role {
+            o.gunner_rounds = rounds;
+        }
+    }
+
     /// Co-op: the pilot's aircraft of this name (`r01000`), as shown.
     pub fn craft_remote(&self, craft: &str) -> Option<&Remote> {
         let Role::Original(o) = &self.role else {
@@ -1236,6 +1250,7 @@ impl Net {
                                 plane: n,
                                 cockpit: (body[1] & 0x7f) as usize,
                                 gunner: (body[1] & 0x80 == 0).then_some(gunner),
+                                rounds: manned_rounds(&body),
                             });
                         }
                         // A hit on it (the host): count and kind, the part, the shooter.
@@ -1328,6 +1343,7 @@ impl Net {
                         events.push(Event::OwnManned {
                             cockpit: (body[1] & 0x7f) as usize,
                             gunner: (body[1] & 0x80 == 0).then_some(gunner),
+                            rounds: manned_rounds(&body),
                         });
                     }
                     // A hit: count and kind, the part, the shooter (as `relay.md` describes).
@@ -1471,7 +1487,12 @@ impl Net {
                 if let Some(t) = target {
                     let me = (o.server.own_local() | 0x8000).to_be_bytes();
                     o.server.to_aircraft(t, &[12, cockpit as u8, me[0], me[1]]);
-                    o.server.to_aircraft(t, &[13, cockpit as u8, me[0], me[1]]);
+                    let mut auto = vec![13, cockpit as u8];
+                    for r in &o.gunner_rounds {
+                        auto.extend(r.to_be_bytes());
+                    }
+                    auto.extend(me);
+                    o.server.to_aircraft(t, &auto);
                     o.gunner_told = true;
                 }
             }
@@ -2544,4 +2565,25 @@ fn save_mission(name: &str, text: &str) -> Result<std::path::PathBuf, String> {
     });
     std::fs::write(&path, text).map_err(|e| e.to_string())?;
     Ok(path)
+}
+
+/// The rounds in a `13` (`docs/network/coop.md`, "Gunners"): two bytes per gun between the
+/// cockpit and the gunner's reference, `0xffff` unlimited.
+fn manned_rounds(body: &[u8]) -> Vec<i16> {
+    body.get(2..body.len().saturating_sub(2))
+        .unwrap_or(&[])
+        .chunks_exact(2)
+        .map(|c| i16::from_be_bytes([c[0], c[1]]))
+        .collect()
+}
+
+#[cfg(test)]
+mod manned_tests {
+    #[test]
+    fn rounds_of_a_cockpit_auto() {
+        // Cockpit 1, two guns with 500 rounds and unlimited, the gunner's reference.
+        let body = [13, 1, 0x01, 0xf4, 0xff, 0xff, 0xc0, 0x02];
+        assert_eq!(super::manned_rounds(&body), vec![500, -1]);
+        assert!(super::manned_rounds(&[13, 1, 0xc0, 0x02]).is_empty());
+    }
 }

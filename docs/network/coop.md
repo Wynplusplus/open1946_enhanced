@@ -132,8 +132,7 @@ Gunners:
   where the gunner's updates aim, for show.
 - **OpenIL2 as the gunner:** `--coop-place <flight>,<aircraft>,<cockpit>` asks for that
   cockpit's place (only that one). At Fly it spawns its `NetGunner` instead of an aircraft
-  and says it is ready. Once the mission runs it tells the aircraft (`12`, then `13` with no
-  rounds) and sends its gun's angles and trigger ten times a second. It keeps every mission
+  and says it is ready. Once the mission runs it tells the aircraft (`12`, then `13`) and sends its gun's angles and trigger ten times a second. It keeps every mission
   aircraft in its AI (none is its own). Its aircraft stands where the ridden one is shown:
   the host's AI as told, or the pilot's aircraft. It sits at that cockpit's gun with the
   seat keys locked, and fires its own rounds, whose hits it reports. When the ridden aircraft
@@ -141,7 +140,10 @@ Gunners:
   aircraft).
 - **Not done:** the ridden aircraft's damage short of destruction on the gunner's side (its
   model shows it, the gunner's own state does not); hits on the gunner's own crew position;
-  copilot and bomb-sight places (`666`, `667`, `668`); limited ammunition's rounds in `13`.
+  copilot and bomb-sight places (`666`, `667`, `668`).
+- **Limited Ammunition:** OpenIL2 as the gunner sends the rounds of the cockpit's guns in its
+  `13` (from its own copy of the aircraft); as the receiver it loads the rounds it is told
+  into that trigger group's guns, in order.
 
 **Fixed:** on FinsGulf (`IBCo-op1-GulfEscort`) the original client numbered the mission's
 aircraft five lower than OpenIL2 did (`7GvShAP302`: 2626 against 2631). The runtime decides

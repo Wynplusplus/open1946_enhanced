@@ -5285,6 +5285,7 @@ impl Game {
                     plane,
                     cockpit,
                     gunner,
+                    rounds,
                 } => {
                     let Some(t) = self.traffic.as_mut() else {
                         continue;
@@ -5298,6 +5299,9 @@ impl Game {
                     let Some(p) = t.planes.get_mut(plane) else {
                         continue;
                     };
+                    if let Some(s) = seat {
+                        load_rounds(&mut p.guns, s.weapon_control, &rounds);
+                    }
                     p.manned = match (gunner, seat) {
                         (Some(g), Some(s))
                             if s.kind != il2_data::CockpitKind::Pilot && s.turret >= 0 =>
@@ -5321,10 +5325,17 @@ impl Game {
                         _ => None,
                     };
                 }
-                net::Event::OwnManned { cockpit, gunner } => {
+                net::Event::OwnManned {
+                    cockpit,
+                    gunner,
+                    rounds,
+                } => {
                     let seat = il2_data::Classes::new(&self.vfs, &self.fms.keys)
                         .seat_infos(&self.assets.class)
                         .and_then(|v| v.get(cockpit).copied());
+                    if let Some(s) = seat {
+                        load_rounds(&mut self.combat.guns, s.weapon_control, &rounds);
+                    }
                     self.own_manned = match (gunner, seat) {
                         (Some(g), Some(s))
                             if s.kind != il2_data::CockpitKind::Pilot && s.turret >= 0 =>
@@ -6931,6 +6942,28 @@ impl Game {
                 .seat_infos(&self.assets.class)
                 .and_then(|v| v.get(c).map(|s| s.turret.max(0) as usize))
                 .unwrap_or(0);
+            // With Limited Ammunition our `13` tells the rounds of the cockpit's guns.
+            let trigger = classes
+                .seat_infos(&self.assets.class)
+                .and_then(|v| v.get(c).map(|s| s.weapon_control));
+            if let (Some(tr), Some(n)) = (trigger, self.net.as_mut()) {
+                if self.difficulty.has(difficulty::Flag::LimitedAmmo) {
+                    let rounds = self
+                        .combat
+                        .guns
+                        .iter()
+                        .filter(|g| g.trigger == tr)
+                        .map(|g| {
+                            if g.ammo < 0 {
+                                -1
+                            } else {
+                                g.ammo.min(32767) as i16
+                            }
+                        })
+                        .collect();
+                    n.set_gunner_rounds(rounds);
+                }
+            }
             if let Some(s) =
                 want.and_then(|w| self.assets.stations.iter().position(|s| s.0.class == w))
             {
@@ -12895,5 +12928,12 @@ mod coop_credit_tests {
         let mut client = super::score::Tally::default();
         client.credit(Some(c.entry), c.enemy, Some(0), Some(usize::MAX));
         assert_eq!(client.kills(), (0.5, 0));
+    }
+}
+
+/// A `13`'s rounds loaded into the guns of trigger group `trigger`, in order (`_loadBullets`).
+fn load_rounds(guns: &mut [weapons::Gun], trigger: i32, rounds: &[i16]) {
+    for (g, &r) in guns.iter_mut().filter(|g| g.trigger == trigger).zip(rounds) {
+        g.ammo = i32::from(r);
     }
 }
