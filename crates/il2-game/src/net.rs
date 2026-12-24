@@ -194,6 +194,13 @@ struct Original {
     /// we are ready.
     coop_name: Option<String>,
     ready_sent: bool,
+    /// Co-op: we man a gun (the aircraft's name, the cockpit) instead of flying; the aim we
+    /// last gave (yaw, pitch, trigger); whether the aircraft was told (`12`, `13`).
+    gunner: Option<(String, usize)>,
+    gunner_aim: (f32, f32, bool),
+    gunner_told: bool,
+    /// Co-op: the pilots' aircraft by name (`r01000`).
+    craft_of: HashMap<String, u16>,
     /// Co-op host: the AI aircraft's intact parts and death as last told (by actor id).
     ai_told: HashMap<u16, (u64, bool)>,
     /// Our spawn's weapon states (`getWeaponsBitStates`: a bit per weapon of the loadout, set
@@ -254,6 +261,12 @@ pub enum Event {
     /// of AI aircraft `plane` (gunner id), or gave it back to the AI (`None`).
     AiManned {
         plane: usize,
+        cockpit: usize,
+        gunner: Option<u32>,
+    },
+    /// A remote pilot took the gun of cockpit `cockpit` of our own aircraft (gunner id), or
+    /// gave it back (`None`; `13` to our aircraft, `docs/network/coop.md`, "Gunners").
+    OwnManned {
         cockpit: usize,
         gunner: Option<u32>,
     },
@@ -560,6 +573,10 @@ impl Net {
                 next_ai: 0.0,
                 coop_name: None,
                 ready_sent: false,
+                gunner: None,
+                gunner_aim: (0.0, 0.0, false),
+                gunner_told: false,
+                craft_of: HashMap::new(),
                 ai_told: HashMap::new(),
                 weapon_bits: Vec::new(),
             })),
@@ -1039,6 +1056,31 @@ impl Net {
         eprintln!("net: {} mission aircraft paired", o.ai_of.len());
     }
 
+    /// Co-op over the original protocol: we man cockpit `cockpit` of aircraft `craft`
+    /// (`r01000`) instead of flying it (`docs/network/coop.md`, "Gunners").
+    pub fn set_coop_gunner(&mut self, craft: &str, cockpit: usize) {
+        if let Role::Original(o) = &mut self.role {
+            o.gunner = Some((craft.to_owned(), cockpit));
+        }
+    }
+
+    /// Co-op: the pilot's aircraft of this name (`r01000`), as shown.
+    pub fn craft_remote(&self, craft: &str) -> Option<&Remote> {
+        let Role::Original(o) = &self.role else {
+            return None;
+        };
+        let gid = *o.craft_of.get(craft)?;
+        self.remotes.iter().find(|r| r.id == gid as u32)
+    }
+
+    /// A gunner's aim: degrees in the turret's rest frame (yaw right positive, pitch up), and
+    /// the trigger.
+    pub fn set_gunner_aim(&mut self, yaw: f32, pitch: f32, fire: bool) {
+        if let Role::Original(o) = &mut self.role {
+            o.gunner_aim = (yaw, pitch, fire);
+        }
+    }
+
     /// Co-op over the original protocol: our place's aircraft name (`r01000`).
     pub fn set_coop_name(
         &mut self,
@@ -1230,6 +1272,9 @@ impl Net {
                     } else {
                         spawn.army
                     };
+                    if let (true, Role::Original(o)) = (spawn.coop, &mut self.role) {
+                        o.craft_of.insert(spawn.name.clone(), gid);
+                    }
                     if spawn.coop && spawn.name.len() > 1 {
                         let (wing, k) = spawn.name.split_at(spawn.name.len() - 1);
                         if let Ok(k) = k.parse::<usize>() {
@@ -1264,6 +1309,17 @@ impl Net {
                             }
                         }
                         events.push(Event::State(body[1], body[2], body[3]));
+                    }
+                    // A pilot takes a gun of ours, or gives it back (`13`: the cockpit, bit 7 back
+                    // to the AI, the rounds left, the gunner).
+                    if body.len() >= 4 && body[0] & 0x7f == 13 {
+                        let n = body.len();
+                        let gunner =
+                            u32::from(u16::from_be_bytes([body[n - 2], body[n - 1]]) & 0x7fff);
+                        events.push(Event::OwnManned {
+                            cockpit: (body[1] & 0x7f) as usize,
+                            gunner: (body[1] & 0x80 == 0).then_some(gunner),
+                        });
                     }
                     // A hit: count and kind, the part, the shooter (as `relay.md` describes).
                     if body.len() >= 5 && body[0] & 0x7f == 6 {
@@ -1385,6 +1441,45 @@ impl Net {
             return;
         };
         o.firing |= fired;
+        if let Some((craft, cockpit)) = o.gunner.clone() {
+            // A gunner: our `NetGunner`, then, once the mission runs, the aircraft told we sit
+            // at its gun (`12`, `13`: the cockpit, us), then our aim ten times a second.
+            if !o.spawned {
+                o.server.fly_gunner(&craft, cockpit as u8);
+                o.spawned = true;
+                if !o.master && !o.ready_sent {
+                    o.server.coop_ready();
+                    o.ready_sent = true;
+                }
+            }
+            if !o.gunner_told && o.server.coop_running() {
+                let target = o.craft_of.get(&craft).copied().or_else(|| {
+                    o.wing_ids
+                        .iter()
+                        .find(|(_, n)| *n == craft)
+                        .map(|(id, _)| *id)
+                });
+                if let Some(t) = target {
+                    let me = (o.server.own_local() | 0x8000).to_be_bytes();
+                    o.server.to_aircraft(t, &[12, cockpit as u8, me[0], me[1]]);
+                    o.server.to_aircraft(t, &[13, cockpit as u8, me[0], me[1]]);
+                    o.gunner_told = true;
+                }
+            }
+            if now >= o.next_update {
+                o.next_update = now + 0.1;
+                let (yaw, pitch, fire) = o.gunner_aim;
+                let y = (((yaw as f64 + 180.0).rem_euclid(360.0)) * 65000.0 / 360.0) as u16;
+                let p = ((((pitch as f64 + 180.0).rem_euclid(360.0)) * 32000.0 / 360.0) as u16
+                    & 0x7fff)
+                    | if fire { 0x8000 } else { 0 };
+                let mut b = y.to_be_bytes().to_vec();
+                b.extend(p.to_be_bytes());
+                b.push(0);
+                o.server.gunner_update(&b);
+            }
+            return;
+        }
         if !o.spawned {
             let Some(class) = o.server.class_of(&o.key) else {
                 return;

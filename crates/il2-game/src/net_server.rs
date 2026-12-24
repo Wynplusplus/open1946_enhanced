@@ -1951,6 +1951,11 @@ pub trait Link {
     ) -> Option<(f64, f64, f64)>;
     fn class_of(&self, key: &str) -> Option<i32>;
     fn fly_own(&mut self, class: i32, spawn: il2_net::aircraft::AircraftSpawn);
+    /// Co-op client: we man cockpit `cockpit` of aircraft `aircraft` (`r01000`) instead of
+    /// flying (a `NetGunner`, `docs/network/coop.md`, "Gunners").
+    fn fly_gunner(&mut self, _aircraft: &str, _cockpit: u8) {}
+    /// Our gunner's update (filtered, from the `NetGunner`).
+    fn gunner_update(&mut self, _body: &[u8]) {}
     fn own_update(&mut self, body: &[u8]);
     fn own_message(&mut self, body: &[u8]);
     fn land_own(&mut self);

@@ -155,9 +155,14 @@ struct Args {
     /// Co-op client: the host's flight, when it is not ours (set by the host).
     #[arg(long, hide = true)]
     coop_host_wing: Option<String>,
-    /// Co-op client: the place chosen in the lobby (`<flight>,<place>`), asked of the host.
+    /// Co-op client: the place chosen in the lobby (`<flight>,<place>`, or
+    /// `<flight>,<place>,<cockpit>` for a gunner's place), asked of the host.
     #[arg(long)]
     coop_place: Option<String>,
+    /// Co-op client over the original protocol: we man this cockpit of our place's aircraft
+    /// instead of flying it (from `--coop-place`).
+    #[arg(skip)]
+    coop_gunner: Option<usize>,
     /// Co-op host over the original protocol: start this many seconds after launch instead
     /// of on Enter (tests).
     #[arg(long)]
@@ -910,6 +915,21 @@ pub fn system_event(
 }
 
 /// Everything bullets can hit this tick: the player (id 0) and the AI aircraft.
+/// An aircraft's turrets' rest frames (`Turret<k>A` at rest), which gunners' angles are
+/// measured in.
+fn turret_rest(assets: &world::AircraftAssets) -> Vec<glam::DMat3> {
+    let names = &assets.rig.names;
+    let find = |n: &str| names.iter().position(|s| s.eq_ignore_ascii_case(n));
+    let rest = assets.rig.pose(&[]);
+    (1..=9)
+        .map_while(|k| {
+            let a = find(&format!("Turret{k}A_D0"))?;
+            find(&format!("Turret{k}B_D0"))?;
+            Some(glam::DMat3::from_mat4(rest.get(a)?.as_dmat4()))
+        })
+        .collect()
+}
+
 fn build_targets(
     sim: &Sim,
     assets: &world::AircraftAssets,
@@ -1847,6 +1867,16 @@ struct Game {
     autopilot_on: bool,
     /// The pilot has bailed out: the aircraft flies on without him.
     player_out: bool,
+    /// A remote pilot at one of our aircraft's guns (`docs/network/coop.md`, "Gunners"), and
+    /// our turrets' rest frames (`Turret<k>A`) its angles are measured in.
+    own_manned: Option<traffic::MannedTurret>,
+    own_turret_rest: Vec<glam::DMat3>,
+    /// Co-op over the original protocol: we man a gun (the place's flight, aircraft and
+    /// cockpit) of an aircraft another machine flies; our aircraft rides it. Its turret, and
+    /// the hit targets that are the ridden aircraft (left out of our hits and collisions).
+    gunner_seat: Option<(String, usize, usize)>,
+    gunner_turret: usize,
+    ride_ids: Vec<usize>,
     /// The level stabilizer is on (`CT.StabilizerControl`).
     stabilizer: bool,
     /// The course autopilot is on (`CT.courseAutopilotControl`), the heading bug (compass
@@ -4145,6 +4175,10 @@ impl Game {
             return false;
         }
         if let Some(n) = bindings::station_key(code) {
+            // A gunner of another's aircraft stays at its gun.
+            if self.gunner_seat.is_some() {
+                return false;
+            }
             match n {
                 None => {
                     let n = (self.station + 1) % (self.assets.stations.len() + 1);
@@ -5274,7 +5308,45 @@ impl Game {
                         _ => None,
                     };
                 }
+                net::Event::OwnManned { cockpit, gunner } => {
+                    let seat = il2_data::Classes::new(&self.vfs, &self.fms.keys)
+                        .seat_infos(&self.assets.class)
+                        .and_then(|v| v.get(cockpit).copied());
+                    self.own_manned = match (gunner, seat) {
+                        (Some(g), Some(s))
+                            if s.kind != il2_data::CockpitKind::Pilot && s.turret >= 0 =>
+                        {
+                            eprintln!(
+                                "net: gunner {g} takes turret {} of our aircraft (trigger {})",
+                                s.turret + 1,
+                                s.weapon_control
+                            );
+                            if self.own_turret_rest.is_empty() {
+                                self.own_turret_rest = turret_rest(&self.assets);
+                            }
+                            Some(traffic::MannedTurret {
+                                gunner: g,
+                                turret: s.turret as usize,
+                                trigger: s.weapon_control,
+                                yaw: 0.0,
+                                pitch: 0.0,
+                                fire: false,
+                                age: 0.0,
+                            })
+                        }
+                        _ => None,
+                    };
+                }
                 net::Event::GunnerAim(g, yaw, pitch, fire) => {
+                    if let Some(m) = self.own_manned.as_mut().filter(|m| m.gunner == g) {
+                        if fire != m.fire && std::env::var_os("IL2_NET_LOG").is_some() {
+                            eprintln!("net: gunner {g} at {yaw:.0}/{pitch:.0} fires {fire}");
+                        }
+                        m.yaw = yaw as f64;
+                        m.pitch = pitch as f64;
+                        m.fire = fire;
+                        m.age = 0.0;
+                    }
                     if let Some(t) = self.traffic.as_mut() {
                         for p in &mut t.planes {
                             if let Some(m) = p.manned.as_mut().filter(|m| m.gunner == g) {
@@ -5292,6 +5364,9 @@ impl Game {
                     }
                 }
                 net::Event::GunnerGone(g) => {
+                    if self.own_manned.as_ref().is_some_and(|m| m.gunner == g) {
+                        self.own_manned = None;
+                    }
                     if let Some(t) = self.traffic.as_mut() {
                         for p in &mut t.planes {
                             if p.manned.as_ref().is_some_and(|m| m.gunner == g) {
@@ -6826,6 +6901,65 @@ impl Game {
         self.head = ((-na).to_radians(), nt.to_radians());
     }
 
+    /// Co-op gunner of another machine's aircraft (`docs/network/coop.md`, "Gunners"): we sit
+    /// at the place's gun, and our aircraft stands where the ridden one is shown (the host's
+    /// AI as told, or the pilot's aircraft).
+    fn gunner_frame(&mut self) {
+        let Some((w, k, c)) = self.gunner_seat.clone() else {
+            return;
+        };
+        if self.station == 0 {
+            let classes = il2_data::Classes::new(&self.vfs, &self.fms.keys);
+            let want = classes
+                .cockpits(&self.assets.class)
+                .get(c)
+                .map(|x| x.class.clone());
+            self.gunner_turret = classes
+                .seat_infos(&self.assets.class)
+                .and_then(|v| v.get(c).map(|s| s.turret.max(0) as usize))
+                .unwrap_or(0);
+            if let Some(s) =
+                want.and_then(|w| self.assets.stations.iter().position(|s| s.0.class == w))
+            {
+                self.switch_station(s + 1);
+            }
+            if self.own_turret_rest.is_empty() {
+                self.own_turret_rest = turret_rest(&self.assets);
+            }
+        }
+        let mut pose = None;
+        let mut ids = Vec::new();
+        if let Some(t) = self.traffic.as_ref() {
+            if let Some(i) = t.coop_place_index(&w, k) {
+                let p = &t.planes[i];
+                pose = Some((p.sim.pos, p.sim.ori, p.sim.vel));
+                ids.push(1 + i);
+                if let Some(h) = p.human {
+                    ids.push(net::ID_BASE + h as usize);
+                }
+            }
+        }
+        if pose.is_none() {
+            if let Some(r) = self
+                .net
+                .as_ref()
+                .and_then(|n| n.craft_remote(&format!("{w}{k}")))
+            {
+                pose = Some((r.sim.pos, r.sim.ori, r.sim.vel));
+                ids.push(net::ID_BASE + r.id as usize);
+            }
+        }
+        if let Some((p, o, v)) = pose {
+            self.sim.pos = p;
+            self.sim.ori = o;
+            self.sim.vel = v;
+        }
+        if ids != self.ride_ids {
+            eprintln!("net: our gun rides {w}{k} (targets {ids:?})");
+        }
+        self.ride_ids = ids;
+    }
+
     fn switch_station(&mut self, n: usize) {
         if n > self.assets.stations.len()
             || self.sim.structure.destroyed
@@ -7427,6 +7561,7 @@ impl Game {
             self.acc = 0.0;
             self.playback_step(dt);
         }
+        self.gunner_frame();
         // Held sight and course keys repeat after half a second.
         for (name, since) in self.held_cmds.clone() {
             if self.clock - since > 0.5 {
@@ -7489,6 +7624,19 @@ impl Game {
         });
         if manned.is_some() {
             triggers = [false; 4];
+        }
+        // A gunner of another's aircraft tells where its gun points, in the turret's rest
+        // frame (`NetGunner` updates).
+        if let (Some(_), Some((_, dir, on)), Some(n)) =
+            (&self.gunner_seat, manned, self.net.as_mut())
+        {
+            let local = self
+                .own_turret_rest
+                .get(self.gunner_turret)
+                .map_or(dir, |r| r.transpose() * dir);
+            let yaw = (-local.y).atan2(local.x).to_degrees();
+            let pitch = local.z.clamp(-1.0, 1.0).asin().to_degrees();
+            n.set_gunner_aim(yaw as f32, pitch as f32, on);
         }
         if self.mouse_aim {
             while self.aim_script.first().is_some_and(|a| self.clock >= a.0) {
@@ -7688,11 +7836,14 @@ impl Game {
                 }
                 None => DVec3::ZERO,
             };
-            self.sim
-                .tick(&fed, &ground::Surface(field, self.ground.as_ref()));
+            // A gunner's aircraft is another machine's: it goes where that one is told.
+            if self.gunner_seat.is_none() {
+                self.sim
+                    .tick(&fed, &ground::Surface(field, self.ground.as_ref()));
+            }
             let agl = self.sim.pos.z - field.height_at(self.sim.pos.x, self.sim.pos.y);
             self.map_pad.track(self.sim.pos, agl);
-            let targets = build_targets(
+            let mut targets = build_targets(
                 &self.sim,
                 &self.assets,
                 &self.airframe,
@@ -7700,6 +7851,9 @@ impl Game {
                 self.ground.as_ref(),
                 self.net.as_ref(),
             );
+            if !self.ride_ids.is_empty() {
+                targets.retain(|t| !self.ride_ids.contains(&t.id));
+            }
             if !self.combat.modes.ready {
                 let bomb_points = self
                     .map_pad
@@ -7870,10 +8024,38 @@ impl Game {
                         &mut self.combat.bullets,
                     );
                 }
+                // A remote pilot at one of our guns fires it where it aims, for show: its own
+                // game decides the hits (`NetAircraft.netCockpitAuto`).
+                if let (Some(m), false) = (self.own_manned.as_mut(), self.sim.structure.destroyed) {
+                    m.age += TICK;
+                    let (y, q) = (m.yaw.to_radians(), m.pitch.to_radians());
+                    let local = DVec3::new(q.cos() * y.cos(), -q.cos() * y.sin(), q.sin());
+                    let dir = self
+                        .own_turret_rest
+                        .get(m.turret)
+                        .map_or(local, |r| *r * local);
+                    gunners::fire_manned(
+                        &mut self.combat.guns,
+                        m.trigger,
+                        self.sim.pos,
+                        self.sim.ori,
+                        self.sim.vel,
+                        self.sim.ori * dir,
+                        m.fire && m.age < 2.0,
+                        TICK,
+                        usize::MAX,
+                        &mut self.combat.bullets,
+                    );
+                }
                 if !self.sim.structure.destroyed {
+                    let skip: Vec<i32> = manned
+                        .map(|m| m.0)
+                        .into_iter()
+                        .chain(self.own_manned.as_ref().map(|m| m.trigger))
+                        .collect();
                     gunners::fire(
                         &mut self.combat.guns,
-                        manned.map(|m| m.0),
+                        &skip,
                         self.assets.turret_arcs.as_deref(),
                         self.sim.pos,
                         self.sim.ori,
@@ -9874,16 +10056,30 @@ fn main() {
                 if n.original_coop() {
                     let text = std::fs::read_to_string(&path).unwrap_or_default();
                     let places = net_coop::places(&vfs, &fms, &text);
-                    let want = args.coop_place.as_deref().and_then(|p| {
-                        let (w, k) = p.rsplit_once(',')?;
-                        let k: usize = k.trim().parse().ok()?;
+                    let asked = args.coop_place.as_deref().and_then(|p| {
+                        let mut it = p.split(',');
+                        let w = it.next()?.trim().to_owned();
+                        let k: usize = it.next()?.trim().parse().ok()?;
+                        let c: usize = it.next().map_or(Some(0), |c| c.trim().parse().ok())?;
+                        Some((w, k, c))
+                    });
+                    let want = asked.as_ref().and_then(|(w, k, c)| {
                         places
                             .iter()
-                            .position(|x| x.wing == w && x.plane == k && x.cockpit == 0)
+                            .position(|x| x.wing == *w && x.plane == *k && x.cockpit == *c)
                     });
+                    // A gunner's place asked for is the only one tried.
+                    let gunner = asked.as_ref().is_some_and(|a| a.2 > 0);
+                    if asked.is_some() && want.is_none() {
+                        let list: Vec<String> = places
+                            .iter()
+                            .map(|p| format!("{},{},{}", p.wing, p.plane, p.cockpit))
+                            .collect();
+                        eprintln!("net: no such place; the places: {}", list.join(" "));
+                    }
                     let candidates: Vec<usize> = want
                         .into_iter()
-                        .chain((0..places.len()).filter(|&i| places[i].cockpit == 0))
+                        .chain((0..places.len()).filter(|&i| places[i].cockpit == 0 && !gunner))
                         .collect();
                     let mut got = None;
                     for p in candidates {
@@ -9906,7 +10102,16 @@ fn main() {
                     let place = got
                         .and_then(|p| places.get(p).cloned())
                         .unwrap_or_else(|| fail("co-op: no free place"));
-                    eprintln!("net: co-op place {} ({})", place.aircraft(), place.class);
+                    eprintln!(
+                        "net: co-op place {} ({}), cockpit {}",
+                        place.aircraft(),
+                        place.class,
+                        place.cockpit
+                    );
+                    if place.cockpit > 0 {
+                        n.set_coop_gunner(&place.aircraft(), place.cockpit);
+                        args.coop_gunner = Some(place.cockpit);
+                    }
                     n.set_coop_name(&vfs, &fms, &place.aircraft(), &place.class, place.army);
                     args.coop_wing = Some(place.wing.clone());
                     args.coop_slot = Some(place.plane);
@@ -10421,6 +10626,15 @@ fn main() {
                 };
                 &host_view
             }
+            // A gunner flies none of the mission's aircraft: they are all there (its place's
+            // as the host or a pilot flies it).
+            _ if args.coop_gunner.is_some() => {
+                host_view = il2_formats::mission::Mission {
+                    player_num: 99,
+                    ..m.clone()
+                };
+                &host_view
+            }
             _ => m,
         };
         traffic::Traffic::from_mission(
@@ -10459,7 +10673,10 @@ fn main() {
                     other => other,
                 };
                 t.player_queue_shift = None;
-                t.coop_human(i, n.id);
+                // A gunner rides the aircraft as it is told (the host's AI or its pilot).
+                if args.coop_gunner.is_none() {
+                    t.coop_human(i, n.id);
+                }
             }
         } else {
             // The places (`GUINetAircraft.createListItems`): red flights, then blue, each
@@ -11043,7 +11260,7 @@ fn main() {
                 if !sim.structure.destroyed {
                     gunners::fire(
                         &mut combat.guns,
-                        None,
+                        &[],
                         assets.turret_arcs.as_deref(),
                         sim.pos,
                         sim.ori,
@@ -11435,6 +11652,13 @@ fn main() {
         autopilot: None,
         autopilot_on: false,
         player_out: false,
+        own_manned: None,
+        own_turret_rest: Vec::new(),
+        gunner_seat: args
+            .coop_gunner
+            .and_then(|c| Some((args.coop_wing.clone()?, args.coop_slot?, c))),
+        gunner_turret: 0,
+        ride_ids: Vec::new(),
         stabilizer: false,
         course_ap: false,
         heading_bug: 0.0,

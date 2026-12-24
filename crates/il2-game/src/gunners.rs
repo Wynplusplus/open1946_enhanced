@@ -26,7 +26,7 @@ fn inside(arcs: Option<&[Arc]>, turret: usize, yaw: f64, pitch: f64) -> bool {
 #[allow(clippy::too_many_arguments)]
 pub fn fire(
     guns: &mut [Gun],
-    manned: Option<i32>,
+    manned: &[i32],
     arcs: Option<&[Arc]>,
     pos: DVec3,
     ori: DQuat,
@@ -41,7 +41,7 @@ pub fn fire(
     let reach: f64 = [500.0, 600.0, 700.0, 800.0][skill.min(3) as usize];
     let scatter: f64 = [2.0, 1.4, 1.0, 0.7][skill.min(3) as usize];
     for g in guns.iter_mut() {
-        if Some(g.trigger) == manned {
+        if manned.contains(&g.trigger) {
             continue;
         }
         if g.trigger < 10 || g.ammo <= 0 {

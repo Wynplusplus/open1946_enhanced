@@ -304,6 +304,16 @@ impl Relay {
                 }
             }
         } else {
+            // A gunner taking a place (`12`) or a gun (`13`) goes every way the aircraft is
+            // known, the owner included (`netCockpitEnter`, `netCockpitAuto`: each copy passes
+            // it on to all but the one it came from).
+            if matches!(body[0], 12 | 13) {
+                out.push(Out::Guaranteed {
+                    to: o.owner,
+                    obj: o.local,
+                    body: remap(&g, n, |r| self.local(o.owner, r)),
+                });
+            }
             for &to in o.sent_to.iter().filter(|&&c| c != from) {
                 out.push(Out::Guaranteed {
                     to,
@@ -484,6 +494,28 @@ mod tests {
             [
                 (1, 11, vec![0x86, 0x12, 3, 0x93, 0x89]),
                 (3, 5000 | 0x8000, vec![6, 0x12, 3, 0x93, 0x89]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_gunner_taking_a_gun_reaches_the_owner_and_the_others() {
+        let mut r = Relay::new(5000);
+        r.spawn(1, 11, 99, Kind::Aircraft, &[0, 0], 1, &ALL);
+        r.spawn(2, 20, 98, Kind::Gunner, &[0], 1, &ALL);
+        r.catch_up(Peer {
+            id: 3,
+            users: true,
+            aircraft: true,
+        });
+        // Client 2's gunner (20) takes cockpit 1 of client 1's aircraft (5000).
+        let out = r.to_object(2, 5000, &[13, 1, 0x80, 20]);
+        let got: Vec<_> = out.iter().map(obj).collect();
+        assert_eq!(
+            got,
+            [
+                (1, 11, vec![13, 1, 0x93, 0x89]),
+                (3, 5000 | 0x8000, vec![13, 1, 0x93, 0x89]),
             ]
         );
     }

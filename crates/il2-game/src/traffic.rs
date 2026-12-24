@@ -3639,9 +3639,10 @@ impl Traffic {
                         bullets,
                     );
                 }
+                let skip: Vec<i32> = p.manned.as_ref().map(|m| m.trigger).into_iter().collect();
                 crate::gunners::fire(
                     &mut p.guns,
-                    p.manned.as_ref().map(|m| m.trigger),
+                    &skip,
                     arcs,
                     p.sim.pos,
                     p.sim.ori,

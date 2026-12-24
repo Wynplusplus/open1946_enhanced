@@ -12,7 +12,7 @@ use il2_net::control::{
 use il2_net::mission::{
     FingerTables, SectFile, MISSION, M_ACTORS, M_ACTORS_DONE, M_HELLO, M_SEND, M_SENT,
 };
-use il2_net::objects::{UserSpawn, NET_SERVER_PARAMS, NET_USER};
+use il2_net::objects::{UserSpawn, NET_GUNNER, NET_SERVER_PARAMS, NET_USER};
 use il2_net::relay::{ChatMsg, CHAT};
 use il2_net::{ChannelKey, Oob, VERSION};
 use std::collections::{HashMap, HashSet};
@@ -81,6 +81,8 @@ pub struct Client {
     vehicle_ids: std::collections::HashSet<u16>,
     /// The mission's ships (`relay.md`, "Ships", "Big ships").
     ship_ids: std::collections::HashSet<u16>,
+    /// Pilots at guns (`NetGunner`).
+    gunners: std::collections::HashSet<u16>,
     /// Our damage to big ships' parts not yet reported (under 1/128): ship and part.
     ship_dmg: std::collections::HashMap<(u16, usize), (f64, bool)>,
     /// The mission's train wagons (`relay.md`, "Trains").
@@ -208,6 +210,7 @@ impl Client {
             vehicle_ids: Default::default(),
             ship_ids: Default::default(),
             ship_dmg: Default::default(),
+            gunners: Default::default(),
             train_ids: Default::default(),
             bound: false,
             houses_id: None,
@@ -280,7 +283,17 @@ impl Client {
         match m {
             Incoming::Filtered(f) => {
                 let id = f.obj & 0x7fff;
-                if f.obj & 0x8000 != 0 && self.aircraft.contains_key(&id) {
+                if f.obj & 0x8000 != 0 && self.gunners.contains(&id) {
+                    // A pilot at a gun (`NetGunner`): its turret's aim and trigger.
+                    if let Some((yaw, pitch, fire)) = crate::net_server::gunner_aim(&f.body) {
+                        self.events.push(GameEvent::GunnerAim {
+                            gid: id,
+                            yaw,
+                            pitch,
+                            fire,
+                        });
+                    }
+                } else if f.obj & 0x8000 != 0 && self.aircraft.contains_key(&id) {
                     if let Some(update) = il2_formats::ntrk_play::NetUpdate::parse(&f.body) {
                         self.events.push(GameEvent::Update { gid: id, update });
                     }
@@ -326,7 +339,7 @@ impl Client {
             OBJ_DESTROY if m.body.len() >= 2 => {
                 let r = u16::from_be_bytes([m.body[m.body.len() - 2], m.body[m.body.len() - 1]]);
                 let id = r & 0x7fff;
-                if self.aircraft.remove(&id).is_some() {
+                if self.aircraft.remove(&id).is_some() | self.gunners.remove(&id) {
                     self.events.push(GameEvent::Gone { gid: id });
                 }
                 if Some(id) == self.mission_obj {
@@ -685,6 +698,15 @@ impl Client {
             self.ch.send_guaranteed(s.id, vec![M_HELLO]);
         } else if c == class_id(CHAT) {
             self.chat_obj = Some(s.id);
+        } else if c == class_id(NET_GUNNER) {
+            if let Some((aircraft, cockpit)) = crate::net_server::gunner_spawn(&s.data) {
+                say!(
+                    self,
+                    "a gunner ({}) mans {aircraft}, cockpit {cockpit}",
+                    s.id
+                );
+            }
+            self.gunners.insert(s.id);
         } else if let Some((name, key)) = self.classes.get(&c).cloned() {
             if let Some(spawn) = AircraftSpawn::parse(&s.data) {
                 let pilot = self
@@ -1009,6 +1031,30 @@ impl Link for Client {
         self.ch.send_guaranteed(OBJ_SPAWN, s.encode());
         self.own = Some(id);
         say!(self, "our aircraft flies as {id}");
+    }
+
+    fn fly_gunner(&mut self, aircraft: &str, cockpit: u8) {
+        self.land_own();
+        self.next_id += 1;
+        let id = self.next_id;
+        let mut data = vec![aircraft.len() as u8];
+        data.extend_from_slice(aircraft.as_bytes());
+        data.push(cockpit);
+        data.extend((USER_ID | 0x8000).to_be_bytes());
+        let s = Spawn {
+            class: class_id(NET_GUNNER),
+            id,
+            data,
+        };
+        self.ch.send_guaranteed(OBJ_SPAWN, s.encode());
+        self.own = Some(id);
+        say!(self, "we man {aircraft} cockpit {cockpit} as {id}");
+    }
+
+    fn gunner_update(&mut self, body: &[u8]) {
+        if let Some(id) = self.own {
+            self.ch.send_filtered(id | 0x8000, None, body.to_vec());
+        }
     }
 
     fn own_update(&mut self, body: &[u8]) {

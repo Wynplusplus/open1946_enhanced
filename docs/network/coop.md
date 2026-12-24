@@ -121,9 +121,24 @@ damage the host's AI. The host's columns move and its guns fire as in single pla
 the columns where the mission puts them, and an OpenIL2 client shows the host's AI as it is
 told. Test hook: `IL2_COOP_HIT=n,t` (a client) tears the left wing off the host's AI aircraft n
 at t s.
-An original client may take a gunner's place in one of the host's AI aircraft: the host's AI
-leaves that turret alone and it fires where the client aims (for show: the client reports its
-hits). Not yet: gunners in pilots' aircraft, OpenIL2 clients in gunner places.
+Gunners:
+- **In the host's AI aircraft:** a client (original or OpenIL2) may take a gunner's place in
+  one of the host's AI aircraft. The host's AI leaves that turret alone and it fires where the
+  client aims (for show: the client reports its hits).
+- **In a pilot's aircraft:** the gunner's `12` and `13` go every way the aircraft is known,
+  its owner included (the server passes them on as each copy of the original does), so a
+  pilot's game hears them as messages to its own aircraft. OpenIL2 as that pilot, host or
+  client, leaves the turret to the gunner: its own gunners stop working it, and it fires
+  where the gunner's updates aim, for show.
+- **OpenIL2 as the gunner:** `--coop-place <flight>,<aircraft>,<cockpit>` asks for that
+  cockpit's place (only that one). At Fly it spawns its `NetGunner` instead of an aircraft
+  and says it is ready. Once the mission runs it tells the aircraft (`12`, then `13` with no
+  rounds) and sends its gun's angles and trigger ten times a second. It keeps every mission
+  aircraft in its AI (none is its own). Its aircraft stands where the ridden one is shown:
+  the host's AI as told, or the pilot's aircraft. It sits at that cockpit's gun with the
+  seat keys locked, and fires its own rounds, whose hits it reports.
+- **Not done:** the ridden aircraft's damage and death on the gunner's side; copilot and
+  bomb-sight places (`666`, `667`, `668`); limited ammunition's rounds in `13`.
 
 **Fixed:** on FinsGulf (`IBCo-op1-GulfEscort`) the original client numbered the mission's
 aircraft five lower than OpenIL2 did (`7GvShAP302`: 2626 against 2631). The runtime decides
