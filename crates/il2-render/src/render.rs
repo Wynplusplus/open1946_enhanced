@@ -181,6 +181,9 @@ pub struct Batch {
     pub color: [f32; 4],
     /// A `_night` material: drawn only while its mesh's panel lights are on.
     pub night: bool,
+    /// The gunsight's reticle (`Reticle` and the like): its brightness follows the
+    /// renderer's `reticle_gain` in the foreground (`docs/behavior/cockpit.md`, "Reticle brightness").
+    pub reticle: bool,
 }
 
 /// The identity texture coordinate transform of `Batch::uv`.
@@ -302,6 +305,8 @@ pub struct Renderer {
     fg_globals: wgpu::Buffer,
     /// The cockpit lamps are on: the foreground is lit at least this much (0 for off).
     pub cockpit_lamp: f32,
+    /// The cockpit reticle's brightness against its material's (1: as the material says).
+    pub reticle_gain: f32,
     fg_globals_bg: wgpu::BindGroup,
     /// The cockpit mirror: the world drawn from the reflected eye into this texture, which the
     /// mirror's material shows (`Renderer::set_mirror`).
@@ -884,6 +889,7 @@ impl Renderer {
             globals_bg,
             fg_globals,
             cockpit_lamp: 0.0,
+            reticle_gain: 1.0,
             fg_globals_bg,
             mirror_tex,
             mirror_depth,
@@ -959,6 +965,7 @@ impl Renderer {
         clamp: bool,
         uv: [f32; 4],
         color: [f32; 4],
+        reticle: bool,
     ) -> wgpu::BindGroup {
         let params = self
             .device
@@ -968,7 +975,7 @@ impl Renderer {
                     alpha_cutoff,
                     blended as u32 as f32,
                     unlit as u32 as f32,
-                    0.0,
+                    reticle as u32 as f32,
                     uv[0],
                     uv[1],
                     uv[2],
@@ -1126,7 +1133,7 @@ impl Renderer {
                 }
             })
             .collect();
-        let mut keys: Vec<(usize, u32, bool, bool, bool, [u32; 4], [u32; 4])> = Vec::new();
+        let mut keys: Vec<(usize, u32, bool, bool, bool, [u32; 4], [u32; 4], bool)> = Vec::new();
         let mut materials = Vec::new();
         let batches = mesh
             .batches
@@ -1141,6 +1148,7 @@ impl Renderer {
                     b.clamp,
                     b.uv.map(f32::to_bits),
                     b.color.map(f32::to_bits),
+                    b.reticle,
                 );
                 let idx = keys.iter().position(|k| *k == key).unwrap_or_else(|| {
                     keys.push(key);
@@ -1152,6 +1160,7 @@ impl Renderer {
                         b.clamp,
                         b.uv,
                         b.color,
+                        b.reticle,
                     ));
                     keys.len() - 1
                 });
@@ -1319,6 +1328,7 @@ impl Renderer {
                 batches: vec![Batch {
                     color: [1.0; 4],
                     night: false,
+                    reticle: false,
                     double_side: false,
                     clamp: false,
                     first: 0,
@@ -1436,7 +1446,7 @@ impl Renderer {
                 e.horizon[2],
                 FOG_DENSITY * self.fog_scale,
             ],
-            zenith: [e.zenith[0], e.zenith[1], e.zenith[2], 0.0],
+            zenith: [e.zenith[0], e.zenith[1], e.zenith[2], 1.0],
         };
         self.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
@@ -1444,6 +1454,7 @@ impl Renderer {
             let fg = Globals {
                 view_proj: vp.to_cols_array_2d(),
                 light_dir: [light.x, light.y, light.z, e.light.max(self.cockpit_lamp)],
+                zenith: [e.zenith[0], e.zenith[1], e.zenith[2], self.reticle_gain],
                 ..g
             };
             self.queue

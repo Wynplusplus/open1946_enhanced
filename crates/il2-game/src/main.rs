@@ -1920,6 +1920,9 @@ struct Game {
     /// Gunsight dimmer and cockpit lamps (`cockpitDimControl`, `cockpitLightControl`).
     cockpit_dim: bool,
     cockpit_light: bool,
+    /// The gunsight reticle's brightness, 0 … 1.4 in steps of 0.2 (`CockpitPilot`
+    /// `reticleBrightness`).
+    reticle_brightness: f32,
     /// Time compression (`Time.setSpeed`): 0.25…8 in single player.
     time_speed: f64,
     /// Time skip (`TimeSkip`) under way: the waypoint it started at, the hits taken then, and
@@ -2159,6 +2162,10 @@ fn key_axis(cur: f64, neg: bool, pos: bool, dt: f64) -> f64 {
     let rate = if target == 0.0 { 4.0 } else { 1.5 };
     cur + (target - cur).clamp(-rate * dt, rate * dt)
 }
+
+/// The reticle brightness messages replace each other in the control log
+/// (`hudLogSightReticleId`).
+const RETICLE_LOG_ID: u32 = 0x7e71;
 
 impl Game {
     /// `HUD.log`: a control's message from `i18n/hud_log` (not while a track plays).
@@ -4303,6 +4310,24 @@ impl Game {
                 let s = &self.sim;
                 let at_airfield = s.on_ground && s.vel.length() < 1.0;
                 self.sim.toggle_engines(at_airfield);
+            }
+            // `AUX_C` (`AircraftLH.auxPressed(3)`): the reticle's brightness, up a step,
+            // past 1.4 back to 0 (`CockpitPilot.toggleReticleBrightness`).
+            KeyCode::NumpadComma => {
+                self.reticle_brightness += 0.2;
+                if self.reticle_brightness >= 1.6 - 1e-4 {
+                    self.reticle_brightness = 0.0;
+                }
+                if self.playback.is_none() && self.hud_log_on {
+                    let n = (self.reticle_brightness * 5.0 + 1.0 + 1e-4) as i32;
+                    let text = self
+                        .hud_log
+                        .get("ReticleBrightness")
+                        .cloned()
+                        .unwrap_or_else(|| "Reticle brightness: {0}".into())
+                        .replace("{0}", &n.to_string());
+                    self.hud.log(RETICLE_LOG_ID, text);
+                }
             }
             // `AUX_B` (`AircraftLH.auxPressed(2)`): with Bomb Fuzes, an electric fuze's mode
             // switch, instant → short delay → long delay (`toggleELAZFuzeMode`).
@@ -8556,6 +8581,9 @@ impl Game {
             m.set_night(self.cockpit_light);
         }
         r.cockpit_lamp = if self.cockpit_light { 0.45 } else { 0.0 };
+        // The reticle material's Shine is brightness × 0.75 (0.05 when off), against its
+        // usual 0.75.
+        r.reticle_gain = (self.reticle_brightness * 0.75).max(0.05) / 0.75;
         let fg = fg_vp.map(|m| (m, cockpit.as_slice()));
         let capture = self.captures.first().is_some_and(|&t| self.clock >= t) || self.grab;
         let px = self.view.draw(
@@ -11230,6 +11258,7 @@ fn main() {
         look: None,
         cockpit_dim: false,
         cockpit_light: false,
+        reticle_brightness: 1.0,
         time_speed: 1.0,
         skip: None,
         player_para: None,

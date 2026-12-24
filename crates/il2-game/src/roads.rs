@@ -216,6 +216,7 @@ impl Roads {
             out.batches.push(Batch {
                 color: [1.0; 4],
                 night: false,
+                reticle: false,
                 double_side: false,
                 clamp: false,
                 first,

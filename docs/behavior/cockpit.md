@@ -84,6 +84,16 @@ OpenIL2:
     `MaxPlateVisualDistance`). OpenIL2 leaves out its instanced objects (buildings, trees).
   - 2: drawn with everything.
 
+## Reticle brightness (`AUX_C`, `CockpitPilot.toggleReticleBrightness`)
+The pilot's cockpit keeps a reticle brightness, 1.0 at first. `AUX_C` (unbound in the
+original's defaults) raises it by 0.2; at 1.6 or more it goes back to 0. The reticle material
+(`getReticleMatName`, `Reticle`; `ReticleGlow` and `ReviReticle` in two cockpits, plus a second
+`Reticle1` in three) gets the brightness × 0.75 as its Shine (self-illumination; 0.05 at
+brightness 0), against the 0.75 its file gives. The control log shows
+`ReticleBrightness` with brightness × 5 + 1 (1 … 8).
+OpenIL2 scales its reticle materials' colour by Shine / 0.75, for every cockpit's set of those
+names.
+
 ## Head up (`cockpitUp`, `CockpitPilot.doToggleUp`, `HookPilot.doUp`)
 - **What it does:** moves the pilot's eye to the cockpit's `CAMERAUP` hook, the head raised
   over an open canopy (to see over the nose), and back.

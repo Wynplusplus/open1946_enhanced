@@ -539,6 +539,11 @@ impl<'a> Loader<'a> {
                         double_side: true,
                         color: [1.0; 4],
                     });
+                // The gunsight's reticle materials (`CockpitPilot.getReticleMatName` and the few
+                // cockpits' second reticles).
+                let reticle = ["reticle", "reticle1", "reticleglow", "revireticle"]
+                    .iter()
+                    .any(|n| mat_name.eq_ignore_ascii_case(n));
                 // The cockpit mirror's surface (`Cockpit`: material `MIRROR`) shows the mirror image.
                 if mat_name.eq_ignore_ascii_case("mirror") {
                     out.mirror_texture = Some(info.texture);
@@ -561,6 +566,7 @@ impl<'a> Loader<'a> {
                     uv: info.uv,
                     lod: Some((group, level as u8)),
                     night,
+                    reticle,
                 });
                 for (texture, alpha_cutoff, blend, uv, color) in info.overlay.into_iter().flatten()
                 {
@@ -578,6 +584,7 @@ impl<'a> Loader<'a> {
                         uv,
                         lod: Some((group, level as u8)),
                         night,
+                        reticle,
                     });
                 }
             }
@@ -785,6 +792,7 @@ impl<'a> Loader<'a> {
         out.batches.push(Batch {
             color: [1.0; 4],
             night: false,
+            reticle: false,
             double_side: false,
             clamp: false,
             first,
@@ -864,6 +872,7 @@ impl Loader<'_> {
             batches: vec![Batch {
                 color: [1.0; 4],
                 night: false,
+                reticle: false,
                 double_side: false,
                 clamp: false,
                 first: 0,

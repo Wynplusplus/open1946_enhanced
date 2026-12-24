@@ -512,6 +512,7 @@ mod tests {
                     uv: il2_render::render::UV_IDENTITY,
                     lod: None,
                     night: false,
+                    reticle: false,
                 },
                 Batch {
                     color: [1.0; 4],
@@ -527,6 +528,7 @@ mod tests {
                     uv: il2_render::render::UV_IDENTITY,
                     lod: Some((0, 0)),
                     night: false,
+                    reticle: false,
                 },
             ],
             textures: vec![],
