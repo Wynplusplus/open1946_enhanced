@@ -25,6 +25,8 @@ struct UnitClass {
     /// A tank (`TankGeneric`; else a car when it is a vehicle): its network pose carries the
     /// gun's angles.
     tank: bool,
+    /// A train's wagon or locomotive (`Wagon`).
+    train: bool,
     mesh: Option<MeshData>,
     gpu: Option<GpuMesh>,
     nodes: Vec<Mat4>,
@@ -814,6 +816,14 @@ impl Ground {
             .get(col)
             .and_then(|c| c.units.get(unit))
             .is_some_and(|u| self.classes[u.class].ship && self.classes[u.class].parts.is_empty())
+    }
+
+    /// Whether unit (`col`, `unit`) is a train's wagon or locomotive.
+    pub fn is_train(&self, col: usize, unit: usize) -> bool {
+        self.columns
+            .get(col)
+            .and_then(|c| c.units.get(unit))
+            .is_some_and(|u| self.classes[u.class].train)
     }
 
     /// Whether unit (`col`, `unit`) is a tank.
@@ -2182,6 +2192,9 @@ fn unit_class(
         tank: class
             .trim_start_matches("com.maddox.il2.objects.")
             .starts_with("vehicles.tanks."),
+        train: class
+            .trim_start_matches("com.maddox.il2.objects.")
+            .starts_with("trains."),
         artillery: class.contains(".artillery."),
         parts,
         strength,

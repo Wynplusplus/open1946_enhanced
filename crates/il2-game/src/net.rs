@@ -1793,7 +1793,9 @@ impl Net {
             if let crate::net_actors::Entry::Unit(kind) = e {
                 if let Some((_, Some(cu))) = ground.actors.get(k) {
                     let small_ship = *kind == UnitKind::Ship && ground.is_small_ship(cu.0, cu.1);
+                    let train = *kind == UnitKind::Unknown && ground.is_train(cu.0, cu.1);
                     if small_ship
+                        || train
                         || matches!(kind, UnitKind::Static | UnitKind::Gun | UnitKind::Vehicle)
                     {
                         o.ground.insert(*cu, (id, *kind));
@@ -1818,6 +1820,13 @@ impl Net {
             .map(|v| v.0)
             .collect();
         o.server.set_ships(&ships);
+        let trains: Vec<u16> = o
+            .ground
+            .values()
+            .filter(|v| v.1 == UnitKind::Unknown)
+            .map(|v| v.0)
+            .collect();
+        o.server.set_trains(&trains);
     }
 
     /// Over the original protocol: tells the link where the shared vehicles are (a host sends

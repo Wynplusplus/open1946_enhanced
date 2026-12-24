@@ -81,6 +81,8 @@ pub struct Client {
     vehicle_ids: std::collections::HashSet<u16>,
     /// The mission's small ships (`relay.md`, "Ships").
     ship_ids: std::collections::HashSet<u16>,
+    /// The mission's train wagons (`relay.md`, "Trains").
+    train_ids: std::collections::HashSet<u16>,
     bound: bool,
     houses_id: Option<u16>,
     /// Co-op (`docs/network/coop.md`): the server says so; its parameters object; the place
@@ -203,6 +205,7 @@ impl Client {
             actor_msgs: Vec::new(),
             vehicle_ids: Default::default(),
             ship_ids: Default::default(),
+            train_ids: Default::default(),
             bound: false,
             houses_id: None,
             coop: false,
@@ -436,6 +439,26 @@ impl Client {
                         n,
                         by: if r & 0x8000 != 0 { r & 0x7fff } else { 0 },
                     });
+                }
+                continue;
+            }
+            if self.train_ids.contains(&id) {
+                // Wagons: `68` destroyed (the killer); `73` (wagons) and `83`/`115`
+                // (locomotives) start with the life, dead at 0 or less.
+                let life = body
+                    .get(1..5)
+                    .map_or(1.0, |b| f32::from_be_bytes(b.try_into().unwrap()));
+                match body.first() {
+                    Some(68) => {
+                        let r = ref_at(&body);
+                        let by = if r & 0x8000 != 0 { r & 0x7fff } else { 0 };
+                        say!(self, "wagon {id} destroyed by {by}");
+                        self.events.push(GameEvent::GroundDead { id, by });
+                    }
+                    Some(73 | 83 | 115) if life <= 0.0 => {
+                        self.events.push(GameEvent::GroundDead { id, by: 0 });
+                    }
+                    _ => {}
                 }
                 continue;
             }
@@ -799,6 +822,9 @@ impl Link for Client {
     }
     fn set_ships(&mut self, ids: &[u16]) {
         self.ship_ids = ids.iter().copied().collect();
+    }
+    fn set_trains(&mut self, ids: &[u16]) {
+        self.train_ids = ids.iter().copied().collect();
     }
     fn bind_actors(&mut self, houses: Option<u16>) {
         self.houses_id = houses;

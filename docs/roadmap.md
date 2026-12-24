@@ -74,7 +74,7 @@ What works today through OpenIL2's own designs, and would be replaced by ports o
   ground units the recording destroyed) and `*.TRK` batches play their tracks in turn
   (`formats/ntrk.md`). Dogfight and co-op multiplayer over the protocol are done (M7 below,
   `network/coop.md`); columns' moves and deaths are shared (`network/relay.md`, "Columns";
-  not yet tried against the original client); small ships' deaths are shared; not yet: big ships and trains, gunner places in pilots' aircraft and for OpenIL2
+  not yet tried against the original client); small ships' and trains' deaths are shared; not yet: big ships, gunner places in pilots' aircraft and for OpenIL2
   clients (original clients man the host's AI turrets), and following a server to its next mission without rejoining;
 - AI: `Maneuver` (with the Hs 293, Fritz X and ToKG attacks), `AirGroup`, `ChiefGround`
   formations, bridges and making way, armed vehicles and ships, and the ships' damage model

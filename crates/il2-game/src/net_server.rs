@@ -1328,8 +1328,16 @@ impl Server {
                     let dead: Vec<(u16, i16)> =
                         self.dead_ground.iter().map(|(&k, &v)| (k, v)).collect();
                     for (id, seed) in dead {
-                        if matches!(self.ground_kinds[&id], UnitKind::Vehicle | UnitKind::Ship) {
-                            continue;
+                        match self.ground_kinds[&id] {
+                            UnitKind::Vehicle | UnitKind::Ship => continue,
+                            UnitKind::Unknown => {
+                                // A wagon: `73` with its life, 0 for dead.
+                                let mut body = vec![73];
+                                body.extend(0f32.to_be_bytes());
+                                self.clients[i].ch.send_guaranteed(id | 0x8000, body);
+                                continue;
+                            }
+                            _ => {}
                         }
                         let body = ground_body(73, self.ground_kinds[&id], seed, None);
                         self.clients[i].ch.send_guaranteed(id | 0x8000, body);
@@ -1947,6 +1955,8 @@ pub trait Link {
     /// The actor ids that are small ships (`ShipGeneric`; `relay.md`, "Ships"): their deaths
     /// are shared.
     fn set_ships(&mut self, _ids: &[u16]) {}
+    /// The actor ids that are train wagons (`relay.md`, "Trains"): their deaths are shared.
+    fn set_trains(&mut self, _ids: &[u16]) {}
 }
 
 /// A shared vehicle as the game has it.
@@ -2025,6 +2035,12 @@ impl Link for Server {
     fn set_ships(&mut self, ids: &[u16]) {
         for &id in ids {
             self.ground_kinds.insert(id, UnitKind::Ship);
+        }
+    }
+    fn set_trains(&mut self, ids: &[u16]) {
+        // Trains have no kind of their own in the actor list: `Unknown` marks them here.
+        for &id in ids {
+            self.ground_kinds.insert(id, UnitKind::Unknown);
         }
     }
     fn vehicles(&mut self, states: &[VehicleState]) {
