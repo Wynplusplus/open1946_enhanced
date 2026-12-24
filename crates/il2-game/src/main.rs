@@ -5020,6 +5020,9 @@ impl Game {
         }
         // Our score for everyone's statistics (`NetUserStat.score`): kills, less friends.
         net.send_stat(self.combat.tally.score(&[], false, false) as f64);
+        if let Some(g) = self.ground.as_ref() {
+            net.share_vehicles(g);
+        }
         for e in net.poll(&self.vfs, &self.fms, &self.field) {
             match e {
                 net::Event::Damage(chunk, n) => {
@@ -5171,6 +5174,11 @@ impl Game {
                     if let Some(&Some(o)) = self.view.objects.mission_houses.get(n as usize) {
                         self.remote_houses.insert(o);
                         self.view.objects.kill(o);
+                    }
+                }
+                net::Event::VehicleMove(col, unit, dst, secs) => {
+                    if let Some(g) = self.ground.as_mut() {
+                        g.steer(col, unit, dst, secs);
                     }
                 }
                 net::Event::GroundDead(who, col, unit) => {

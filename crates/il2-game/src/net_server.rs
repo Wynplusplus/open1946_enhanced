@@ -101,6 +101,12 @@ pub enum GameEvent {
     /// A line for the player: chat or a notice.
     Message(String),
     /// A mission actor (static or gun) was destroyed, by aircraft `by` (0: none or unknown).
+    /// A shared vehicle's order: head for `dst` to get there in `secs` (0: stop where it is).
+    VehicleMove {
+        id: u16,
+        dst: [f64; 3],
+        secs: f64,
+    },
     GroundDead {
         id: u16,
         by: u16,
@@ -314,6 +320,9 @@ pub struct Server {
     /// seed).
     ground_kinds: HashMap<u16, UnitKind>,
     dead_ground: HashMap<u16, i16>,
+    /// The shared vehicles as the game last told: state, whether we last sent a move, and
+    /// when the next move is due (ms).
+    vehicles: HashMap<u16, (VehicleState, bool, u64)>,
     /// The `[Buildings]` manager's id, its houses' starting states (alive), and the houses
     /// destroyed since.
     houses_id: Option<u16>,
@@ -418,9 +427,9 @@ impl Server {
             .iter()
             .zip(&actor_ids)
             .filter_map(|(e, &id)| match e {
-                crate::net_actors::Entry::Unit(k @ (UnitKind::Static | UnitKind::Gun)) => {
-                    Some((id, *k))
-                }
+                crate::net_actors::Entry::Unit(
+                    k @ (UnitKind::Static | UnitKind::Gun | UnitKind::Vehicle),
+                ) => Some((id, *k)),
                 _ => None,
             })
             .collect();
@@ -465,6 +474,7 @@ impl Server {
             own_stay: -1,
             ground_kinds,
             dead_ground: HashMap::new(),
+            vehicles: HashMap::new(),
             houses_id,
             houses_init: m
                 .buildings
@@ -1315,7 +1325,19 @@ impl Server {
                     let dead: Vec<(u16, i16)> =
                         self.dead_ground.iter().map(|(&k, &v)| (k, v)).collect();
                     for (id, seed) in dead {
+                        if self.ground_kinds[&id] == UnitKind::Vehicle {
+                            continue;
+                        }
                         let body = ground_body(73, self.ground_kinds[&id], seed, None);
+                        self.clients[i].ch.send_guaranteed(id | 0x8000, body);
+                    }
+                    // The vehicles: alive (`73`) or dead (`105`), with their poses.
+                    let vs: Vec<(u16, VehicleState)> =
+                        self.vehicles.iter().map(|(&k, v)| (k, v.0)).collect();
+                    for (id, v) in vs {
+                        let dead = self.dead_ground.contains_key(&id) || !v.alive;
+                        let mut body = vec![if dead { 105 } else { 73 }];
+                        body.extend(vehicle_pose(&v));
                         self.clients[i].ch.send_guaranteed(id | 0x8000, body);
                     }
                 }
@@ -1712,10 +1734,22 @@ impl Server {
             .collect();
         let out = to
             .into_iter()
-            .map(|to| Out::Guaranteed {
-                to,
-                obj: id | 0x8000,
-                body: ground_body(68, kind, seed, Some(self.relay.local(to, by))),
+            .map(|to| {
+                let by = self.relay.local(to, by);
+                let body = match (kind, self.vehicles.get(&id)) {
+                    (UnitKind::Vehicle, Some(v)) => {
+                        let mut b = vec![68];
+                        b.extend(vehicle_pose(&v.0));
+                        b.extend(by.to_be_bytes());
+                        b
+                    }
+                    _ => ground_body(68, kind, seed, Some(by)),
+                };
+                Out::Guaranteed {
+                    to,
+                    obj: id | 0x8000,
+                    body,
+                }
             })
             .collect();
         self.send(out);
@@ -1878,9 +1912,130 @@ pub trait Link {
     }
     /// The game has paired the mission's actors; the `[Buildings]` manager is `houses`.
     fn bind_actors(&mut self, _houses: Option<u16>) {}
+    /// The shared vehicles' state, every frame (the server sends their moves; `relay.md`,
+    /// "Columns").
+    fn vehicles(&mut self, _states: &[VehicleState]) {}
+    /// The actor ids that are vehicles (a client: their `73` carries a pose).
+    fn set_vehicles(&mut self, _ids: &[u16]) {}
+}
+
+/// A shared vehicle as the game has it.
+#[derive(Clone, Copy, Debug)]
+pub struct VehicleState {
+    pub id: u16,
+    pub tank: bool,
+    pub pos: [f64; 3],
+    /// Radians, counter-clockwise from +x.
+    pub yaw: f64,
+    pub vel: [f64; 3],
+    pub alive: bool,
+}
+
+/// A vehicle's pose (`relay.md`, "Columns"): packed position, yaw, pitch and roll; tanks add
+/// their first gun's yaw and pitch (sent as 0).
+pub fn vehicle_pose(v: &VehicleState) -> Vec<u8> {
+    let mut b = pack_pos(v.pos);
+    let deg = v.yaw.to_degrees().rem_euclid(360.0);
+    b.extend([(deg * 256.0 / 360.0) as i32 as u8, 0, 0]);
+    if v.tank {
+        b.extend([0, 0]);
+    }
+    b
+}
+
+/// A position packed in 8 bytes: x and y × 20 (24 bits), z × 10 (16 bits), little-endian.
+pub fn pack_pos(p: [f64; 3]) -> Vec<u8> {
+    let x = (p[0] * 20.0 + 0.5) as i32;
+    let y = (p[1] * 20.0 + 0.5) as i32;
+    let z = (p[2] * 10.0 + 0.5) as i32;
+    vec![
+        x as u8,
+        (x >> 8) as u8,
+        (x >> 16) as u8,
+        y as u8,
+        (y >> 8) as u8,
+        (y >> 16) as u8,
+        z as u8,
+        (z >> 8) as u8,
+    ]
+}
+
+/// The inverse of `pack_pos`.
+pub fn unpack_pos(b: &[u8]) -> Option<[f64; 3]> {
+    let b = b.get(..8)?;
+    let x = b[0] as u32 | (b[1] as u32) << 8 | (b[2] as u32) << 16;
+    let y = b[3] as u32 | (b[4] as u32) << 8 | (b[5] as u32) << 16;
+    let z = b[6] as u32 | (b[7] as u32) << 8;
+    Some([x as f64 * 0.05, y as f64 * 0.05, z as f64 * 0.1])
+}
+
+/// A vehicle's move order (`77`): target, the terrain's normal (z byte below zero), and the ms
+/// to get there.
+pub fn vehicle_move(dst: [f64; 3], ms: u16) -> Vec<u8> {
+    let mut b = vec![77];
+    b.extend(pack_pos(dst));
+    b.push((-127i8) as u8);
+    b.extend(ms.to_be_bytes());
+    b
+}
+
+/// Reads a move order: target and seconds; `None` for other messages.
+pub fn read_vehicle_move(body: &[u8]) -> Option<([f64; 3], f64)> {
+    if !matches!(body.first(), Some(77 | 109)) {
+        return None;
+    }
+    let dst = unpack_pos(body.get(1..9)?)?;
+    let nz = *body.get(9)? as i8;
+    let at = if nz >= 0 { 12 } else { 10 };
+    let ms = u16::from_be_bytes(body.get(at..at + 2)?.try_into().ok()?);
+    Some((dst, ms as f64 / 1000.0))
 }
 
 impl Link for Server {
+    fn vehicles(&mut self, states: &[VehicleState]) {
+        let now = self.ms();
+        let to: Vec<ClientId> = self
+            .clients
+            .iter()
+            .filter(|c| c.loaded)
+            .map(|c| c.id)
+            .collect();
+        let mut out = Vec::new();
+        for v in states {
+            let e = self.vehicles.entry(v.id).or_insert((*v, false, 0));
+            e.0 = *v;
+            if !v.alive || self.dead_ground.contains_key(&v.id) {
+                continue;
+            }
+            let speed = (v.vel[0] * v.vel[0] + v.vel[1] * v.vel[1]).sqrt();
+            let body = if speed > 0.3 {
+                if now < e.2 && e.1 {
+                    continue;
+                }
+                e.1 = true;
+                e.2 = now + 1000;
+                let dst = [
+                    v.pos[0] + v.vel[0] * 1.5,
+                    v.pos[1] + v.vel[1] * 1.5,
+                    v.pos[2],
+                ];
+                vehicle_move(dst, 1500)
+            } else if e.1 {
+                e.1 = false;
+                vec![83]
+            } else {
+                continue;
+            };
+            // Moves carry their time (now); stops don't.
+            let time = (body[0] == 77).then_some(0);
+            out.push((v.id | 0x8000, time, body));
+        }
+        for c in self.clients.iter_mut().filter(|c| to.contains(&c.id)) {
+            for (obj, time, body) in &out {
+                c.ch.send_filtered(*obj, *time, body.clone());
+            }
+        }
+    }
     fn scores(&self) -> Vec<(String, f32)> {
         Server::scores(self)
     }
@@ -2260,6 +2415,39 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn vehicle_messages() {
+        // Position packing: x, y in 5 cm steps, z in 10 cm steps.
+        let p = [123456.78, 98765.43, 210.3];
+        let q = unpack_pos(&pack_pos(p)).unwrap();
+        for k in 0..3 {
+            assert!((p[k] - q[k]).abs() <= 0.1, "{p:?} {q:?}");
+        }
+        // A move order: target, "use the terrain's normal", 1.5 s.
+        let m = vehicle_move(p, 1500);
+        assert_eq!(m.len(), 12);
+        let (dst, secs) = read_vehicle_move(&m).unwrap();
+        assert!((dst[0] - p[0]).abs() < 0.1 && (secs - 1.5).abs() < 1e-9);
+        // With a normal (z ≥ 0): x and y follow before the time.
+        let mut n = m[..10].to_vec();
+        n[9] = 127;
+        n.extend([0, 0]);
+        n.extend(2000u16.to_be_bytes());
+        assert_eq!(read_vehicle_move(&n).unwrap().1, 2.0);
+        // Poses: a car's is 11 bytes, a tank's 13; yaw 90° is 64.
+        let v = VehicleState {
+            id: 1,
+            tank: false,
+            pos: p,
+            yaw: std::f64::consts::FRAC_PI_2,
+            vel: [0.0; 3],
+            alive: true,
+        };
+        assert_eq!(vehicle_pose(&v).len(), 11);
+        assert_eq!(vehicle_pose(&v)[8], 64);
+        assert_eq!(vehicle_pose(&VehicleState { tank: true, ..v }).len(), 13);
     }
 
     #[test]

@@ -229,6 +229,9 @@ pub enum Event {
     Credit(Credit),
     /// Co-op: ground unit (column, unit) destroyed, by pilot `from` (0 the host's side).
     GroundDead(u32, usize, usize),
+    /// Over the original protocol: the server orders vehicle (column, unit) to `dst` (x, y),
+    /// arriving in the seconds given (0: stop).
+    VehicleMove(usize, usize, glam::DVec2, f64),
     /// Mission house `n` destroyed elsewhere (original protocol).
     HouseDead(u32),
     /// Co-op client over the original protocol: the server's AI aircraft `n` lost a part, or
@@ -1316,6 +1319,14 @@ impl Net {
                     events.push(Event::BridgeDead(b as usize, seg as usize, half as usize))
                 }
                 GameEvent::Bridge { b, bytes } => events.push(Event::Bridge(b as usize, bytes)),
+                GameEvent::VehicleMove { id, dst, secs } => {
+                    if let Role::Original(o) = &self.role {
+                        if let Some(&(c, u)) = o.ground_rev.get(&id) {
+                            let d = glam::DVec2::new(dst[0], dst[1]);
+                            events.push(Event::VehicleMove(c, u, d, secs));
+                        }
+                    }
+                }
                 GameEvent::GroundDead { id, by } => {
                     let cu = match &self.role {
                         Role::Original(o) => o.ground_rev.get(&id).copied(),
@@ -1781,7 +1792,7 @@ impl Net {
         for (e, &id) in plan.iter().zip(&ids) {
             if let crate::net_actors::Entry::Unit(kind) = e {
                 if let Some((_, Some(cu))) = ground.actors.get(k) {
-                    if matches!(kind, UnitKind::Static | UnitKind::Gun) {
+                    if matches!(kind, UnitKind::Static | UnitKind::Gun | UnitKind::Vehicle) {
                         o.ground.insert(*cu, (id, *kind));
                         o.ground_rev.insert(id, *cu);
                     }
@@ -1790,6 +1801,41 @@ impl Net {
             }
         }
         eprintln!("net: {} ground objects shared", o.ground.len());
+        let vehicles: Vec<u16> = o
+            .ground
+            .values()
+            .filter(|v| v.1 == UnitKind::Vehicle)
+            .map(|v| v.0)
+            .collect();
+        o.server.set_vehicles(&vehicles);
+    }
+
+    /// Over the original protocol: tells the link where the shared vehicles are (a host sends
+    /// their moves; `docs/network/relay.md`, "Columns"). Every frame.
+    pub fn share_vehicles(&mut self, ground: &crate::ground::Ground) {
+        use il2_formats::ntrk_play::UnitKind;
+        let Role::Original(o) = &mut self.role else {
+            return;
+        };
+        let states: Vec<crate::net_server::VehicleState> = o
+            .ground
+            .iter()
+            .filter(|(_, v)| v.1 == UnitKind::Vehicle)
+            .filter_map(|(&(c, u), &(id, _))| {
+                let unit = ground.columns.get(c)?.units.get(u)?;
+                Some(crate::net_server::VehicleState {
+                    id,
+                    tank: ground.is_tank(c, u),
+                    pos: unit.pos.to_array(),
+                    yaw: unit.yaw,
+                    vel: unit.vel.to_array(),
+                    alive: unit.alive,
+                })
+            })
+            .collect();
+        if !states.is_empty() {
+            o.server.vehicles(&states);
+        }
     }
 
     /// Hosting co-op (the host decides kills and ground units).

@@ -22,6 +22,9 @@ struct UnitClass {
     /// Vehicles: `BestSpace` (m) and whether it carries a gun (a `Predator`).
     best_space: f64,
     armed: bool,
+    /// A tank (`TankGeneric`; else a car when it is a vehicle): its network pose carries the
+    /// gun's angles.
+    tank: bool,
     mesh: Option<MeshData>,
     gpu: Option<GpuMesh>,
     nodes: Vec<Mat4>,
@@ -802,6 +805,31 @@ impl Ground {
             if dir.length() > 0.05 {
                 u.yaw = dir.y.atan2(dir.x);
             }
+        }
+    }
+
+    /// Whether unit (`col`, `unit`) is a tank.
+    pub fn is_tank(&self, col: usize, unit: usize) -> bool {
+        self.columns
+            .get(col)
+            .and_then(|c| c.units.get(unit))
+            .is_some_and(|u| self.classes[u.class].tank)
+    }
+
+    /// A network mirror's order: head from where the unit is now to `dst`, arriving in `secs`
+    /// (`docs/network/relay.md`, "Columns"); `secs` 0 stops it where it is.
+    pub fn steer(&mut self, col: usize, unit: usize, dst: glam::DVec2, secs: f64) {
+        let Some(u) = self.columns.get(col).and_then(|c| c.units.get(unit)) else {
+            return;
+        };
+        let now = (self.clock, u.pos.truncate());
+        let mut path = vec![now];
+        if secs > 0.0 {
+            path.push((self.clock + secs, dst));
+        }
+        match self.paths.iter_mut().find(|p| p.0 == col && p.1 == unit) {
+            Some(p) => p.2 = path,
+            None => self.paths.push((col, unit, path)),
         }
     }
 
@@ -2143,6 +2171,9 @@ fn unit_class(
         tech,
         best_space,
         armed,
+        tank: class
+            .trim_start_matches("com.maddox.il2.objects.")
+            .starts_with("vehicles.tanks."),
         artillery: class.contains(".artillery."),
         parts,
         strength,

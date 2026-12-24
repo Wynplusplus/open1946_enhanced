@@ -129,8 +129,32 @@ a mirror. Their deaths:
   units (destructible) but not the moving columns, whose movement it doesn't replicate, and no
   gun fires (the master's `70`/`84` are not ported). A unit it destroys dies at once instead
   of waiting for the master. Respawns (`82`) are left to each machine's own respawn timer.
-  Columns and ships are not shared yet. Test hook:
+  Columns are shared (below); ships are not yet. Test hook:
   `IL2_NET_KILL_GROUND=k,t` destroys the k-th shared object at t s as if we had.
+
+## Columns (`TankGeneric`, `CarGeneric`)
+A column's vehicles move on the master only; each mirror is driven by its messages.
+- **Moving** (filtered, timed, from the master): `77` (forward; `109` backward), the target
+  position (8 bytes, below), the ground normal's z (one byte; below 0 means "use the
+  terrain's normal", and then x and y are left out, otherwise x and y follow, one byte each), and
+  the time to get there in ms (unsigned short, at most 65535). The master sends one whenever it
+  plans a new leg. The mirror heads for the target to arrive at the message's time plus that
+  time, at up to twice the class's top speed (twice the reverse speed for `109`).
+- **Stopping**: `83` (filtered, untimed): the mirror stands (and stands anyway when it reaches its
+  target without another order).
+- **Pose** (in the guaranteed messages): position packed in 8 bytes (x and y × 20 rounded, 24
+  bits each, little-endian; z × 10, 16 bits), then yaw, pitch and roll as bytes (degrees ×
+  256/360). Tanks add their first gun's yaw and pitch (one byte each, the same scale) and may
+  add the other guns' yaw and pitch as floats. Cars stop after the orientation.
+- **Death**: as for guns, a mirror asks the master with an untimed filtered `68` (the killer);
+  `67` asks for a collision death. The master tells every mirror with a guaranteed `68` (pose,
+  then the killer), `65` (absolute death: pose, killer) or `67` (collision: pose only). A
+  normal byte is packed as `(v + 1) / 2 × 254` rounded, clamped to 0…254, minus 127.
+- **Joining**: guaranteed `73` (alive) or `105` (dead) with the pose.
+- OpenIL2 as host sends a `77` for each moving vehicle once a second, aiming 1.5 s ahead along
+  its velocity with the terrain's normal, and `83` when it stops; deaths go out with the pose
+  (the guns' angles 0). As a client it moves its mirrors to the targets it is sent and treats
+  `105` as dead. Ships and trains are not shared yet.
 
 ## Houses (`HouseManager`)
 The mission's `[Buildings]` are one actor, numbering its houses in line order with plates left

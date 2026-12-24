@@ -77,6 +77,8 @@ pub struct Client {
     /// Messages to mission actors not yet read; the game has paired the actors; the
     /// `[Buildings]` manager's id.
     actor_msgs: Vec<(u16, Vec<u8>)>,
+    /// The mission's vehicles (`relay.md`, "Columns").
+    vehicle_ids: std::collections::HashSet<u16>,
     bound: bool,
     houses_id: Option<u16>,
     /// Co-op (`docs/network/coop.md`): the server says so; its parameters object; the place
@@ -197,6 +199,7 @@ impl Client {
             actor_ids: Vec::new(),
             actor_set: HashSet::new(),
             actor_msgs: Vec::new(),
+            vehicle_ids: Default::default(),
             bound: false,
             houses_id: None,
             coop: false,
@@ -271,6 +274,17 @@ impl Client {
                 if f.obj & 0x8000 != 0 && self.aircraft.contains_key(&id) {
                     if let Some(update) = il2_formats::ntrk_play::NetUpdate::parse(&f.body) {
                         self.events.push(GameEvent::Update { gid: id, update });
+                    }
+                } else if f.obj & 0x8000 != 0 && self.vehicle_ids.contains(&id) {
+                    // A column's vehicle: move (`77`/`109`) or stop (`83`) orders.
+                    if let Some((dst, secs)) = crate::net_server::read_vehicle_move(&f.body) {
+                        self.events.push(GameEvent::VehicleMove { id, dst, secs });
+                    } else if f.body.first() == Some(&83) {
+                        self.events.push(GameEvent::VehicleMove {
+                            id,
+                            dst: [0.0; 3],
+                            secs: 0.0,
+                        });
                     }
                 } else if f.obj & 0x8000 != 0 && self.actor_set.contains(&id) {
                     // Co-op: the server's AI aircraft (mission actors) as they fly.
@@ -419,6 +433,20 @@ impl Client {
                         n,
                         by: if r & 0x8000 != 0 { r & 0x7fff } else { 0 },
                     });
+                }
+                continue;
+            }
+            if self.vehicle_ids.contains(&id) {
+                // Vehicles: `73` alive with its pose, `105` dead, `65`/`67`/`68` deaths.
+                if matches!(body.first(), Some(105 | 65 | 67 | 68)) {
+                    let r = ref_at(&body);
+                    let by = if body[0] != 105 && body[0] != 67 && r & 0x8000 != 0 {
+                        r & 0x7fff
+                    } else {
+                        0
+                    };
+                    say!(self, "vehicle {id} destroyed by {by}");
+                    self.events.push(GameEvent::GroundDead { id, by });
                 }
                 continue;
             }
@@ -739,6 +767,9 @@ impl Client {
 }
 
 impl Link for Client {
+    fn set_vehicles(&mut self, ids: &[u16]) {
+        self.vehicle_ids = ids.iter().copied().collect();
+    }
     fn bind_actors(&mut self, houses: Option<u16>) {
         self.houses_id = houses;
         self.bound = true;
