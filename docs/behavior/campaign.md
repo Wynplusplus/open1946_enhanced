@@ -410,6 +410,83 @@ has fewer aircraft, half the time its fighters meet the nearest enemy flight; an
 five sorties a kind not decoded. Both apply to the first random flight only. DGen's exact
 routes, and a theater flag that turns kinds 2 to 6 off, are not ported.
 
+### Pacific random flights
+In a Pacific theater (one with Pacific operations) the random flights above are replaced. On
+maps whose name starts with `Hawaii` DGen uses a third generator, not ported (OpenIL2 uses the
+one above there).
+
+DGen adds flights until the mission has 6, 9 or 12 wings in all (`AirIntensity` Low, Medium,
+High), with at most 20 tries. Each try:
+
+- **Side:** the side with fewer aircraft in the mission so far; on a tie, blue.
+- **Destination:** a random static object of the other side that the mission includes
+  (Statics in the mission), but for smoke, campfires and sirens. When there is none, DGen
+  places a decoy ship of the other side near the player's start; OpenIL2 takes the mission's
+  target instead, and kinds that need a destination (marked "dest" below) are not possible.
+- **Aircraft:** a flight reuses a class the operation's own flights of that side use: the
+  land-based fighter, land-based bomber, carrier fighter or carrier bomber (the last flight of
+  each kind wins). A kind whose class the side has none of is not possible.
+- **Carrier:** the side's first carrier, but its second when the side is the player's.
+- **Start:** `StartTime` 5 to 12 minutes, at random.
+
+The kind is drawn from 0 to 7. When it is not possible, the next one in the chain is tried:
+
+| Kind | Name | Needs | Aircraft | Else |
+|---|---|---|---|---|
+| 0 | Hydro | a seaplane class and the theater's seaplane routes | 1 | 1 |
+| 1 | CV fighter | carrier, carrier fighter | 2 | 3 without a carrier, else 2 |
+| 2 | CV bomber | carrier, carrier bomber, dest | 3 | 3 |
+| 3 | AF fighter | airfield, land fighter | 2 | 4 without a fighter; without an airfield the a/s bomber |
+| 4 | AF bomber | airfield, land bomber, dest | 3 | the a/s bomber |
+| a/s | a/s bomber | the theater's anti-submarine patrol routes, land bomber | 3 | 5 |
+| 5 | CV bomber (re) | carrier, carrier bomber | 2 | 7 without a carrier, else 6 |
+| 6 | CV interceptor | carrier, carrier fighter | 2 | 7 |
+| 7 | AF interceptor | airfield, land fighter | 1 | none |
+
+The airfield is the side's airfield in this sortie. OpenIL2 has no seaplane routes and no
+anti-submarine routes, so Hydro and the a/s bomber are never possible.
+
+Routes (distances in metres; "dir" a unit vector):
+
+- **CV fighter and CV bomber:** takeoff from the carrier deck. When the destination is more
+  than 15 km away, three points follow: the first 5 km from the carrier in the direction of
+  the carrier's later position L, turned 120°, each next one 5 km further, turned another 120°.
+  A bomber then has a point 10 km short of the destination. Then the destination (the bomber
+  attacks it), the midpoint of the destination and L, and landing on the carrier at L. L is
+  a later point of the carrier's route (OpenIL2 takes its second point).
+- **CV bomber (re) and CV interceptor:** air start. The direction is from the destination D
+  towards L, turned 200°. The flight starts 22 km (re) or 20 km (interceptor) from D in that
+  direction, then flies a point 10 km from D, then D, and lands at L. The interceptor's D is
+  the midpoint of the destination and the player's start. Height: the class's height, plus
+  300 m for the re flight (25 m when that height is 300 m or less).
+- **AF fighter and AF bomber:** from the airfield to the destination and back. DGen's path
+  here bends around threats and turns at most 120° per 4 km step from the runway heading;
+  OpenIL2 flies a point 9 km out (400 m further for each such flight before), the destination
+  (the bomber attacks it), and lands at the airfield.
+- **AF interceptor:** P is the point two thirds of the way from the player's start to the
+  destination. The direction from P towards the airfield, turned by a random angle (-180° to
+  179°). Air start that far from P: the distance from P to the destination, but 15 to 20 km
+  when that is less than 15 km. Then a point 10 km from P, then P, and landing at the airfield.
+  Height 1500 to 3500 m in 500 m steps.
+
+Every route is then finished the same way:
+
+1. **Height**, when not given: the class's cruise height H from `PacificPlanes.txt` (the
+   columns are side, country, role, class, speed, height, attack height, loadout, flag). H up
+   to 1000: H. Up to 2000: 1000 m plus 0 to `trunc(H / 1000)` steps of 500 m. Above: H / 2
+   plus 0 to `trunc(H / 1000)` steps of 500 m.
+2. A point at the same place as the one before it is dropped.
+3. **Long legs:** a leg over 10 km gets `trunc(length / 10 km)` points spread evenly along it.
+   Only the new points among the first three of the route, the last three, or within two of
+   the destination are kept.
+4. **Speeds and heights:** every point has the class's speed and the height, the destination
+   included. An air start begins at (height - 1000) / 2 + 1000 when the height is over
+   1000 m, else at the height, at least 300 m. The last point lands.
+5. **Climb and descent:** going forward, a climb steeper than 8 % is limited to
+   `floor(length × 0.08 / 100) × 100` m above the point before. Going backward from the end, a
+   descent steeper than 20 % is limited the same way with 0.2. A point below 25 m is raised to
+   100 m.
+
 ### Linked operations
 A theater's `.DB` may have a `[Links]` section. Its lines are
 `previous success flag failure flag`: three operation names and two flags (0 or 1). `oNone`

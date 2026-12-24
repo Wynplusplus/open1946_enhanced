@@ -1331,6 +1331,490 @@ fn random_flights(wings: &mut Vec<(String, String)>, rng: &mut Rng, c: &RandomCt
     }
 }
 
+/// A class's speed (km/h), cruise height and attack height (m) from `DGen/PacificPlanes.txt` or
+/// `EuroPlanes.txt` (the first line of the class); 350, 3000, 3000 without one.
+fn plane_perf(root: &Path, class: &str) -> (f64, f64, f64) {
+    let short = class.trim_start_matches("air.");
+    for f in ["PacificPlanes.txt", "EuroPlanes.txt"] {
+        let Ok(d) = std::fs::read(root.join("DGen").join(f)) else {
+            continue;
+        };
+        for l in latin1(&d).lines() {
+            let t: Vec<&str> = l.split_whitespace().collect();
+            if t.len() < 7 || !t[3].eq_ignore_ascii_case(short) {
+                continue;
+            }
+            let n = |i: usize| t[i].parse::<f64>().ok();
+            if let (Some(v), Some(h), Some(a)) = (n(4), n(5), n(6)) {
+                return (v, h, a);
+            }
+        }
+    }
+    (350.0, 3000.0, 3000.0)
+}
+
+/// DGen's height of a route for a class whose cruise height is `h`.
+fn route_height(h: f64, rng: &mut Rng) -> f64 {
+    let steps = 1 + (h / 1000.0) as usize;
+    if h <= 1000.0 {
+        h
+    } else if h <= 2000.0 {
+        ((rng.below(steps) + 2) * 500) as f64
+    } else {
+        h * 0.5 + (rng.below(steps) * 500) as f64
+    }
+}
+
+/// A point of a DGen route: kind 0 takeoff, 1 flight, 2 landing, 3 attack.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RoutePoint {
+    x: f64,
+    y: f64,
+    z: f64,
+    v: f64,
+    kind: u8,
+}
+
+/// DGen's last step of every route (`docs/behavior/campaign.md`, "Pacific random flights"):
+/// height, merged points, long legs, speeds and heights, climb and descent. `attack` is the
+/// index of the point attacked; `height` the height when the builder gives one; `ground` a
+/// takeoff (else an air start). Returns the points and the attacked point's index.
+fn finish_route(
+    pts: &[(f64, f64)],
+    attack: Option<usize>,
+    perf: (f64, f64, f64),
+    height: Option<f64>,
+    ground: bool,
+    rng: &mut Rng,
+) -> (Vec<RoutePoint>, Option<usize>) {
+    let (speed, h, _) = perf;
+    let alt = height.unwrap_or_else(|| route_height(h, rng));
+    // Points at the place of the one before are dropped.
+    let mut special = attack;
+    let mut p: Vec<(f64, f64)> = Vec::new();
+    for (i, &q) in pts.iter().enumerate() {
+        if p.last() == Some(&q) {
+            if let Some(s) = special.as_mut().filter(|s| **s >= i) {
+                *s -= 1;
+            }
+            continue;
+        }
+        p.push(q);
+    }
+    if p.len() < 2 {
+        return (Vec::new(), None);
+    }
+    // Long legs get points every 10 km; only those near the ends and the destination stay.
+    let orig_sp = special.filter(|s| *s < p.len()).unwrap_or(p.len() / 2);
+    let mut sp = orig_sp;
+    let mut full: Vec<((f64, f64), bool)> = Vec::new();
+    for i in 0..p.len() {
+        full.push((p[i], false));
+        if i + 1 == p.len() {
+            break;
+        }
+        let (a, b) = (p[i], p[i + 1]);
+        let d = dist(a, b);
+        if d > 10_000.0 {
+            let n = (d * 0.0001) as usize;
+            for k in 1..=n {
+                let f = k as f64 / (n + 1) as f64;
+                full.push(((a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f), true));
+            }
+            if i < orig_sp {
+                sp += n;
+            }
+        }
+    }
+    let len = full.len();
+    let sp_full = sp;
+    let keep = |i: usize| -> bool {
+        let off = i as isize - sp_full as isize;
+        i < 3 || i + 4 > len || (1..=2).contains(&off.abs())
+    };
+    let mut out: Vec<RoutePoint> = Vec::new();
+    for (i, &(q, new)) in full.iter().enumerate() {
+        if new && !keep(i) {
+            if i < sp {
+                sp -= 1;
+            }
+            continue;
+        }
+        out.push(RoutePoint {
+            x: q.0,
+            y: q.1,
+            z: alt,
+            v: speed,
+            kind: 1,
+        });
+    }
+    let n = out.len();
+    let special = attack.map(|_| sp);
+    if ground {
+        out[0].z = 0.0;
+        out[0].v = 0.0;
+        out[0].kind = 0;
+    } else {
+        out[0].z = if alt > 1000.0 {
+            (alt - 1000.0) * 0.5 + 1000.0
+        } else {
+            alt.max(300.0)
+        };
+    }
+    for (i, q) in out.iter_mut().enumerate().take(n - 1).skip(1) {
+        q.z = if alt <= 0.0 { 50.0 } else { alt };
+        q.kind = if special == Some(i) { 3 } else { 1 };
+    }
+    out[n - 1] = RoutePoint {
+        z: 0.0,
+        v: 0.0,
+        kind: 2,
+        ..out[n - 1]
+    };
+    // Climbs of more than 8 % going forward, descents of more than 20 % going backward.
+    let leg = |a: &RoutePoint, b: &RoutePoint| {
+        let d = (a.x - b.x).hypot(a.y - b.y);
+        if d == 0.0 {
+            1.0
+        } else {
+            d
+        }
+    };
+    for i in 0..n.saturating_sub(2) {
+        let d = leg(&out[i], &out[i + 1]);
+        let rise = out[i + 1].z - out[i].z;
+        if rise > 0.0 && rise / d > 0.08 {
+            out[i + 1].z = (d * 0.08 * 0.01).floor() * 100.0 + out[i].z;
+        }
+    }
+    for i in (1..n.saturating_sub(1)).rev() {
+        let d = leg(&out[i + 1], &out[i]);
+        let drop = out[i].z - out[i + 1].z;
+        if drop > 0.0 && drop / d > 0.2 {
+            out[i].z = (d * 0.2 * 0.01).floor() * 100.0 + out[i + 1].z;
+        }
+    }
+    for q in out.iter_mut().take(n - 1).skip(1) {
+        if q.z < 25.0 && q.kind != 2 && q.kind != 0 {
+            q.z = 100.0;
+        }
+    }
+    (out, special)
+}
+
+/// `v` turned by `deg` degrees (counter-clockwise, as DGen's rotation).
+fn turned(v: (f64, f64), deg: f64) -> (f64, f64) {
+    let (s, c) = deg.to_radians().sin_cos();
+    (c * v.0 - s * v.1, s * v.0 + c * v.1)
+}
+
+/// `v` scaled to length `len`.
+fn scaled(v: (f64, f64), len: f64) -> (f64, f64) {
+    let d = v.0.hypot(v.1);
+    if d == 0.0 {
+        (0.0, 0.0)
+    } else {
+        (v.0 / d * len, v.1 / d * len)
+    }
+}
+
+/// What the Pacific random flights need from the sortie.
+struct PacRandomCtx<'a> {
+    me: usize,
+    /// Per side, the operation's classes (with the loadout): land fighter, land bomber,
+    /// carrier fighter, carrier bomber.
+    classes: &'a [[Option<(String, Option<String>)>; 4]; 2],
+    perf: &'a dyn Fn(&str) -> (f64, f64, f64),
+    /// Per side, its carriers: mission name, position, later position.
+    carriers: &'a [Vec<(String, (f64, f64), (f64, f64))>; 2],
+    /// Each side's airfield in this sortie.
+    field: [Option<(f64, f64)>; 2],
+    /// The player's wing.
+    player_wing: &'a str,
+    /// Per side, the static objects the mission includes: mission name and class, position.
+    statics: &'a [Vec<(String, (f64, f64))>; 2],
+    target: (f64, f64),
+    /// Where the player's flight starts.
+    player_from: (f64, f64),
+    /// `AirIntensity`.
+    intensity: u8,
+    blue_no_chutes: bool,
+    ai: u8,
+}
+
+/// DGen's Pacific random flights (`docs/behavior/campaign.md`, "Pacific random flights").
+fn pacific_random_flights(wings: &mut Vec<(String, String)>, rng: &mut Rng, c: &PacRandomCtx) {
+    let total = [6, 9, 12][c.intensity.min(2) as usize];
+    let planes_of = |side: usize, wings: &[(String, String)]| -> u32 {
+        let pre = ["r0", "g0"][side];
+        wings
+            .iter()
+            .filter(|(n, _)| n.starts_with(pre) || side == c.me && n == c.player_wing)
+            .filter_map(|(_, b)| {
+                b.lines()
+                    .find_map(|l| l.trim().strip_prefix("Planes "))
+                    .and_then(|v| v.trim().parse::<u32>().ok())
+            })
+            .sum()
+    };
+    let mut serial = 0;
+    let mut airfield_flights = 0;
+    for _ in 0..20 {
+        if wings.len() >= total {
+            break;
+        }
+        let side = if planes_of(1, wings) <= planes_of(0, wings) {
+            1
+        } else {
+            0
+        };
+        let other = 1 - side;
+        let dest = {
+            let s: Vec<&(String, (f64, f64))> = c.statics[other]
+                .iter()
+                .filter(|(n, _)| {
+                    let l = n.to_ascii_lowercase();
+                    !l.contains("smoke") && !l.contains("campfire") && !l.contains("siren")
+                })
+                .collect();
+            s.get(rng.below(s.len())).map(|x| (*x).clone())
+        };
+        let found = dest.is_some();
+        let (dest_name, d) = dest.unwrap_or_else(|| (String::new(), c.target));
+        // The mission name of the static (its class follows it).
+        let dest_name = dest_name
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_string();
+        let carrier = c.carriers[side].get(usize::from(side == c.me));
+        let cls = &c.classes[side];
+        let (af_f, af_b, cv_f, cv_b) = (&cls[0], &cls[1], &cls[2], &cls[3]);
+        let start = 5 + rng.below(8);
+        // (class, planes, route points, attacked index, height, ground start, deck)
+        type Plan<'p> = (
+            &'p (String, Option<String>),
+            u32,
+            Vec<(f64, f64)>,
+            Option<usize>,
+            Option<f64>,
+            bool,
+            Option<&'p str>,
+        );
+        let mut kind = rng.below(8);
+        let plan: Option<Plan> = loop {
+            match kind {
+                0 => kind = 1, // No seaplane routes.
+                1 => match (carrier, cv_f) {
+                    (None, _) => kind = 3,
+                    (_, None) => kind = 2,
+                    (Some(cv), Some(cl)) => break Some(carrier_route(cv, d, cl, 2, false)),
+                },
+                2 => match (carrier, cv_b) {
+                    (Some(cv), Some(cl)) if found => {
+                        break Some(carrier_route(cv, d, cl, 3, true));
+                    }
+                    _ => kind = 3,
+                },
+                3 => match (c.field[side], af_f) {
+                    (None, _) => kind = 5, // No anti-submarine routes.
+                    (_, None) => kind = 4,
+                    (Some(f), Some(cl)) => {
+                        break Some(field_route(f, d, cl, 2, false, airfield_flights));
+                    }
+                },
+                4 => match (c.field[side], af_b) {
+                    (Some(f), Some(cl)) if found => {
+                        break Some(field_route(f, d, cl, 3, true, airfield_flights));
+                    }
+                    _ => kind = 5, // No anti-submarine routes.
+                },
+                5 => match (carrier, cv_b) {
+                    (None, _) => kind = 7,
+                    (_, None) => kind = 6,
+                    (Some(cv), Some(cl)) => {
+                        let h = (c.perf)(&cl.0).1;
+                        let extra = if h <= 300.0 { 25.0 } else { 300.0 };
+                        break Some(intercept_route(cv.2, d, 22_000.0, cl, h + extra));
+                    }
+                },
+                6 => match (carrier, cv_f) {
+                    (Some(cv), Some(cl)) => {
+                        let mid = ((d.0 + c.player_from.0) * 0.5, (d.1 + c.player_from.1) * 0.5);
+                        break Some(intercept_route(cv.2, mid, 20_000.0, cl, (c.perf)(&cl.0).1));
+                    }
+                    _ => kind = 7,
+                },
+                7 => match (c.field[side], af_f) {
+                    (Some(field), Some(cl)) => {
+                        let p = (
+                            (2.0 * d.0 + c.player_from.0) / 3.0,
+                            (2.0 * d.1 + c.player_from.1) / 3.0,
+                        );
+                        let ang = rng.below(360) as f64 - 180.0;
+                        let v = turned((field.0 - p.0, field.1 - p.1), ang);
+                        let mut far = dist(p, d);
+                        if far < 15_000.0 {
+                            far = 15_000.0 + rng.below(5000) as f64;
+                        }
+                        let a = scaled(v, far);
+                        let b = scaled(v, 10_000.0);
+                        let h = ((rng.below(5) + 3) * 500) as f64;
+                        break Some((
+                            cl,
+                            1,
+                            vec![(p.0 + a.0, p.1 + a.1), (p.0 + b.0, p.1 + b.1), p, field],
+                            None,
+                            Some(h),
+                            false,
+                            None,
+                        ));
+                    }
+                    _ => break None,
+                },
+                _ => break None,
+            }
+        };
+        let Some((cl, n, pts, attack, height, ground, deck)) = plan else {
+            continue;
+        };
+        if kind == 3 || kind == 4 {
+            airfield_flights += 1;
+        }
+        let perf = (c.perf)(&cl.0);
+        let (route, special) = finish_route(&pts, attack, perf, height, ground, rng);
+        if route.is_empty() {
+            continue;
+        }
+        let name = format!("{}{}{}", ["r02", "g02"][side], serial / 4, serial % 4);
+        serial += 1;
+        let deck_ref = deck.map(|c| format!(" {c} 0")).unwrap_or_default();
+        let way: Vec<String> = route
+            .iter()
+            .enumerate()
+            .map(|(i, q)| match q.kind {
+                0 => format!("TAKEOFF {:.2} {:.2} 0 0{deck_ref}", q.x, q.y),
+                2 => format!("LANDING {:.2} {:.2} 0 0{deck_ref}", q.x, q.y),
+                3 if special == Some(i) && !dest_name.is_empty() => format!(
+                    "GATTACK {:.2} {:.2} {:.2} {:.2} {dest_name} 0",
+                    q.x, q.y, q.z, q.v
+                ),
+                3 => format!("GATTACK {:.2} {:.2} {:.2} {:.2}", q.x, q.y, q.z, q.v),
+                _ => format!("NORMFLY {:.2} {:.2} {:.2} {:.2}", q.x, q.y, q.z, q.v),
+            })
+            .collect();
+        let weapons =
+            cl.1.clone()
+                .filter(|_| attack.is_some())
+                .unwrap_or_else(|| "default".into());
+        wings.push((
+            name.clone(),
+            format!(
+                "[{name}]\n  Planes {n}\n{}  Skill {}\n  Class {}\n  Fuel 100\n  weapons {weapons}\n  StartTime {start}\n[{name}_Way]\n{}\n",
+                parachute_line(side == 1 && c.blue_no_chutes),
+                ai_skill(1 + rng.below(2) as i32, side == c.me, c.ai),
+                cl.0,
+                way.iter().map(|w| format!("  {w}")).collect::<Vec<_>>().join("\n")
+            ),
+        ));
+    }
+}
+
+/// The route of a CV fighter or CV bomber (`carrier`: name, position, later position).
+fn carrier_route<'p>(
+    carrier: &'p (String, (f64, f64), (f64, f64)),
+    d: (f64, f64),
+    cl: &'p (String, Option<String>),
+    n: u32,
+    bomber: bool,
+) -> (
+    &'p (String, Option<String>),
+    u32,
+    Vec<(f64, f64)>,
+    Option<usize>,
+    Option<f64>,
+    bool,
+    Option<&'p str>,
+) {
+    let (name, at, later) = (&carrier.0, carrier.1, carrier.2);
+    let mut pts = vec![at];
+    let far = dist(at, d) > 15_000.0;
+    if far {
+        let mut v = scaled((later.0 - at.0, later.1 - at.1), 5000.0);
+        let mut p = at;
+        for _ in 0..3 {
+            v = turned(v, 120.0);
+            p = (p.0 + v.0, p.1 + v.1);
+            pts.push(p);
+        }
+    }
+    if bomber && far {
+        let v = scaled((d.0 - at.0, d.1 - at.1), 10_000.0);
+        pts.push((d.0 - v.0, d.1 - v.1));
+    }
+    let special = pts.len();
+    pts.push(d);
+    pts.push(((later.0 + d.0) * 0.5, (later.1 + d.1) * 0.5));
+    pts.push(later);
+    (
+        cl,
+        n,
+        pts,
+        bomber.then_some(special),
+        None,
+        true,
+        Some(name.as_str()),
+    )
+}
+
+/// The route of an AF fighter or AF bomber; `before` such flights so far.
+fn field_route<'p>(
+    field: (f64, f64),
+    d: (f64, f64),
+    cl: &'p (String, Option<String>),
+    n: u32,
+    bomber: bool,
+    before: usize,
+) -> (
+    &'p (String, Option<String>),
+    u32,
+    Vec<(f64, f64)>,
+    Option<usize>,
+    Option<f64>,
+    bool,
+    Option<&'p str>,
+) {
+    let v = scaled(
+        (d.0 - field.0, d.1 - field.1),
+        9000.0 + 400.0 * before as f64,
+    );
+    let pts = vec![field, (field.0 + v.0, field.1 + v.1), d, field];
+    (cl, n, pts, bomber.then_some(2), None, true, None)
+}
+
+/// The route of a CV bomber (re) or CV interceptor: an air start `far` from `d`, away from the
+/// carrier's later position `later` turned 200°.
+fn intercept_route(
+    later: (f64, f64),
+    d: (f64, f64),
+    far: f64,
+    cl: &(String, Option<String>),
+    height: f64,
+) -> (
+    &(String, Option<String>),
+    u32,
+    Vec<(f64, f64)>,
+    Option<usize>,
+    Option<f64>,
+    bool,
+    Option<&str>,
+) {
+    let v = turned((later.0 - d.0, later.1 - d.1), 200.0);
+    let a = scaled(v, far);
+    let b = scaled(v, 10_000.0);
+    let pts = vec![(d.0 + a.0, d.1 + a.1), (d.0 + b.0, d.1 + b.1), d, later];
+    (cl, 2, pts, None, Some(height), false, None)
+}
 /// A class of `side` with one of `roles`, at random.
 fn pick_class(
     c: &RandomCtx,
@@ -2037,6 +2521,39 @@ pub fn generate(
             .map(|(f, _)| f)
             .unwrap_or_else(|| home(side))
     };
+    let mut op_classes: [[Option<(String, Option<String>)>; 4]; 2] = Default::default();
+    // Every carrier of each side, with a later point of its route.
+    let carrier_list: [Vec<(String, (f64, f64), (f64, f64))>; 2] = [0, 1].map(|side| {
+        forces[side]
+            .chiefs
+            .iter()
+            .filter_map(|c| {
+                let short = c.1.split_whitespace().next()?.strip_prefix("Ships.")?;
+                let airport = ships_ini
+                    .section(short)
+                    .and_then(|s| s.get("IsAirport"))
+                    .and_then(|v| v.trim().parse::<f64>().ok())
+                    .is_some_and(|v| v != 0.0);
+                let at = |i: usize| -> Option<(f64, f64)> {
+                    let p: Vec<f64> =
+                        c.2.get(i)?
+                            .split_whitespace()
+                            .take(2)
+                            .filter_map(|t| t.parse().ok())
+                            .collect();
+                    Some((*p.first()?, *p.get(1)?))
+                };
+                let first = at(0)?;
+                airport.then(|| {
+                    (
+                        format!("{}{}", ["r", "b"][side], c.0),
+                        first,
+                        at(1).unwrap_or(first),
+                    )
+                })
+            })
+            .collect()
+    });
     for side in 0..2 {
         // Wings of the side so far: squadron `slot / 4`, wing `slot % 4`.
         let mut slot = 0;
@@ -2081,6 +2598,9 @@ pub fn generate(
                 };
                 (p.0.clone(), p.2.clone().filter(|_| wants_bombs))
             };
+            // The random flights reuse the side's classes (land or carrier, fighter or bomber).
+            op_classes[side][usize::from(deck.is_some()) * 2 + usize::from(wants_bombs)] =
+                Some((plane.clone(), loadout.clone()));
             // DGen splits the count into flights of up to four (`split_flight`).
             for (j, &n) in split_flight(f.n, opts.air_intensity).iter().enumerate() {
                 if slot >= 16 {
@@ -2174,22 +2694,94 @@ pub fn generate(
     if player_wing.is_empty() {
         return Err("the operation has no flight for the player".into());
     }
-    random_flights(
-        &mut wings,
-        &mut rng,
-        &RandomCtx {
-            me,
-            pools: &pools,
-            roles: &dgen_roles(w.root),
-            fields: &fields,
-            centre,
-            base: [base_for(0), base_for(1)].map(|b| (b.0, b.1)),
-            target,
-            count: opts.random_flights,
-            blue_no_chutes: no_chutes(1, date, &opts),
-            ai: opts.campaign_ai,
-        },
-    );
+    // The statics the mission includes (written to `[NStationary]` below).
+    let mut kept_statics: Vec<(usize, &String)> = Vec::new();
+    {
+        let mut heavy_aa = 0;
+        // `GroundIntensity=Low` and `NoActiveFrontline`: DGen reads none of the sides' statics.
+        let statics = opts.ground_intensity > 0 && !opts.no_active_frontline;
+        // The airfields, held by the side whose forces are nearer (as `base_for`).
+        let held: Vec<(f64, f64, u8)> = if opts.no_airfield_highlight {
+            Vec::new()
+        } else {
+            fields
+                .iter()
+                .map(|f| {
+                    let red = dist((f.0, f.1), centre[0]) < dist((f.0, f.1), centre[1]);
+                    (f.0, f.1, if red { 1 } else { 2 })
+                })
+                .collect()
+        };
+        for (side, b) in forces.iter().enumerate().filter(|_| statics) {
+            for s in &b.stationary {
+                if airfield_flak(s, &held)
+                    || keep_static(
+                        s,
+                        me as u8 + 1,
+                        player_from,
+                        target,
+                        &mut heavy_aa,
+                        opts.max_flak,
+                    )
+                {
+                    kept_statics.push((side, s));
+                }
+            }
+        }
+    }
+    let pacific = t.ops.iter().any(|o| pacific_rule(&o.name).is_some());
+    if pacific && !t.map.to_ascii_lowercase().starts_with("hawaii") {
+        let mut statics: [Vec<(String, (f64, f64))>; 2] = [Vec::new(), Vec::new()];
+        for (side, s) in &kept_statics {
+            let f: Vec<&str> = s.split_whitespace().collect();
+            if let (Some(n), Some(x), Some(y)) = (
+                f.first(),
+                f.get(3).and_then(|v| v.parse::<f64>().ok()),
+                f.get(4).and_then(|v| v.parse::<f64>().ok()),
+            ) {
+                // The class goes with the name, for the smoke, campfire and siren test.
+                let class = f.get(1).copied().unwrap_or("");
+                statics[*side].push((format!("{}{n} {class}", ["r", "b"][*side]), (x, y)));
+            }
+        }
+        let root = w.root;
+        let perf = move |c: &str| plane_perf(root, c);
+        pacific_random_flights(
+            &mut wings,
+            &mut rng,
+            &PacRandomCtx {
+                me,
+                classes: &op_classes,
+                perf: &perf,
+                carriers: &carrier_list,
+                field: [0, 1].map(|s| (!fields.is_empty()).then(|| (base_for(s).0, base_for(s).1))),
+                player_wing: &player_wing,
+                statics: &statics,
+                target,
+                player_from,
+                intensity: opts.air_intensity,
+                blue_no_chutes: no_chutes(1, date, &opts),
+                ai: opts.campaign_ai,
+            },
+        );
+    } else {
+        random_flights(
+            &mut wings,
+            &mut rng,
+            &RandomCtx {
+                me,
+                pools: &pools,
+                roles: &dgen_roles(w.root),
+                fields: &fields,
+                centre,
+                base: [base_for(0), base_for(1)].map(|b| (b.0, b.1)),
+                target,
+                count: opts.random_flights,
+                blue_no_chutes: no_chutes(1, date, &opts),
+                ai: opts.campaign_ai,
+            },
+        );
+    }
     let night = {
         let c = class.trim_start_matches("air.").to_ascii_uppercase();
         c.contains("TB_3") || c.contains("HE_111") && (date > 30000 || rng.below(2) == 1)
@@ -2270,36 +2862,8 @@ pub fn generate(
         }
     }
     m += "[NStationary]\n";
-    let mut heavy_aa = 0;
-    // `GroundIntensity=Low` and `NoActiveFrontline`: DGen reads none of the sides' statics.
-    let statics = opts.ground_intensity > 0 && !opts.no_active_frontline;
-    // The airfields, held by the side whose forces are nearer (as `base_for`).
-    let held: Vec<(f64, f64, u8)> = if opts.no_airfield_highlight {
-        Vec::new()
-    } else {
-        fields
-            .iter()
-            .map(|f| {
-                let red = dist((f.0, f.1), centre[0]) < dist((f.0, f.1), centre[1]);
-                (f.0, f.1, if red { 1 } else { 2 })
-            })
-            .collect()
-    };
-    for (side, b) in forces.iter().enumerate().filter(|_| statics) {
-        for s in &b.stationary {
-            if airfield_flak(s, &held)
-                || keep_static(
-                    s,
-                    me as u8 + 1,
-                    player_from,
-                    target,
-                    &mut heavy_aa,
-                    opts.max_flak,
-                )
-            {
-                m += &format!("  {}{s}\n", ["r", "b"][side]);
-            }
-        }
+    for (side, s) in &kept_statics {
+        m += &format!("  {}{s}\n", ["r", "b"][*side]);
     }
     // The player's objective.
     let (tx, ty) = target;
@@ -2748,6 +3312,97 @@ mod tests {
             }
         }
         assert!(added > 20);
+    }
+
+    #[test]
+    fn dgen_routes_are_finished() {
+        let perf = (400.0, 3000.0, 1000.0);
+        // A 45 km leg: four points in it, of which those near the ends and the attack stay.
+        let pts = [(0.0, 0.0), (45_000.0, 0.0), (45_000.0, 0.0), (0.0, 1.0)];
+        let (r, sp) = finish_route(&pts, Some(1), perf, Some(2000.0), true, &mut Rng(3));
+        assert_eq!(r[0].kind, 0);
+        assert_eq!(r.last().unwrap().kind, 2);
+        let s = sp.unwrap();
+        assert_eq!((r[s].x, r[s].kind), (45_000.0, 3));
+        // The first leg's four points: 9, 18, 27 and 36 km; 18 and 27 are near the start or
+        // the attack, 9 too; all stay. The way back has its four new points near the end.
+        assert!(r.iter().all(|q| q.kind == 0 || q.kind == 2 || q.v == 400.0));
+        // Climbs are limited to 8 %: 9 km from a takeoff allows 700 m.
+        assert_eq!(r[1].z, 700.0);
+        // Heights drawn: 1500 to 3000 m in 500 m steps for a cruise height of 3000 m.
+        for seed in 1..30 {
+            let h = route_height(3000.0, &mut Rng(seed));
+            assert!((1500.0..=3000.0).contains(&h) && h % 500.0 == 0.0, "{h}");
+            assert!([1000.0, 1500.0, 2000.0].contains(&route_height(2000.0, &mut Rng(seed))));
+        }
+        assert_eq!(route_height(800.0, &mut Rng(1)), 800.0);
+        // Air start: halfway between 1000 m and the height; descents limited to 20 %.
+        let pts = [(0.0, 0.0), (5000.0, 0.0), (0.0, 0.0)];
+        let (r, _) = finish_route(&pts, None, perf, Some(2600.0), false, &mut Rng(1));
+        assert_eq!((r[0].z, r[1].z, r[2].z), (1800.0, 1000.0, 0.0));
+    }
+
+    #[test]
+    fn pacific_random_flights_fill_the_mission() {
+        let classes: [[Option<(String, Option<String>)>; 4]; 2] = [
+            [
+                Some(("air.F4F3".into(), None)),
+                None,
+                Some(("air.F4F4".into(), None)),
+                Some(("air.SBD3".into(), Some("1x1000".into()))),
+            ],
+            [Some(("air.A6M2".into(), None)), None, None, None],
+        ];
+        let carriers = [
+            vec![
+                ("r0_Chief".to_string(), (0.0, 0.0), (0.0, 10_000.0)),
+                ("r1_Chief".to_string(), (5000.0, 0.0), (5000.0, 10_000.0)),
+            ],
+            Vec::new(),
+        ];
+        let statics = [
+            vec![("r1_Static Smoke".to_string(), (1.0, 1.0))],
+            vec![("b2_Static ships.Ship$Tramp".to_string(), (80_000.0, 0.0))],
+        ];
+        let perf = |_: &str| (400.0, 3000.0, 1000.0);
+        let c = PacRandomCtx {
+            me: 0,
+            classes: &classes,
+            perf: &perf,
+            carriers: &carriers,
+            field: [Some((0.0, -20_000.0)), Some((100_000.0, 0.0))],
+            player_wing: "r0100",
+            statics: &statics,
+            target: (60_000.0, 0.0),
+            player_from: (0.0, 0.0),
+            intensity: 1,
+            blue_no_chutes: false,
+            ai: 1,
+        };
+        for seed in 1..30 {
+            let mut wings = vec![("r0100".to_string(), "[r0100]\n  Planes 4\n".to_string())];
+            pacific_random_flights(&mut wings, &mut Rng(seed), &c);
+            assert_eq!(wings.len(), 9);
+            for (name, body) in &wings[1..] {
+                let st: u32 = body
+                    .lines()
+                    .find_map(|l| l.trim().strip_prefix("StartTime "))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                assert!((5..=12).contains(&st));
+                if let Some(l) = body.lines().find(|l| l.contains("GATTACK")) {
+                    // Red's carrier bombers attack blue's ship; the player's own carrier
+                    // (the first) is not the one they fly from.
+                    assert!(l.ends_with("b2_Static 0"), "{l}");
+                    assert!(body.contains("air.SBD3") && body.contains("r1_Chief 0"));
+                }
+                // Blue has only the land fighter: AF fighter or AF interceptor.
+                if name.starts_with('g') {
+                    assert!(body.contains("air.A6M2"));
+                }
+            }
+        }
     }
 
     fn ops_text_pacific() -> String {

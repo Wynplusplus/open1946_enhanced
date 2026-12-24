@@ -89,7 +89,9 @@ What works today through OpenIL2's own designs, and would be replaced by ports o
   are in. DGen's choice of operation and target is ported for both the Pacific and Europe
   (`campaign.md`), with approximate roles; DGen's special cases are possible in no shipped
   theater. Bridges, ship groups, the airfields, the statics and the random flights of DGen's
-  mission building are in (random flights simplified). Still OpenIL2's own: the rest of the
+  mission building are in (random flights simplified; the Pacific's own random flights are
+  ported with DGen's route finishing, but without seaplane and anti-submarine routes, the decoy
+  ship, and with simpler airfield routes). Still OpenIL2's own: the rest of the
   mission building (the flights' routes and times),
   and the campaign's dates. The Pacific theaters read their macro operation files, and naval
   flights fly from carriers;
