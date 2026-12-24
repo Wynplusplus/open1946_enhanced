@@ -76,6 +76,8 @@ pub struct Wing {
     /// Per plane, a parked aircraft of `[NStationary]` it starts in place of (`spawn0`…; the
     /// runtime's `spawnLocSingleCoop`): the static's name, x, y and yaw (degrees clockwise).
     pub spawns: [Option<(String, f64, f64, f64)>; 4],
+    /// Minutes after the mission's start the wing appears (`StartTime`; 0 at once).
+    pub start_time: f64,
 }
 
 /// A mission objective (`[Target]`): `type importance timed minutes pct·10+flag x y radius _ name`.
@@ -290,6 +292,7 @@ impl Mission {
                         .map(|p| (p.name.clone(), p.x, p.y, p.yaw))
                 });
                 Some(Wing {
+                    start_time: num("StartTime", 0.0).max(0.0),
                     spawns,
                     skills,
                     skins,

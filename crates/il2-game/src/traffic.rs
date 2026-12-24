@@ -107,8 +107,11 @@ pub struct AiPlane {
     gunners: usize,
     /// The ground target this pilot attacks (`target_ground`), by object name: it stays
     /// after the flight's waypoint moves on.
-    /// Taken off the map: a landed aircraft whose engines stopped (`MsgDestroy` after 12 s).
+    /// Taken off the map: a landed aircraft whose engines stopped (`MsgDestroy` after 12 s),
+    /// or one of a wing that has not appeared yet (`starts_at`).
     pub removed: bool,
+    /// A delayed wing's aircraft (`StartTime`): the clock time it appears at.
+    starts_at: Option<f64>,
     /// Seconds since it came to a stop after landing.
     parked_t: f64,
     /// An F4U (`ground_attack_kind`: Tiny Tim attacks).
@@ -633,7 +636,10 @@ impl Traffic {
                     bomber: a.bomber,
                     gunners: a.turret_arcs.as_ref().map_or(0, |t| t.len()),
                     ground_unit: None,
-                    removed: false,
+                    // A delayed wing waits off the map (`Mission.loadWings`: not the player's).
+                    removed: !is_player && wing.start_time > 0.0,
+                    starts_at: (!is_player && wing.start_time > 0.0)
+                        .then_some(wing.start_time * 60.0),
                     parked_t: 0.0,
                     alone: false,
                     f4u: classes_db.lineage(&wing.class).iter().any(|c| c == "F4U"),
@@ -822,6 +828,7 @@ impl Traffic {
                 gunners: 0,
                 ground_unit: None,
                 removed: false,
+                starts_at: None,
                 parked_t: 0.0,
                 alone: false,
                 f4u: false,
@@ -912,6 +919,8 @@ impl Traffic {
                 s.vel.length() * 3.6,
                 if s.structure.destroyed {
                     " DESTROYED"
+                } else if p.starts_at.is_some() {
+                    " WAITING"
                 } else {
                     ""
                 }
@@ -2848,6 +2857,14 @@ impl Traffic {
         let mut messages: Vec<crate::maneuver::Message> = Vec::new();
         let time_ms = (self.clock * 1000.0) as u64;
         self.clock += dt;
+        // Delayed wings appear at their time, as placed at the mission's start
+        // (`Mission.TimeOutWing`).
+        for p in &mut self.planes {
+            if p.starts_at.is_some_and(|t| self.clock >= t) {
+                p.starts_at = None;
+                p.removed = false;
+            }
+        }
         // Flight strength for the opening attack: aircraft and summed sub-skills by flight.
         let mut flights: HashMap<String, (i32, i32)> = HashMap::new();
         for q in self.planes.iter().filter(|q| !q.sim.structure.destroyed) {

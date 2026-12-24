@@ -94,7 +94,9 @@ the same after OpenIL2 writes it back (`il2_formats::mission_doc`, test
 - A flight's name is its regiment, then a squadron and a wing digit (`r0100`, `g0112`; the
   builder's generic regiments are `r01` for red and `g01` for blue). Its section: `Planes`,
   `Skill` (or `Skill0`..`Skill3` where planes differ), `Class`, `Fuel`, `weapons` (`none`
-  without a loadout), `StartTime` (minutes, when delayed), and the optional `OnlyAI`,
+  without a loadout), `StartTime` (minutes, when delayed: the runtime loads such a flight that many minutes
+  of game time after the start, placed as it would have been at the start; never the player's
+  flight, and in network games only the server does), and the optional `OnlyAI`,
   `Parachute 0`, `skinN`, `noseartN`, `pilotN`, `numberOnN 0`, `spawnN` (the name of a
   parked aircraft in `[NStationary]` the plane starts in place of; `behavior/ai.md`).
 - `[<flight>_Way]`: `KIND x y altitude speed [target index] &0|&1 [Fn]`. `TAKEOFF` and
