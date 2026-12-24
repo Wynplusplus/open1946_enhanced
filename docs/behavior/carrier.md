@@ -91,5 +91,6 @@ Aircraft strike the ship's collision hulls (`damage.md`, "Collisions").
 OpenIL2 rocks the drawn ship, its collision hulls, deck, wires and take-off and landing spots
 alike. The ship's turn rate is part of `ω`.
 
-Not yet in OpenIL2: deck parking after landing (the runtime removes landed AI after 25 s
-anyway).
+No deck parking after landing: the runtime builds a cell of the landing parking area
+(`_LParkNN`, `getCellLDR`) but nothing ever asks for it. Landed aircraft stay where they stop
+until they are taken away after 25 s (`ai.md`), as in OpenIL2.
