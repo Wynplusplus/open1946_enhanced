@@ -33,6 +33,21 @@ different main class. What was found trying to run it from a GOG/Heroic install:
 So the original server cannot be used as a test partner from this install; a server has to be
 hosted from the client GUI instead.
 
+## The next mission
+A server goes on to another mission without dropping anyone: it destroys every aircraft and
+gunner at the clients that have them, destroys each client's mission object (`OBJ_DESTROY`
+with its id), and spawns the new mission object to each client, which starts the transfer of
+`mission.md` again. The users, their statistics and the connection stay.
+- **OpenIL2 as the server:** `--serve <port> --mission <first> --serve-cycle <next,…>
+  --serve-time <s>` runs each mission that long, in turn, round and round.
+- **OpenIL2 as a client:** when its mission object goes it forgets the mission (its actors,
+  aircraft, ships, vehicles, co-op state) and takes the next transfer as at joining. Once the
+  next mission's actor list has come, the flight ends and the game is set up anew for that
+  mission on the same connection (a new aircraft as at joining, the same pilot and aircraft
+  choice).
+- **Tested:** OpenIL2 against OpenIL2 through four changes. Not tried against the original
+  game in either role.
+
 ## OpenIL2's server
 `openil2 --serve <port> --mission <path under Missions/>` hosts a dogfight server for original
 clients (`crates/il2-game/src/net_server.rs`, duties in `relay.md`). Verified with two original

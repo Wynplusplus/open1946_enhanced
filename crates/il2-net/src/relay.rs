@@ -370,6 +370,22 @@ impl Relay {
             .collect()
     }
 
+    /// The mission ended: every aircraft and gunner goes (at the clients that have it; its
+    /// owner's own game ends it with the mission); the users stay.
+    pub fn end_mission(&mut self) -> Vec<Out> {
+        let gone: Vec<(ClientId, u16)> = self
+            .objects
+            .iter()
+            .filter(|o| o.kind != Kind::User)
+            .map(|o| (o.owner, o.local))
+            .collect();
+        let mut out = Vec::new();
+        for (c, l) in gone {
+            out.extend(self.destroy(c, l, &[]));
+        }
+        out
+    }
+
     /// Client `c` left: its objects are destroyed and it holds nothing any more.
     pub fn left(&mut self, c: ClientId) -> Vec<Out> {
         let mine: Vec<u16> = self
@@ -518,6 +534,18 @@ mod tests {
                 (3, 5000 | 0x8000, vec![13, 1, 0x93, 0x89]),
             ]
         );
+    }
+
+    #[test]
+    fn a_mission_end_takes_the_aircraft_and_keeps_the_users() {
+        let mut r = Relay::new(5000);
+        r.spawn(1, 10, 77, Kind::User, b"u", 0, &ALL);
+        r.spawn(1, 11, 99, Kind::Aircraft, &[0, 0], 1, &ALL);
+        let out = r.end_mission();
+        let got: Vec<_> = out.iter().map(obj).collect();
+        assert_eq!(got, [(2, 4, vec![0x93, 0x89])]);
+        assert_eq!(r.objects.len(), 1);
+        assert_eq!(r.objects[0].kind, Kind::User);
     }
 
     #[test]

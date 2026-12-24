@@ -498,25 +498,7 @@ impl Net {
     ) -> Result<(Net, std::path::PathBuf), String> {
         let log = std::env::var_os("IL2_NET_LOG").is_some();
         let client = crate::net_client::Client::join(vfs, fms, addr, name, password, log)?;
-        let dir = std::env::temp_dir().join("openil2-net");
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let file: String = client
-            .mission_name
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '.' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let path = dir.join(if file.is_empty() {
-            "mission.mis".into()
-        } else {
-            file
-        });
-        std::fs::write(&path, client.mission_text()).map_err(|e| e.to_string())?;
+        let path = save_mission(&client.mission_name, &client.mission_text())?;
         eprintln!(
             "net: joined {addr}, mission {} (original protocol)",
             client.mission_name
@@ -526,6 +508,33 @@ impl Net {
             o.weapon_bits = weapon_bits(vfs, fms, key, loadout);
         }
         Ok((n, path))
+    }
+
+    /// A client over the original protocol: the server has gone on to its next mission and
+    /// we have it (the game is then set up anew, `docs/network/original-server.md`).
+    pub fn next_mission_ready(&self) -> bool {
+        matches!(&self.role, Role::Original(o) if o.server.next_ready())
+    }
+
+    /// Goes on to the server's next mission on the same connection: a fresh `Net` for it
+    /// (our pilot, side and aircraft as before) and the mission's file.
+    pub fn into_next(
+        self,
+        vfs: &Vfs,
+        fms: &il2_data::FlightModels,
+    ) -> Option<(Net, std::path::PathBuf)> {
+        let Role::Original(mut o) = self.role else {
+            return None;
+        };
+        let (name, text) = o.server.take_next()?;
+        let path = save_mission(&name, &text).ok()?;
+        eprintln!("net: the server's next mission: {name}");
+        let mut n = Net::original(o.server, &self.name, o.army, &o.key, &o.loadout);
+        if let Role::Original(p) = &mut n.role {
+            p.weapon_bits = weapon_bits(vfs, fms, &o.key, &o.loadout);
+            p.net_name = o.net_name.take();
+        }
+        Some((n, path))
     }
 
     /// The network name our aircraft takes over the original protocol (the dogfight arming
@@ -2510,4 +2519,28 @@ mod net_name_tests {
         assert!(!super::valid_net_name("I JG52207"));
         assert!(!super::valid_net_name("I_JG52x07"));
     }
+}
+
+/// Saves a mission the server sent where the game loads it from (a temporary folder, the
+/// file named after the server's path).
+fn save_mission(name: &str, text: &str) -> Result<std::path::PathBuf, String> {
+    let dir = std::env::temp_dir().join("openil2-net");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let path = dir.join(if file.is_empty() {
+        "mission.mis".into()
+    } else {
+        file
+    });
+    std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    Ok(path)
 }

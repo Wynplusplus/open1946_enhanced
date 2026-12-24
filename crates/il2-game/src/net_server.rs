@@ -527,6 +527,51 @@ impl Server {
         })
     }
 
+    /// Goes on to another mission (`path` as for `open`), the clients staying connected: the
+    /// aircraft go, each client's mission object is destroyed (its game ends the mission),
+    /// and the new mission object is spawned to it, which starts the mission's transfer
+    /// again (`docs/network/mission.md`).
+    pub fn next_mission(
+        &mut self,
+        vfs: &il2_vfs::Vfs,
+        fms: &il2_data::FlightModels,
+        path: &str,
+    ) -> Result<(), String> {
+        let fresh = Server::open(vfs, fms, 0, path, &self.name)?;
+        let out = self.relay.end_mission();
+        self.send(out);
+        let gone = (self.mission.id | 0x8000).to_be_bytes().to_vec();
+        let spawn = fresh.mission.spawn().encode();
+        for c in &mut self.clients {
+            c.loaded = false;
+            c.born = None;
+            c.stay = -1;
+            if c.approved {
+                c.ch.send_guaranteed(OBJ_DESTROY, gone.clone());
+                c.ch.send_guaranteed(OBJ_SPAWN, spawn.clone());
+            }
+        }
+        say!(self, "next mission: {}", fresh.mission.name);
+        self.mission = fresh.mission;
+        self.born = fresh.born;
+        self.spots = fresh.spots;
+        self.known.clear();
+        self.own_stay = -1;
+        self.ground_kinds = fresh.ground_kinds;
+        self.dead_ground.clear();
+        self.vehicles.clear();
+        self.ships_sunk.clear();
+        self.big_ships.clear();
+        self.houses_id = fresh.houses_id;
+        self.houses_init = fresh.houses_init;
+        self.dead_houses.clear();
+        self.dead_map_houses.clear();
+        self.dead_bridges.clear();
+        self.coop = None;
+        self.wing_aircraft = fresh.wing_aircraft;
+        Ok(())
+    }
+
     /// Hosts the mission as co-op: the lobby's places and ours (the server's pilot).
     pub fn set_coop(&mut self, places: Vec<crate::net_coop::CoopPlace>, own: Option<usize>) {
         say!(self, "co-op: {} places, ours {own:?}", places.len());
@@ -1951,6 +1996,14 @@ pub trait Link {
     ) -> Option<(f64, f64, f64)>;
     fn class_of(&self, key: &str) -> Option<i32>;
     fn fly_own(&mut self, class: i32, spawn: il2_net::aircraft::AircraftSpawn);
+    /// A client: the server's next mission has arrived after the one we flew ended.
+    fn next_ready(&self) -> bool {
+        false
+    }
+    /// A client going on to the server's next mission: its name and text.
+    fn take_next(&mut self) -> Option<(String, String)> {
+        None
+    }
     /// Co-op client: we man cockpit `cockpit` of aircraft `aircraft` (`r01000`) instead of
     /// flying (a `NetGunner`, `docs/network/coop.md`, "Gunners").
     fn fly_gunner(&mut self, _aircraft: &str, _cockpit: u8) {}
@@ -2602,6 +2655,7 @@ fn actor_ids(
 }
 
 /// `--serve`: runs the server until interrupted.
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     vfs: &il2_vfs::Vfs,
     fms: &il2_data::FlightModels,
@@ -2610,6 +2664,8 @@ pub fn run(
     password: Option<String>,
     server_name: Option<String>,
     max_players: usize,
+    cycle: &[String],
+    cycle_time: f64,
 ) -> ! {
     let mut s = match Server::open(vfs, fms, port, mission, "OpenIL2") {
         Ok(s) => s,
@@ -2621,8 +2677,22 @@ pub fn run(
     s.set_password(password);
     s.set_server(server_name, max_players, false);
     println!("serving {mission} on UDP port {port}");
+    // A mission cycle: each mission runs `cycle_time` seconds, then the next (round).
+    let list: Vec<String> = std::iter::once(mission.to_owned())
+        .chain(cycle.iter().cloned())
+        .collect();
+    let mut k = 0;
+    let mut since = Instant::now();
     loop {
         s.poll();
+        if list.len() > 1 && cycle_time > 0.0 && since.elapsed().as_secs_f64() >= cycle_time {
+            k = (k + 1) % list.len();
+            let next = list[k].trim_start_matches("Missions/");
+            if let Err(e) = s.next_mission(vfs, fms, next) {
+                eprintln!("server: {e}");
+            }
+            since = Instant::now();
+        }
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
 }

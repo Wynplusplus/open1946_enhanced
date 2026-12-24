@@ -98,6 +98,9 @@ pub struct Client {
     start_at: Option<u64>,
     go: bool,
     started: bool,
+    /// The server ended the mission we flew (its mission object went); the next one is
+    /// ready once its actor list has come (`loaded`).
+    mission_over: bool,
 }
 
 impl Client {
@@ -221,6 +224,7 @@ impl Client {
             start_at: None,
             go: false,
             started: false,
+            mission_over: false,
         };
         say!(
             c,
@@ -241,6 +245,32 @@ impl Client {
     }
 
     /// The mission as text.
+    /// The mission is over: what we knew of it goes, ready for the server's next one (its
+    /// actors and our aircraft went with it).
+    fn end_mission(&mut self) {
+        self.mission_over = true;
+        self.mission_parts.clear();
+        self.mission = None;
+        self.loaded = false;
+        self.aircraft.clear();
+        self.own = None;
+        self.actor_ids.clear();
+        self.actor_set.clear();
+        self.actor_msgs.clear();
+        self.vehicle_ids.clear();
+        self.ship_ids.clear();
+        self.gunners.clear();
+        self.ship_dmg.clear();
+        self.train_ids.clear();
+        self.bound = false;
+        self.houses_id = None;
+        self.coop_place = None;
+        self.sync_stamp = None;
+        self.start_at = None;
+        self.go = false;
+        self.started = false;
+    }
+
     pub fn mission_text(&self) -> String {
         self.mission
             .as_ref()
@@ -345,8 +375,9 @@ impl Client {
                 if Some(id) == self.mission_obj {
                     say!(self, "the server ended the mission");
                     self.mission_obj = None;
+                    self.end_mission();
                     self.events.push(GameEvent::Message(
-                        "The server ended the mission (rejoin for the next one)".into(),
+                        "The server ended the mission: on to the next one".into(),
                     ));
                 }
                 self.users.remove(&id);
@@ -853,6 +884,16 @@ impl Client {
 }
 
 impl Link for Client {
+    fn next_ready(&self) -> bool {
+        self.mission_over && self.loaded
+    }
+    fn take_next(&mut self) -> Option<(String, String)> {
+        if !(self.mission_over && self.loaded) {
+            return None;
+        }
+        self.mission_over = false;
+        Some((self.mission_name.clone(), self.mission_text()))
+    }
     fn set_vehicles(&mut self, ids: &[u16]) {
         self.vehicle_ids = ids.iter().copied().collect();
     }

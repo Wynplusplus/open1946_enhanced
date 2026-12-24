@@ -155,6 +155,13 @@ struct Args {
     /// Co-op client: the host's flight, when it is not ours (set by the host).
     #[arg(long, hide = true)]
     coop_host_wing: Option<String>,
+    /// With `--serve`: the missions that follow `--mission` in turn (paths under
+    /// `Missions/`, comma-separated), each running `--serve-time` seconds.
+    #[arg(long, value_delimiter = ',')]
+    serve_cycle: Vec<String>,
+    /// With `--serve-cycle`: how long each mission runs (seconds).
+    #[arg(long, default_value_t = 600.0)]
+    serve_time: f64,
     /// Co-op client: the place chosen in the lobby (`<flight>,<place>`, or
     /// `<flight>,<place>,<cockpit>` for a gunner's place), asked of the host.
     #[arg(long)]
@@ -1871,6 +1878,8 @@ struct Game {
     /// our turrets' rest frames (`Turret<k>A`) its angles are measured in.
     own_manned: Option<traffic::MannedTurret>,
     own_turret_rest: Vec<glam::DMat3>,
+    /// The server has gone on to its next mission: this game ends and the next is set up.
+    next_mission: bool,
     /// Co-op over the original protocol: we man a gun (the place's flight, aircraft and
     /// cockpit) of an aircraft another machine flies; our aircraft rides it. Its turret, and
     /// the hit targets that are the ridden aircraft (left out of our hits and collisions).
@@ -9272,6 +9281,10 @@ impl ApplicationHandler for Game {
                 if std::mem::take(&mut self.resume) {
                     self.set_paused(false);
                 }
+                if self.net.as_ref().is_some_and(|n| n.next_mission_ready()) {
+                    self.next_mission = true;
+                    el.exit();
+                }
                 if self.quit || self.quit_after.is_some_and(|q| self.clock >= q) {
                     el.exit();
                 }
@@ -9927,6 +9940,21 @@ enum Start {
 }
 
 fn main() {
+    // A client over the original protocol follows the server from mission to mission on
+    // the same connection: the game is set up anew for each (`run`).
+    let mut el = None;
+    let mut carry = None;
+    while let Some(next) = run(&mut el, carry.take()) {
+        carry = Some(next);
+    }
+}
+
+/// Sets up and flies one game; `carry` is the connection and mission file of a server's next
+/// mission. Returns them when the server goes on to another mission.
+fn run(
+    el: &mut Option<EventLoop<()>>,
+    carry: Option<(net::Net, std::path::PathBuf)>,
+) -> Option<(net::Net, std::path::PathBuf)> {
     let mut args = Args::parse();
     if let Some(ms) = &args.menu_shot {
         menu::screenshot(
@@ -9934,12 +9962,12 @@ fn main() {
             &ms[0],
             std::path::Path::new(ms.get(1).map_or("menu.png", |s| s.as_str())),
         );
-        return;
+        return None;
     }
     // Without any options: the menus.
     if args.menu || std::env::args().skip(1).all(|a| a == "--windowed") {
         menu::run(args.root.clone(), args.windowed);
-        return;
+        return None;
     }
     let vfs = il2_vfs::Vfs::open_install(&args.root).unwrap_or_else(|e| fail(e));
     let fms = il2_data::FlightModels::open(&vfs).unwrap_or_else(|e| fail(e));
@@ -9958,17 +9986,19 @@ fn main() {
             args.password.clone(),
             args.server_name.clone(),
             args.max_players,
+            &args.serve_cycle,
+            args.serve_time,
         );
     }
     if args.survey {
         survey(&vfs, &fms);
-        return;
+        return None;
     }
     // A batch of tracks (`records/*.TRK`, `[batch]` + one track per line): each plays in turn.
     if let Some(p) = args.play.clone() {
         if let Some(list) = track_batch(&p) {
             play_batch(&p, &list);
-            return;
+            return None;
         }
     }
     // A track: set the flight up from the options it was recorded with.
@@ -10035,16 +10065,19 @@ fn main() {
         });
     if let (Some(addr), true) = (args.join.clone(), args.original) {
         let loadout = args.loadout.clone().unwrap_or_else(|| "default".into());
-        let joined = net::Net::join_original(
-            &vfs,
-            &fms,
-            &addr,
-            &pilot,
-            args.army,
-            &args.aircraft,
-            &loadout,
-            args.password.as_deref(),
-        );
+        let joined = match carry {
+            Some(c) => Ok(c),
+            None => net::Net::join_original(
+                &vfs,
+                &fms,
+                &addr,
+                &pilot,
+                args.army,
+                &args.aircraft,
+                &loadout,
+                args.password.as_deref(),
+            ),
+        };
         match joined {
             Ok((mut n, path)) => {
                 args.mission = Some(path.to_string_lossy().into_owned());
@@ -10248,7 +10281,7 @@ fn main() {
                 bt.get(1).map_or("default", |s| s.as_str())
             )
         );
-        return;
+        return None;
     }
     if let Some(list) = &args.aim_test {
         let default = [
@@ -10312,7 +10345,7 @@ fn main() {
                 print!("{name}\n{}", aim_test::takeoff(ac, ag, &params, *p));
             }
         }
-        return;
+        return None;
     }
     if args.ai_test {
         let assets = world::load_aircraft_with(&vfs, &fms, &args.aircraft, false)
@@ -10322,7 +10355,7 @@ fn main() {
         print!("{}", ai_test(assets.fm.clone()));
         println!("{}", land_test(assets.fm.clone()));
         println!("{}", circuit_test(assets.fm));
-        return;
+        return None;
     }
     let diff = difficulty::Difficulty(
         args.difficulty
@@ -10786,7 +10819,7 @@ fn main() {
             "{}",
             engine_test(world::spawn_airborne(assets.fm.clone(), &field, 0.0, 0.0))
         );
-        return;
+        return None;
     }
 
     let terrain = {
@@ -11152,7 +11185,7 @@ fn main() {
         if let Some(t) = trap {
             println!("{t}");
         }
-        return;
+        return None;
     }
 
     if let Some(out) = &args.screenshot {
@@ -11522,7 +11555,7 @@ fn main() {
             .unwrap_or_default();
         image::save_buffer(out, &px, w, h, image::ExtendedColorType::Rgba8)
             .unwrap_or_else(|e| fail(e));
-        return;
+        return None;
     }
     let cockpit = assets.cockpit.take();
     let station_count = assets.stations.len();
@@ -11654,6 +11687,7 @@ fn main() {
         player_out: false,
         own_manned: None,
         own_turret_rest: Vec::new(),
+        next_mission: false,
         gunner_seat: args
             .coop_gunner
             .and_then(|c| Some((args.coop_wing.clone()?, args.coop_slot?, c))),
@@ -11970,10 +12004,21 @@ fn main() {
         game.aim_pilot.agility = Some(mouse_aim::Agility::measure(&game.sim.ac));
         game.in_cockpit = false;
     }
-    let el = EventLoop::new().expect("event loop");
-    el.run_app(&mut game).expect("run");
+    use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
+    let el = el.get_or_insert_with(|| EventLoop::new().expect("event loop"));
+    el.run_app_on_demand(&mut game).expect("run");
     if let Some(r) = game.recorder.as_mut() {
         r.flush();
+    }
+    // The server went on to its next mission: we follow on the same connection.
+    if game.next_mission {
+        if let Some(next) = game
+            .net
+            .take()
+            .and_then(|n| n.into_next(&game.vfs, &game.fms))
+        {
+            return Some(next);
+        }
     }
     if let Some(n) = &mut game.net {
         if std::env::var_os("IL2_TRACE").is_some() {
@@ -12046,6 +12091,7 @@ fn main() {
             eprintln!("result {}: {e}", path.display());
         }
     }
+    None
 }
 
 /// Puts the bridges in the state the mission's `[Bridge]` and `[AddBridge]` sections, and the
