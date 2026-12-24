@@ -107,9 +107,10 @@ Aircraft opening the lobby. Its lobby lists the mission's places as the host wil
 flies). Fly with a place picked starts the server in it (`--coop-wing <flight> --coop-num
 <place>`); the original's server runs while the host is in its briefing, so pilots can take places
 before it flies, where OpenIL2's starts with the host's flight.
-Not done: the original's other crew positions (gunners) as lobby places. A pilot can man its
-own aircraft's guns (`cockpit.md`, "Crew stations"), but a guest cannot take a gunner's seat in
-another pilot's aircraft.
+Not done in this protocol: the original's other crew positions (gunners) as lobby places. A
+pilot can man its own aircraft's guns (`cockpit.md`, "Crew stations"), but a guest cannot take a
+gunner's seat in another pilot's aircraft; over the original's protocol it can
+(`network/coop.md`, "Gunners").
 The pilot message (3) gains, in co-op, the flight's name and the pilot's place (u8) after the
 army; readers that do not know them ignore the rest.
 
@@ -125,7 +126,7 @@ each client with a part a credit, which it scores as its own kill or share (each
 A client's AI copies follow the host and score nothing themselves. Ground units: each client's
 weapons destroy units of its own copy and score them there; it tells the host, which destroys its
 unit (counted as that client's) and tells everyone of every unit lost, so that all copies agree.
-Not done: co-op over the original's protocol.
+Co-op over the original's protocol is described in `network/coop.md`.
 
 Bombs and rockets (18) fly on every machine from where they left the rack, without their fuze
 type, and explode there as gun rounds from others hit: with their full effect, scored only by the
