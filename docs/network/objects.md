@@ -85,3 +85,27 @@ Flags: bits 0–2 mode (0 dogfight, 1 coop, 2 single), 8 dedicated, 16/32/48 lob
 extra occlusion. The original's defaults: chat log detail 3, lags 10 and 2 s, cheater warning
 10 s / 3, all "show" flags on except team score, refly delay 0, no death limit, difficulty from
 `[NET] difficulty` (default 193791).
+
+## File requests
+Every machine has a file transport object with the fixed id 6 (`NetFileTransport`), and file
+servers with fixed ids: 254 mission descriptions (`missions/`, then `missions/Net/Cache`), 253
+regiment emblems, 252 skins, 251 pilot faces, 249 nose art. Messages to the transport name it
+by that id, without bit 15, both ways.
+- **The words:** each message starts with a word (4 bytes): the type in the top four bits and
+  a request id below. Bit 0 of the id is set on the requester's messages, clear on the
+  owner's.
+- **The requester's messages:**
+  - `1` begins a request: a byte, the file name's length (2), then two references: the
+    object the file is for, and the file server.
+  - `2` carries the name, in parts: UTF-16 characters, low byte first.
+  - Then `0` data (a fingerprint exchange), or `3` to cancel.
+- **The owner's answers:** `0`/`1` data, `2` success, `3` owner gone, `4` not found, `5`
+  read error.
+- **Use:** a client asks the server's user for the mission's description files
+  (`<mission>.properties` and `<mission>_<language>.properties`) as it loads a mission,
+  even when it has them, to compare fingerprints.
+- **OpenIL2's server** answers each named request "not found" (the word `4 << 28 | id`, bit 0
+  clear). The client then loads with the descriptions it has.
+- **Timing:** under Wine with software rendering the original client takes about six minutes
+  to load a mission.
+

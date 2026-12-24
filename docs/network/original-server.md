@@ -45,8 +45,14 @@ with its id), and spawns the new mission object to each client, which starts the
   next mission's actor list has come, the flight ends and the game is set up anew for that
   mission on the same connection (a new aircraft as at joining, the same pilot and aircraft
   choice).
-- **Tested:** OpenIL2 against OpenIL2 through four changes. Not tried against the original
-  game in either role.
+- **Tested:**
+  - OpenIL2 against OpenIL2, through four changes.
+  - The original client (4.13.4m under Wine) against OpenIL2's `--serve`: it loaded the
+    first mission, and when the server changed missions it took the next one's transfer
+    and loaded it on the same connection. A change that comes while the client is still
+    loading fails there ("background task already executed"), so the cycle must leave it
+    time.
+  - Not tried: OpenIL2 following an original server.
 
 ## OpenIL2's server
 `openil2 --serve <port> --mission <path under Missions/>` hosts a dogfight server for original

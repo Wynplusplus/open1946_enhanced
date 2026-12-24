@@ -208,6 +208,18 @@ pub fn gunner_spawn(data: &[u8]) -> Option<(String, u8)> {
     Some((String::from_utf8_lossy(name).into_owned(), cockpit))
 }
 
+/// The file transport's object (`NetFileTransport`).
+const ID_FILES: u16 = 6;
+
+/// A file request's answer (`NetFileTransport`): a request is a word (type in the top four
+/// bits, the request's id with bit 0 set), then its data; when the name has come (type 2) we
+/// answer "not found" (type 4, the id without bit 0).
+pub fn file_request_answer(body: &[u8]) -> Option<Vec<u8>> {
+    let w = u32::from_be_bytes(body.get(..4)?.try_into().ok()?);
+    let (kind, id) = (w >> 28, w & 0x0fff_ffff);
+    (kind == 2 && id & 1 == 1).then(|| ((4 << 28) | (id & !1)).to_be_bytes().to_vec())
+}
+
 /// The owner of the game's own objects in the relay.
 const OWN: ClientId = 0;
 /// The game's own aircraft's id in the relay's owner numbering.
@@ -1504,6 +1516,18 @@ impl Server {
             self.chat(cid, &m.body);
             return;
         }
+        // The client's file requests (`NetFileTransport`): a mission's description, a skin.
+        // We have none to give: each request named gets "not found" (`docs/network/objects.md`,
+        // "File requests").
+        if m.obj == ID_FILES {
+            if let Some(answer) = file_request_answer(&m.body) {
+                say!(self, "client {cid} asks for a file: not found");
+                if let Some(i) = self.index(cid) {
+                    self.clients[i].ch.send_guaranteed(ID_FILES, answer);
+                }
+            }
+            return;
+        }
         if m.obj == ID_PARAMS {
             self.params_message(cid, &m);
             return;
@@ -2709,6 +2733,19 @@ mod tests {
         assert_eq!(born_places(&f).len(), 2);
         assert!(born_aircraft(&f, 0).is_empty());
         assert_eq!(born_aircraft(&f, 1), ["Bf-109E-4", "Bf-109F-2"]);
+    }
+
+    #[test]
+    fn file_requests_are_not_found() {
+        // A request's begin, then its name ("N"), as the original client sends them.
+        assert_eq!(
+            file_request_answer(&[0x10, 0, 0, 1, 0xdc, 0, 0x28, 0, 0xfe, 1, 0x2d]),
+            None
+        );
+        assert_eq!(
+            file_request_answer(&[0x20, 0, 0, 3, 0x4e, 0]),
+            Some(vec![0x40, 0, 0, 2])
+        );
     }
 
     #[test]
