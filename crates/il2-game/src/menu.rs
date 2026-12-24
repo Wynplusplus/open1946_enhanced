@@ -1028,6 +1028,19 @@ pub struct Menu {
     controls_labels: HashMap<String, String>,
     /// The Setup screens' settings (`setup.ini`), and Video Modes' until applied.
     setup: crate::setup::Setup,
+    /// The menu music (`Main3D.menuMusicPlay`): the player, started with the window, the
+    /// country playing, and the QMB map whose templates were looked at (Pacific or not).
+    music: Option<(crate::audio::Audio, crate::music::Player)>,
+    music_country: String,
+    music_qmb: Option<(String, bool)>,
+    music_last: std::time::Instant,
+    /// A briefing's own music is playing (`GUISingleBriefing`: PUSH, LIST, PLAY on entering;
+    /// POP, PLAY on leaving).
+    brief_music: bool,
+    /// Only the menu's own window plays music (not screenshots and tests).
+    music_allowed: bool,
+    /// The sound setup's page (`GUISetupSound.page`: General 0, Music 2).
+    sound_page: usize,
     setup_edit: crate::setup::Setup,
     /// The training tracks (name, title) and the one chosen.
     training: Vec<(String, String)>,
@@ -1068,6 +1081,13 @@ impl Menu {
         let mut hud = Hud::new(&root.join("lib/fonts/LucidaSansRegular.ttf"));
         hud.add_images(&gui_art(&vfs, &root));
         Menu {
+            music: None,
+            music_country: "ru".into(),
+            music_qmb: None,
+            music_last: std::time::Instant::now(),
+            brief_music: false,
+            music_allowed: false,
+            sound_page: 0,
             hud,
             root,
             vfs: Arc::new(vfs),
@@ -1252,6 +1272,11 @@ impl Menu {
         match cmd.spawn() {
             Ok(c) => {
                 self.child = Some(c);
+                // The mission stops the menu music (`music PUSH`, `music STOP`).
+                if let Some((a, p)) = self.music.as_mut() {
+                    p.push();
+                    p.stop(a);
+                }
                 if let Some(w) = &self.window {
                     w.set_visible(false);
                 }
@@ -1393,7 +1418,102 @@ impl Menu {
         out
     }
 
+    /// The country whose menu music the screen asks for, if it asks.
+    fn music_wanted(&mut self) -> Option<String> {
+        match self.screen {
+            // `GUISingleSelect`: the chosen country.
+            Screen::Single => self.single.get(self.sel[0]).map(|g| g.name.clone()),
+            // `GUICampaignNew`: the chosen country.
+            Screen::CareerNew => {
+                let countries = self.career_countries();
+                countries.get(self.cnew[0]).map(|c| c.1.clone())
+            }
+            // `GUIQuick`: our side's or the enemy's, American and Japanese when the map's
+            // templates have no Soviet and German flights.
+            Screen::Quick => {
+                let (map, red) = self.qmb.setup.as_ref().map(|s| (s.map.clone(), s.red))?;
+                if self.music_qmb.as_ref().is_none_or(|q| q.0 != map) {
+                    let pacific = quick_template_pacific(&self.root, &map);
+                    self.music_qmb = Some((map, pacific));
+                }
+                let pacific = self.music_qmb.as_ref().is_some_and(|q| q.1);
+                Some(
+                    match (pacific, red) {
+                        (true, true) => "us",
+                        (true, false) => "ja",
+                        (false, true) => "ru",
+                        (false, false) => "de",
+                    }
+                    .into(),
+                )
+            }
+            // `GUIObjectView`, `GUIObjectInspector`: Soviet and German by the list's side.
+            Screen::ObjInfo | Screen::ObjView => None,
+            _ => None,
+        }
+    }
+
+    /// `Main3D.menuMusicPlay`: starts the player with the window and follows the screens'
+    /// countries.
+    fn menu_music(&mut self) {
+        if !self.music_allowed {
+            return;
+        }
+        if self.music.is_none() {
+            let mut a = crate::audio::Audio::start();
+            a.volume = 1.0;
+            let mut p = crate::music::Player::new(self.setup.music_settings());
+            let c = crate::music::country_of_branch(&self.vfs, &self.music_country);
+            p.file(&mut a, &self.vfs, &format!("music/menu/{c}"));
+            self.music = Some((a, p));
+        }
+        if let Some(c) = self.music_wanted() {
+            let c = crate::music::country_of_branch(&self.vfs, &c);
+            if c != self.music_country {
+                self.music_country = c.clone();
+                if let Some((a, p)) = self.music.as_mut() {
+                    p.file(a, &self.vfs, &format!("music/menu/{c}"));
+                }
+            }
+        }
+        // A briefing's music; its arming and difficulty screens keep it.
+        let in_brief = matches!(
+            self.screen,
+            Screen::Briefing | Screen::Arming | Screen::Difficulty
+        );
+        let sound = self
+            .brief
+            .as_ref()
+            .filter(|_| self.screen == Screen::Briefing)
+            .map(|b| b.sound.clone())
+            .unwrap_or_default();
+        if let Some((a, p)) = self.music.as_mut() {
+            if !self.brief_music && !sound.is_empty() {
+                self.brief_music = true;
+                p.push();
+                p.list(a, &self.vfs, &sound);
+                p.play(a);
+            } else if self.brief_music && !in_brief && self.child.is_none() {
+                self.brief_music = false;
+                p.pop(a, &self.vfs);
+                p.play(a);
+            }
+        }
+        // The sound setup's music switches and volume take effect at once.
+        if let Some((a, p)) = self.music.as_mut() {
+            let s = self.setup.music_settings();
+            if (s.volume - p.settings.volume).abs() > 1e-6
+                || s.on != p.settings.on
+                || s.states != p.settings.states
+            {
+                p.settings = s;
+                p.apply(a);
+            }
+        }
+    }
+
     fn draw(&mut self, w: f32, h: f32) {
+        self.menu_music();
         self.hud.begin();
         self.fs = 1.0;
         if self.screen == Screen::Builder {
@@ -5941,12 +6061,27 @@ impl ApplicationHandler for Menu {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        let now = std::time::Instant::now();
+        let dt = now.duration_since(self.music_last).as_secs_f64().min(0.5);
+        self.music_last = now;
+        let mut music_busy = false;
+        if let Some((a, p)) = self.music.as_mut() {
+            p.tick(a, &self.vfs, dt);
+            music_busy = p.busy(a);
+        }
         if let Some(c) = self.child.as_mut() {
             if let Ok(Some(status)) = c.try_wait() {
                 if !status.success() {
                     self.status = format!("the flight ended with {status}");
                 }
                 self.child = None;
+                // …and its end brings it back (`music POP`, `music PLAY`).
+                if let Some((a, p)) = self.music.as_mut() {
+                    a.volume = 1.0;
+                    p.settings = crate::setup::Setup::load(&data_dir()).music_settings();
+                    p.pop(a, &self.vfs);
+                    p.play(a);
+                }
                 self.finish_flight();
                 if let Some(w) = &self.window {
                     w.set_visible(true);
@@ -5955,6 +6090,11 @@ impl ApplicationHandler for Menu {
             }
             el.set_control_flow(ControlFlow::WaitUntil(
                 std::time::Instant::now() + std::time::Duration::from_millis(200),
+            ));
+        } else if music_busy {
+            // The music's fade and play list move on without input.
+            el.set_control_flow(ControlFlow::WaitUntil(
+                std::time::Instant::now() + std::time::Duration::from_millis(100),
             ));
         } else {
             el.set_control_flow(ControlFlow::Wait);
@@ -6314,6 +6454,7 @@ pub fn run(root: PathBuf, windowed: bool) {
     });
     let mut menu = Menu::new(root, vfs);
     menu.windowed = windowed || !menu.setup.full;
+    menu.music_allowed = true;
     let el = winit::event_loop::EventLoop::new().expect("event loop");
     el.run_app(&mut menu).expect("run");
     let _ = &menu.vfs;
@@ -7069,4 +7210,24 @@ mod stats_tests {
             vec![("score", 208.0, 96.0), ("score", 160.0, 192.0)]
         );
     }
+}
+
+/// Whether the QMB map's first template has no Soviet-German flights (`r0100`), the
+/// Pacific maps' American-Japanese ones instead.
+fn quick_template_pacific(root: &Path, map: &str) -> bool {
+    let dir = root.join("Missions/Quick").join(map);
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .map(|r| {
+            r.flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("mis")))
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    files.first().is_some_and(|f| {
+        let t = std::fs::read(f).unwrap_or_default();
+        let t = String::from_utf8_lossy(&t).to_ascii_lowercase();
+        !t.contains("[r0100]")
+    })
 }

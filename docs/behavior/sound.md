@@ -43,6 +43,74 @@ curves are interpreted by their names (marked).
   and `1/(1 + d/300)` for explosions. Output is ALSA's default device, with `libasound.so.2` loaded at run
   time.
 
+## Music (`CmdMusic`)
+Music plays one piece at a time, from the install's `samples/Music` folders. The pieces are
+MPEG layer 3 in WAV, like the other samples.
+
+**The player** (`CmdMusic`):
+- **Request types:**
+  - **A file** (`music FILE <name>`): `<name>.wav` loops.
+  - **A folder** (`music PATH`, `music RAND`): its `.wav` files are listed. One file loops.
+    Several play in turn, each once, back to the first after the last. No files stops the
+    music. With `RAND`, asking again for the folder that is playing changes nothing.
+  - Asking again for the piece that is playing changes nothing either.
+- **Changing piece:** the old piece fades out by 0.02 each tick (30 ticks a second) while the
+  new one starts at full loudness.
+- **PLAY and STOP** say whether music is wanted. It is heard only when wanted and allowed:
+  - the Play music switch is on;
+  - for the folders `music/takeoff`, `music/inflight` and `music/crash`, that play list's
+    switch is on too.
+- **Loudness:** master/14 × music/14, times the radio's share (`setCurrentVolume`, below).
+- **PUSH and POP:** PUSH saves the request (the list, folder or file) on a stack. POP restores
+  the last saved one.
+
+**Menu music** (`Main3D.menuMusicPlay`):
+- **What plays:** `music FILE music/menu/<country>`, the country mapped by
+  `PaintSchemes/regiments.ini` `[branch]` (UN, UM → US; RA, RN → GB; IN → JA). The install
+  has a piece for each of 12 countries.
+- **When it changes:**
+  - **Startup:** the game starts with the last country, Russian at first.
+  - **Single missions:** opening the screen or choosing a country plays that country.
+  - **New career:** the same.
+  - **Quick mission builder:** our side or the enemy's: Soviet or German, or American or
+    Japanese when the map's mission templates have no `r0100` flight (the Pacific maps).
+    OpenIL2 looks at the map's first template; the original at the one it picks at random.
+  - **Starting a campaign:** its country.
+- **Around a mission:** starting it does PUSH and STOP; its end does POP and PLAY.
+- **Briefing music** (`GUISingleBriefing`, `GUICampaignBriefing`, `GUIDGenBriefing`): when
+  the mission has `[MAIN] briefSound <sample> …`, entering the briefing does PUSH, then
+  `music LIST` of those samples (in turn, each once, then from the first again), then PLAY.
+  Leaving it does POP and PLAY. Its arming and difficulty screens keep the briefing's music.
+  The original pops before the mission starts; OpenIL2 pops when the briefing is left after
+  the flight. Both end on the same music. No shipped mission has a `briefSound`.
+
+**In flight** (`RealFlightModel.checkAirborneState`, `World.onActorDied`):
+- **The airborne state** starts at 0. On the first check, 40 m or more above the ground makes
+  it airborne and asks for `RAND music/inflight`; otherwise it is on the ground and asks for
+  `RAND music/takeoff`.
+- **Taking off:** on the ground, more than 40 m up and faster than 1.15 × `Vmin` makes it
+  airborne, asking for the in-flight music.
+- **Landing:** airborne, wheels on the ground and slower than 1 m/s puts it back on the ground,
+  asking for the take-off music.
+- **No take-off or in-flight music with stations:** when the player's side has a radio
+  station among its beacons, these requests are not made, and the music starts at
+  `setCurrentVolume(0.001)`.
+- **Crash:** the player's aircraft dying asks for `RAND music/crash`.
+- **The install's folders are empty:** `Crash`, `InFlight` and `TakeOff` hold nothing, so
+  there is no music unless the player adds pieces.
+
+**Radio stations** (`AircraftState.startListeningRadioStation`):
+- **The folder:** tuning the receiver to a station asks for `Music/Radio/<station>` (spaces
+  as `_`), then PLAY. A dated subfolder comes first when one exists: `YYYYMMDD`, `YYYYMMXX`,
+  `YYYYXXDD`, then `YYYYXXXX`, by the mission's date. OpenIL2 takes a dated subfolder only
+  when it holds files.
+- **Loudness:** while the receiver follows the station, its loudness `v` (radio-navigation.md)
+  is the music's share. Without a station in reach it is 0.001.
+- **Other channels:** tuning to a beacon, a YG beacon, a Lorenz beam, a carrier or channel 0
+  also sets 0.001.
+- **The install has no station music:** its station folders hold only a `radiostation.txt`
+  telling players where to put pieces.
+
 ## Radio chatter (`Voice`, `VoiceFX`)
 With Misc Settings' Chatter on, the player's flight speaks on the radio: a phrase is a list of words,
 each a recording `samples/Speech/<country>/Actor<n>/<word>.wav`, played one after another as one

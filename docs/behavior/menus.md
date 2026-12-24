@@ -286,8 +286,13 @@ Network (280) and Misc (328), labels at x 112, a separator at 32,368 (306 wide) 
   (560 high). The General page has four 15-step dials (`GUISwitch16`, frames 0…14) over dial
   faces (staticelements 192,160) centred at x 552: Master volume (y 112, label centred in
   368…736 at 144), Objects volume (240/272), Music volume (336/368), Voice volume (432/464).
-  The sounds play at master/14 × objects/14; there is no music or radio voice yet, so those
-  two dials are greyed. Apply & Back at 56,680.
+  Under them, the Play music switch (`GUISwitchBox2`, `MusFlags.play`) is centred at 344,552
+  with its label at 384,528 (336×48). The Music page has the take-off, in-flight and crash
+  play-list switches (`MusState`) at x 360, y 216, 328 and 440, labelled at x 400, 24 higher
+  (352×48). The sounds play at master/14 × objects/14, the music at master/14 × music/14, and
+  the radio's speech at master/14 × voice/14. Defaults are Music 8, Voice 12, and all switches
+  on. The Audio page (sound devices) and the Radio page (voice chat) are not ported; their
+  lamps are greyed. Apply & Back at 56,680.
 - A `GUISwitch16` dial's state *n* points at 135° + 18°·frame (on screen, clockwise from the
   right); a click picks the state whose direction (±9°) it falls in, otherwise the next state.
 

@@ -318,7 +318,8 @@ impl Menu {
         }
     }
 
-    /// `GUISetupSound`, its General page.
+    /// `GUISetupSound`: its General page (the volumes and Play Music) and its Music page (the
+    /// take-off, in-flight and crash play lists).
     pub(super) fn draw_setup_sound(&mut self, w: f32, h: f32) {
         let x1024 = |v: f32| v * w / 1024.0;
         let y1024 = |v: f32| v * h / 768.0;
@@ -328,10 +329,11 @@ impl Menu {
         self.fs = (h / 768.0) * 0.62;
         let gray = [207.0 / 255.0, 208.0 / 255.0, 208.0 / 255.0, 1.0];
         let dim = [0.6, 0.6, 0.6, 1.0];
+        let black = [0.0, 0.0, 0.0, 1.0];
         self.sep1024(px, py, w, h, [32.0, 624.0, 768.0, 2.0]);
         self.sep1024(px, py, w, h, [272.0, 32.0, 2.0, 560.0]);
         let size48 = 48.0 * h / 768.0;
-        // The pages; only General is ported (its lamp green).
+        // The pages; Audio (devices) and Radio (voice chat) are not ported.
         for (i, (k, d, y)) in [
             ("sound.General", "General", 80.0),
             ("sound.Audio", "Audio", 144.0),
@@ -342,7 +344,8 @@ impl Menu {
         .enumerate()
         {
             let t = self.s(k, d);
-            let c = if i == 0 { gray } else { dim };
+            let ported = i == 0 || i == 2;
+            let c = if ported { gray } else { dim };
             self.label(
                 px + x1024(96.0),
                 py + y1024(y),
@@ -352,47 +355,110 @@ impl Menu {
                 &t,
                 c,
             );
-            let row = if i == 0 { 192.0 } else { 48.0 };
-            self.lamp(px + x1024(56.0), py + y1024(y + 24.0), size48, row, false);
+            let row = if i == self.sound_page { 192.0 } else { 48.0 };
+            if self.lamp(px + x1024(56.0), py + y1024(y + 24.0), size48, row, ported) && ported {
+                self.sound_page = i;
+            }
         }
         let mut s = self.setup;
-        let size = 64.0 * h / 768.0;
-        let frames: Vec<usize> = (0..15).collect();
-        for (k, d, y, ly, on) in [
-            ("sound.Master_volume", "Master Volume", 112.0, 144.0, true),
-            ("sound.Objects_volume", "Objects Volume", 240.0, 272.0, true),
-            ("sound.Music_volume", "Music Volume", 336.0, 368.0, false),
-            ("sound.Voice_volume", "Voice Volume", 432.0, 464.0, false),
-        ] {
-            let cur = match y as u32 {
-                112 => s.master,
-                240 => s.objects,
-                _ => 0,
-            } as usize;
-            let v = self.dial(
-                px + x1024(552.0),
-                py + y1024(y),
-                size,
-                &frames,
-                cur,
-                Some([192.0, 160.0]),
-                on,
-            );
-            match y as u32 {
-                112 => s.master = v as u8,
-                240 => s.objects = v as u8,
-                _ => {}
-            }
-            let t = self.s(k, d);
-            self.label(
-                px + x1024(368.0),
+        let lh = self.hud.line_height() * self.fs;
+        let (mx, my) = self.cursor;
+        // `GUISwitchBox2`: a box with a cross, its label to the right.
+        let switch = |me: &mut Self,
+                      x: f32,
+                      y: f32,
+                      lx: f32,
+                      ly: f32,
+                      lw: f32,
+                      key: (&str, &str),
+                      on: &mut bool| {
+            let t = me.s(key.0, key.1);
+            me.label(
+                px + x1024(lx),
                 py + y1024(ly),
-                x1024(368.0),
-                y1024(32.0),
-                1,
+                x1024(lw),
+                y1024(48.0),
+                0,
                 &t,
-                if on { gray } else { dim },
+                gray,
             );
+            let (bx, by) = (px + x1024(x), py + y1024(y));
+            let sz = y1024(28.0);
+            me.bevel("combo_down", bx - sz / 2.0, by - sz / 2.0, sz, sz);
+            if *on {
+                me.hud
+                    .text_sized(bx - lh * 0.3, by - lh / 2.0, "x", me.fs, black);
+            }
+            if me.clicked && (mx - bx).abs() < sz / 2.0 && (my - by).abs() < sz / 2.0 {
+                *on = !*on;
+            }
+        };
+        if self.sound_page == 2 {
+            for (i, (k, d, y)) in [
+                ("sound.Play_take-off", "Play take-off playlist", 216.0),
+                ("sound.Play_in-flight", "Play in-flight playlist", 328.0),
+                ("sound.Play_crash", "Play crash playlist", 440.0),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut on = s.music_states[i];
+                switch(self, 360.0, y, 400.0, y - 24.0, 352.0, (k, d), &mut on);
+                s.music_states[i] = on;
+            }
+        } else {
+            let size = 64.0 * h / 768.0;
+            let frames: Vec<usize> = (0..15).collect();
+            for (k, d, y, ly) in [
+                ("sound.Master_volume", "Master Volume", 112.0, 144.0),
+                ("sound.Objects_volume", "Objects Volume", 240.0, 272.0),
+                ("sound.Music_volume", "Music Volume", 336.0, 368.0),
+                ("sound.Voice_volume", "Voice Volume", 432.0, 464.0),
+            ] {
+                let cur = match y as u32 {
+                    112 => s.master,
+                    240 => s.objects,
+                    336 => s.music,
+                    _ => s.voice,
+                } as usize;
+                let v = self.dial(
+                    px + x1024(552.0),
+                    py + y1024(y),
+                    size,
+                    &frames,
+                    cur,
+                    Some([192.0, 160.0]),
+                    true,
+                ) as u8;
+                match y as u32 {
+                    112 => s.master = v,
+                    240 => s.objects = v,
+                    336 => s.music = v,
+                    _ => s.voice = v,
+                }
+                let t = self.s(k, d);
+                self.label(
+                    px + x1024(368.0),
+                    py + y1024(ly),
+                    x1024(368.0),
+                    y1024(32.0),
+                    1,
+                    &t,
+                    gray,
+                );
+            }
+            let mut on = s.music_on;
+            switch(
+                self,
+                344.0,
+                552.0,
+                384.0,
+                528.0,
+                336.0,
+                ("sound.Play_music", "Play music"),
+                &mut on,
+            );
+            s.music_on = on;
         }
         if s != self.setup {
             self.setup = s;

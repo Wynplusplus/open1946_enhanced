@@ -133,6 +133,36 @@ impl Vfs {
         self.resolve_loose(path)
     }
 
+    /// The names of the loose files in the install's folder `rel` (found case-insensitively),
+    /// sorted; empty when there is no such folder.
+    pub fn loose_files(&self, rel: &str) -> Vec<String> {
+        let mut cur = self.root.clone();
+        for comp in rel.split(['/', '\\']).filter(|c| !c.is_empty()) {
+            let exact = cur.join(comp);
+            cur = if exact.is_dir() {
+                exact
+            } else {
+                match std::fs::read_dir(&cur).ok().and_then(|rd| {
+                    rd.filter_map(|e| e.ok())
+                        .find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(comp))
+                }) {
+                    Some(e) => e.path(),
+                    None => return Vec::new(),
+                }
+            };
+        }
+        let mut out: Vec<String> = std::fs::read_dir(&cur)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .filter(|e| e.path().is_file())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.sort();
+        out
+    }
+
     /// Case-insensitive resolution of a relative path under the root.
     fn resolve_loose(&self, rel: &str) -> Option<PathBuf> {
         let mut cur = self.root.clone();

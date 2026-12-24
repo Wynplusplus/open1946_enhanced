@@ -148,6 +148,8 @@ pub struct Brief {
     /// A co-op server's briefing before the lobby (`GUINetClientCBrief`: Disconnect, Fly,
     /// Aircraft).
     pub net: bool,
+    /// The briefing's music (`[MAIN] briefSound`): samples played in turn (`music LIST`).
+    pub sound: Vec<String>,
     pub text: String,
     /// The world's size, metres.
     pub world: (f64, f64),
@@ -370,6 +372,11 @@ pub fn load(vfs: &Vfs, root: &Path, path: &str, text: String, career: bool, fit:
         career,
         dgen: false,
         net: false,
+        sound: mis
+            .section_ci("MAIN")
+            .and_then(|s| s.get_ci("briefSound"))
+            .map(|v| v.split_whitespace().map(str::to_owned).collect())
+            .unwrap_or_default(),
         text,
         world,
         image,

@@ -37,6 +37,7 @@ mod maneuver;
 mod menu;
 mod mission_objects;
 mod mouse_aim;
+mod music;
 mod net;
 mod net_actors;
 mod net_client;
@@ -1924,6 +1925,16 @@ struct Game {
     /// The radio tuned to beacons (docs/behavior/radio-navigation.md), the side's decoys, the
     /// installed tables, and whether the aircraft has a ZB receiver and one pilot or engine.
     nav: radio_nav::Radio,
+    /// The music (`CmdMusic`): the player, the mission's date for the stations' dated
+    /// folders, the station and loudness last given it, the take-off/in-flight state
+    /// (`RealFlightModel.airborneState`: 0 at the start, 1 on the ground, 2 airborne), and
+    /// whether the crash music has played.
+    music: music::Player,
+    music_date: (u32, u32, u32),
+    music_station: Option<String>,
+    music_level: f32,
+    music_air: u8,
+    music_crashed: bool,
     nav_decoys: Vec<glam::DVec2>,
     nav_tables: radio_nav::Tables,
     nav_zb: bool,
@@ -2181,6 +2192,59 @@ const RETICLE_LOG_ID: u32 = 0x7e71;
 impl Game {
     /// `beaconPlus` / `beaconMinus`: with Realistic Navigation Instruments, from the pilot's
     /// or a navigator's seat (docs/behavior/radio-navigation.md, "Tuning").
+    /// The flight's music: the stations' music on the receiver, and the take-off, in-flight
+    /// and crash folders (`RealFlightModel.checkAirborneState`, `World.onActorDied`).
+    fn music_frame(&mut self, dt: f64) {
+        if self.playback.is_some() {
+            return;
+        }
+        // `Mission.initRadioSounds`: with a station of our side the music starts silent and
+        // the take-off and in-flight music is not played.
+        let stations = self
+            .map_pad
+            .beacons
+            .iter()
+            .any(|b| b.kind == beacons::Kind::Station);
+        if self.music_air == 0 && stations {
+            self.nav.music_level = 0.001;
+        }
+        if self.nav.station_music != self.music_station {
+            self.music_station = self.nav.station_music.clone();
+            if let Some(st) = &self.music_station {
+                let folder = radio_nav::station_folder(&self.vfs, st, self.music_date);
+                self.music.path(&mut self.audio, &self.vfs, &folder, true);
+                self.music.play(&mut self.audio);
+            }
+        }
+        if (self.nav.music_level - self.music_level).abs() > 1e-6 {
+            self.music_level = self.nav.music_level;
+            self.music.set_current(&mut self.audio, self.music_level);
+        }
+        let s = &self.sim;
+        if !self.player_out && !s.structure.destroyed {
+            let agl = s.pos.z - self.field.height_at(s.pos.x, s.pos.y);
+            let v = s.vel.length();
+            let to = match self.music_air {
+                0 if agl > 40.0 => Some((2, "music/inflight")),
+                0 => Some((1, "music/takeoff")),
+                1 if agl > 40.0 && v > s.ac.vmin * 1.15 => Some((2, "music/inflight")),
+                2 if s.gear.wheels_on_ground > 0 && v < 1.0 => Some((1, "music/takeoff")),
+                _ => None,
+            };
+            if let Some((state, folder)) = to {
+                self.music_air = state;
+                if !stations {
+                    self.music.path(&mut self.audio, &self.vfs, folder, true);
+                }
+            }
+        } else if s.structure.destroyed && !self.music_crashed {
+            self.music_crashed = true;
+            self.music
+                .path(&mut self.audio, &self.vfs, "music/crash", true);
+        }
+        self.music.tick(&mut self.audio, &self.vfs, dt);
+    }
+
     fn tune_beacon(&mut self, up: bool) {
         let seat_ok = self.station == 0
             || self
@@ -7963,6 +8027,7 @@ impl Game {
             );
             self.nav.table(&f, &self.map_pad.beacons, &self.nav_decoys)
         };
+        self.music_frame(dt);
         let field = &self.field;
         let (Some(r), Some(terrain), Some(plane)) =
             (self.renderer.as_mut(), self.terrain.as_mut(), &self.plane)
@@ -11365,6 +11430,15 @@ fn main() {
         cockpit_light: false,
         reticle_brightness: 1.0,
         nav: radio_nav::Radio::default(),
+        music: music::Player::new(setup::Setup::load(&menu::data_dir()).music_settings()),
+        music_date: mission.as_ref().map_or((1940, 6, 15), |m| {
+            let (mo, d) = m.date.unwrap_or((6, 15));
+            (m.year as u32, mo, d)
+        }),
+        music_station: None,
+        music_level: 1.0,
+        music_air: 0,
+        music_crashed: false,
         nav_decoys: Vec::new(),
         nav_tables: radio_nav::Tables::load(&il2_data::Classes::new(&vfs, &fms.keys)),
         nav_zb,
@@ -11400,6 +11474,7 @@ fn main() {
         audio: {
             let mut a = audio::Audio::start();
             a.volume = setup::Setup::load(&menu::data_dir()).volume();
+            a.voice = setup::Setup::load(&menu::data_dir()).voice_volume();
             a
         },
         hud: hud::Hud::new(&args.root.join("lib/fonts/LucidaSansRegular.ttf")),

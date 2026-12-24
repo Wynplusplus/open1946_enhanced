@@ -168,7 +168,7 @@ keeps the original's default music volume of 8. Tuning stops every sound below
     `(0.3 − level) × 3.333`. Here `level = v × loudness × 0.75 − rnd × range`.
 - **Station:** two static loops (`RadioStatic`, `RadioStatic2`) drift in level by 0.1 steps
   at random. The louder of the two is set to `(0.5 − v × loudness) × 2` each frame. The
-  station's music is not played.
+  station's music plays at `v` × the music volume. See sound.md, "Music".
 - **Lorenz beam:**
   - The level is `cvt(2 × signal, 0, 0.75, 0, 1.2) − rnd × (0.5 − signal)`.
   - Within 0.3° of the beam, the steady tone (`Lorenz_Solid`) plays at that level.

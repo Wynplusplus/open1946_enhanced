@@ -12,6 +12,13 @@ pub struct Setup {
     pub height: u32,
     pub master: u8,
     pub objects: u8,
+    /// Music and voice volume, 0…14 (`MusicVolume`, `VoiceVolume`).
+    pub music: u8,
+    pub voice: u8,
+    /// Play music (`MusFlags.play`), and the take-off, in-flight and crash play lists
+    /// (`MusState`).
+    pub music_on: bool,
+    pub music_states: [bool; 3],
     /// Video Options (`GUISetup3D1`): visibility 0–3, object lighting 0–2, object detail 0–3,
     /// land lighting 0–3, land detail 0–5, sky 0–2.
     pub video: [u8; 6],
@@ -84,6 +91,10 @@ impl Default for Setup {
             height: 960,
             master: 14,
             objects: 14,
+            music: 8,
+            voice: 12,
+            music_on: true,
+            music_states: [true; 3],
             video: COMMON[2],
             common: Some(2),
             misc: MISC.map(|m| m.2),
@@ -126,6 +137,12 @@ impl Setup {
                 "height" => s.height = v.clamp(240, 16384),
                 "master" => s.master = v.min(14) as u8,
                 "objects" => s.objects = v.min(14) as u8,
+                "music" => s.music = v.min(14) as u8,
+                "voice" => s.voice = v.min(14) as u8,
+                "music_play" => s.music_on = v != 0,
+                "music_takeoff" => s.music_states[0] = v != 0,
+                "music_inflight" => s.music_states[1] = v != 0,
+                "music_crash" => s.music_states[2] = v != 0,
                 "common" => s.common = (v < 5).then_some(v as u8),
                 "net_speed" => s.net_speed = v.clamp(900, 200_000),
                 "net_skins" => s.net_skins = v != 0,
@@ -154,12 +171,18 @@ impl Setup {
         let _ = std::fs::write(
             dir.join("setup.ini"),
             format!(
-                "[window]\nfull {}\nwidth {}\nheight {}\n[sound]\nmaster {}\nobjects {}\n[render]\ncommon {}\n{}",
+                "[window]\nfull {}\nwidth {}\nheight {}\n[sound]\nmaster {}\nobjects {}\nmusic {}\nvoice {}\nmusic_play {}\nmusic_takeoff {}\nmusic_inflight {}\nmusic_crash {}\n[render]\ncommon {}\n{}",
                 self.full as u8,
                 self.width,
                 self.height,
                 self.master,
                 self.objects,
+                self.music,
+                self.voice,
+                self.music_on as u8,
+                self.music_states[0] as u8,
+                self.music_states[1] as u8,
+                self.music_states[2] as u8,
                 self.common.map_or(9, u32::from),
                 self.video
                     .iter()
@@ -215,6 +238,20 @@ impl Setup {
     pub fn volume(&self) -> f32 {
         self.master as f32 / 14.0 * self.objects as f32 / 14.0
     }
+
+    /// The radio voices' loudness.
+    pub fn voice_volume(&self) -> f32 {
+        self.master as f32 / 14.0 * self.voice as f32 / 14.0
+    }
+
+    /// The music settings.
+    pub fn music_settings(&self) -> crate::music::Settings {
+        crate::music::Settings {
+            on: self.music_on,
+            states: self.music_states,
+            volume: self.master as f32 / 14.0 * self.music as f32 / 14.0,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -230,6 +267,10 @@ mod tests {
             height: 600,
             master: 7,
             objects: 14,
+            music: 3,
+            voice: 9,
+            music_on: false,
+            music_states: [true, false, true],
             video: [3, 1, 0, 2, 5, 0],
             common: None,
             misc: [true, false, true, false, true, true, false, true],

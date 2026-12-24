@@ -177,6 +177,10 @@ pub struct Radio {
     pub morse: std::collections::VecDeque<char>,
     pub morse_level: f32,
     pub morse_until: f64,
+    /// The station whose music the receiver asks for (`startListeningRadioStation`), and
+    /// the music's loudness it sets (`CmdMusic.setCurrentVolume`).
+    pub station_music: Option<String>,
+    pub music_level: f32,
     statics: [f64; 2],
     yg_clear: bool,
     yg_chars: u32,
@@ -206,6 +210,8 @@ impl Default for Radio {
             morse: Default::default(),
             morse_level: 0.0,
             morse_until: 0.0,
+            station_music: None,
+            music_level: 1.0,
             statics: [0.0; 2],
             yg_clear: true,
             yg_chars: 0,
@@ -300,6 +306,9 @@ impl Radio {
         self.channel = to;
         self.beam = Beam::default();
         self.silence();
+        // Every other choice turns the music down (`startListening…`, `stopListeningBeacons`).
+        self.station_music = None;
+        self.music_level = 0.001;
         if to == 0 {
             self.listen = Listen::None;
             self.off = false;
@@ -311,6 +320,7 @@ impl Radio {
         } else if b.kind == Kind::Lorenz {
             (Listen::Lorenz, "BeaconBA", b.id.clone())
         } else if b.kind == Kind::Station {
+            self.station_music = Some(b.station.clone().unwrap_or_else(|| b.id.clone()));
             (
                 Listen::Station,
                 "BeaconRS",
@@ -335,6 +345,8 @@ impl Radio {
         self.channel = 0;
         self.listen = Listen::None;
         self.off = false;
+        self.station_music = None;
+        self.music_level = 0.001;
         self.beam = Beam::default();
         self.silence();
         true
@@ -467,7 +479,7 @@ impl Radio {
                     rel += self.error;
                     let v = floatindex(cvt(1.0 - self.range, 0.0, 1.0, 0.0, 9.0), &t.volume);
                     if station {
-                        // The station's music is not played; its static is.
+                        self.music_level = v as f32;
                         self.radio_static((-0.5 + (1.0 - v * music)) * 2.0);
                     } else {
                         let noise = self.rnd() * self.range;
@@ -486,6 +498,9 @@ impl Radio {
                 }
                 self.range = 1.0;
                 self.needle = 0.0;
+                if station {
+                    self.music_level = 0.001;
+                }
                 if !station {
                     self.loops[CARRIER] = 0.0;
                     self.loops[BEACON_STATIC] = 0.0;
@@ -1181,4 +1196,23 @@ mod tests {
         let side = at(1000.0, 5300.0);
         assert!(side.angle.abs() > 1.0);
     }
+}
+
+/// `startListeningRadioStation`: the station's music folder, a dated subfolder first
+/// (`YYYYMMDD`, `YYYYMMXX`, `YYYYXXDD`, `YYYYXXXX`) when the install has one.
+pub fn station_folder(vfs: &il2_vfs::Vfs, station: &str, date: (u32, u32, u32)) -> String {
+    let base = format!("Music/Radio/{}", station.replace(' ', "_"));
+    let (y, m, d) = date;
+    for sub in [
+        format!("{y}{m:02}{d:02}"),
+        format!("{y}{m:02}XX"),
+        format!("{y}XX{d:02}"),
+        format!("{y}XXXX"),
+    ] {
+        let p = format!("{base}/{sub}");
+        if !vfs.loose_files(&format!("samples/{p}")).is_empty() {
+            return p;
+        }
+    }
+    base
 }

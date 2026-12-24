@@ -314,7 +314,19 @@ pub struct Audio {
     rng: u64,
     /// The Setup's master × objects volume (0–1).
     pub volume: f32,
+    /// The Setup's master × voice volume, for the radio's speech.
+    pub voice: f32,
+    /// The music (`CmdMusic`): which request is current, whether its decoding is still under
+    /// way, its gain, and the fading-out previous piece's gain.
+    music_gen: Arc<std::sync::atomic::AtomicU64>,
+    music_pending: Arc<std::sync::atomic::AtomicBool>,
+    music_gain: Arc<std::sync::atomic::AtomicU32>,
+    music_fade: f32,
 }
+
+/// The mixer keys of the music playing and the one fading out.
+const MUSIC_KEY: u64 = u64::MAX - 1;
+const MUSIC_PREV_KEY: u64 = u64::MAX - 2;
 
 impl Audio {
     /// Starts the output thread; without a sound device the game runs silently.
@@ -340,12 +352,45 @@ impl Audio {
                 None
             }
         };
+        Self::with_mixer(mixer)
+    }
+
+    /// A mixer nothing plays (tests).
+    #[cfg(test)]
+    pub fn offline() -> Self {
+        Self::with_mixer(Some(Arc::new(Mutex::new(Mixer {
+            voices: Vec::new(),
+            rate: 44_100.0,
+        }))))
+    }
+
+    /// The music voices: key (the playing piece or the one fading out), gain, looping, frames
+    /// (tests).
+    #[cfg(test)]
+    pub fn music_voices(&self) -> Vec<(bool, f32, bool, usize)> {
+        self.mixer.as_ref().map_or(Vec::new(), |m| {
+            m.lock()
+                .unwrap()
+                .voices
+                .iter()
+                .filter(|v| v.key == MUSIC_KEY || v.key == MUSIC_PREV_KEY)
+                .map(|v| (v.key == MUSIC_KEY, v.gain, v.looping, v.clip.data.len()))
+                .collect()
+        })
+    }
+
+    fn with_mixer(mixer: Option<Arc<Mutex<Mixer>>>) -> Self {
         Audio {
             mixer,
             clips: HashMap::new(),
             presets: HashMap::new(),
             rng: 0x50D,
             volume: 1.0,
+            voice: 1.0,
+            music_gen: Default::default(),
+            music_pending: Default::default(),
+            music_gain: Default::default(),
+            music_fade: 0.0,
         }
     }
 
@@ -462,7 +507,7 @@ impl Audio {
                 },
                 pos: 0.0,
                 pitch: 1.0,
-                gain: level * self.volume,
+                gain: level * self.voice,
                 looping: false,
             });
         }
@@ -517,6 +562,111 @@ impl Audio {
             });
         }
         secs
+    }
+
+    /// Starts the music sample `file` (under `samples/`), looping or once, decoded in the
+    /// background; the piece playing fades out (`CmdMusic.setFile`). `None` stops the music.
+    pub fn music_start(&mut self, vfs: &Vfs, file: Option<&str>, looping: bool) {
+        use std::sync::atomic::Ordering;
+        let gen = self.music_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let Some(m) = self.mixer.clone() else { return };
+        {
+            let mut mx = m.lock().unwrap();
+            mx.voices.retain(|v| v.key != MUSIC_PREV_KEY);
+            for v in mx.voices.iter_mut().filter(|v| v.key == MUSIC_KEY) {
+                v.key = MUSIC_PREV_KEY;
+            }
+            if file.is_none() {
+                mx.voices.retain(|v| v.key != MUSIC_PREV_KEY);
+            }
+        }
+        self.music_fade = 1.0;
+        let Some(file) = file else {
+            self.music_pending.store(false, Ordering::SeqCst);
+            return;
+        };
+        let Ok(data) = vfs.read(&format!("samples/{file}")) else {
+            self.music_pending.store(false, Ordering::SeqCst);
+            return;
+        };
+        self.music_pending.store(true, Ordering::SeqCst);
+        let (current, pending) = (self.music_gen.clone(), self.music_pending.clone());
+        let shared = self.music_gain.clone();
+        std::thread::spawn(move || {
+            let clip = decode_wav(&data);
+            let mut mx = m.lock().unwrap();
+            if current.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            // The loudness as it is now, which `music_volume` may have changed meanwhile.
+            let gain = f32::from_bits(shared.load(Ordering::SeqCst));
+            pending.store(false, Ordering::SeqCst);
+            if let Some(clip) = clip {
+                mx.voices.push(Voice {
+                    key: MUSIC_KEY,
+                    clip,
+                    pos: 0.0,
+                    pitch: 1.0,
+                    gain,
+                    looping,
+                });
+            }
+        });
+    }
+
+    /// The music's loudness (music volume and `setCurrentVolume`; 0 mutes it).
+    pub fn music_volume(&mut self, gain: f32) {
+        let g = gain.max(0.0);
+        let store = |shared: &std::sync::atomic::AtomicU32| {
+            shared.store(g.to_bits(), std::sync::atomic::Ordering::SeqCst)
+        };
+        match &self.mixer {
+            // Under the mixer's lock, so a piece being decoded starts at this loudness.
+            Some(m) => {
+                let mut mx = m.lock().unwrap();
+                store(&self.music_gain);
+                for v in mx.voices.iter_mut().filter(|v| v.key == MUSIC_KEY) {
+                    v.gain = g;
+                }
+            }
+            None => store(&self.music_gain),
+        }
+    }
+
+    /// Whether a previous piece is still fading out.
+    pub fn music_fading(&self) -> bool {
+        self.music_fade > 0.0
+    }
+
+    /// Whether the music piece is still playing (or still being decoded).
+    pub fn music_playing(&self) -> bool {
+        if self.music_pending.load(std::sync::atomic::Ordering::SeqCst) {
+            return true;
+        }
+        self.mixer
+            .as_ref()
+            .is_some_and(|m| m.lock().unwrap().voices.iter().any(|v| v.key == MUSIC_KEY))
+    }
+
+    /// `CmdMusic.tick`: the previous piece fades out by 0.02 a step (`dt` in s, 30 steps a
+    /// second).
+    pub fn music_tick(&mut self, dt: f64) {
+        if self.music_fade <= 0.0 {
+            return;
+        }
+        self.music_fade = (self.music_fade - 0.6 * dt as f32).max(0.0);
+        let g = self.music_fade
+            * f32::from_bits(self.music_gain.load(std::sync::atomic::Ordering::SeqCst));
+        if let Some(m) = &self.mixer {
+            let mut mx = m.lock().unwrap();
+            if self.music_fade <= 0.0 {
+                mx.voices.retain(|v| v.key != MUSIC_PREV_KEY);
+            } else {
+                for v in mx.voices.iter_mut().filter(|v| v.key == MUSIC_PREV_KEY) {
+                    v.gain = g;
+                }
+            }
+        }
     }
 
     /// Plays one random sample of a preset once.
