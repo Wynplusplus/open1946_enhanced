@@ -129,7 +129,7 @@ a mirror. Their deaths:
   units (destructible) but not the moving columns, whose movement it doesn't replicate, and no
   gun fires (the master's `70`/`84` are not ported). A unit it destroys dies at once instead
   of waiting for the master. Respawns (`82`) are left to each machine's own respawn timer.
-  Columns are shared (below); ships are not yet. Test hook:
+  Columns and small ships are shared (below). Test hook:
   `IL2_NET_KILL_GROUND=k,t` destroys the k-th shared object at t s as if we had.
 
 ## Columns (`TankGeneric`, `CarGeneric`)
@@ -154,7 +154,20 @@ A column's vehicles move on the master only; each mirror is driven by its messag
 - OpenIL2 as host sends a `77` for each moving vehicle once a second, aiming 1.5 s ahead along
   its velocity with the terrain's normal, and `83` when it stops; deaths go out with the pose
   (the guns' angles 0). As a client it moves its mirrors to the targets it is sent and treats
-  `105` as dead. Ships and trains are not shared yet.
+  `105` as dead. Trains are not shared yet.
+
+## Ships (`ShipGeneric`)
+Small ships sail their routes on every machine by the server's clock (milliseconds since the
+server started, `NetServerParams.getServerTime`); only their deaths travel.
+- **A mirror that would sink** asks the master with an untimed filtered `68` (the killer).
+- **The master** sinks it and tells every mirror (guaranteed `68`): the server time of the death
+  (8, long), then the killer. The time seeds how the ship rolls and settles (`% 11073`) and how
+  far its sinking has got.
+- **Joining**: guaranteed `73` with the time of death, −1 for a ship afloat.
+- **Dogfight respawn**: guaranteed `82`.
+- Gunfire goes out as filtered `70` (gun, time float, target, aim) and `84` (tracking).
+- Big ships (`BigshipGeneric`) have their own messages (parts, drowning) and are not shared by
+  OpenIL2 yet. OpenIL2 shares small ships' deaths both ways and sends no gunfire.
 
 ## Houses (`HouseManager`)
 The mission's `[Buildings]` are one actor, numbering its houses in line order with plates left

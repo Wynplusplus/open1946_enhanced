@@ -323,6 +323,8 @@ pub struct Server {
     /// The shared vehicles as the game last told: state, whether we last sent a move, and
     /// when the next move is due (ms).
     vehicles: HashMap<u16, (VehicleState, bool, u64)>,
+    /// Small ships sunk, with the server time of their death (ms).
+    ships_sunk: HashMap<u16, u64>,
     /// The `[Buildings]` manager's id, its houses' starting states (alive), and the houses
     /// destroyed since.
     houses_id: Option<u16>,
@@ -475,6 +477,7 @@ impl Server {
             ground_kinds,
             dead_ground: HashMap::new(),
             vehicles: HashMap::new(),
+            ships_sunk: HashMap::new(),
             houses_id,
             houses_init: m
                 .buildings
@@ -1325,10 +1328,23 @@ impl Server {
                     let dead: Vec<(u16, i16)> =
                         self.dead_ground.iter().map(|(&k, &v)| (k, v)).collect();
                     for (id, seed) in dead {
-                        if self.ground_kinds[&id] == UnitKind::Vehicle {
+                        if matches!(self.ground_kinds[&id], UnitKind::Vehicle | UnitKind::Ship) {
                             continue;
                         }
                         let body = ground_body(73, self.ground_kinds[&id], seed, None);
+                        self.clients[i].ch.send_guaranteed(id | 0x8000, body);
+                    }
+                    // Small ships: `73` with the time of death, −1 when afloat.
+                    let ships: Vec<u16> = self
+                        .ground_kinds
+                        .iter()
+                        .filter(|e| *e.1 == UnitKind::Ship)
+                        .map(|e| *e.0)
+                        .collect();
+                    for id in ships {
+                        let t = self.ships_sunk.get(&id).map_or(-1, |&t| t as i64);
+                        let mut body = vec![73];
+                        body.extend(t.to_be_bytes());
                         self.clients[i].ch.send_guaranteed(id | 0x8000, body);
                     }
                     // The vehicles: alive (`73`) or dead (`105`), with their poses.
@@ -1725,6 +1741,10 @@ impl Server {
         let seed =
             1 + ((self.ms() as u32 ^ (id as u32).wrapping_mul(2_654_435_761)) % 30_000) as i16;
         self.dead_ground.insert(id, seed);
+        if kind == UnitKind::Ship {
+            let now = self.ms();
+            self.ships_sunk.insert(id, now);
+        }
         say!(self, "ground object {id} destroyed by {by}");
         let to: Vec<ClientId> = self
             .clients
@@ -1736,7 +1756,14 @@ impl Server {
             .into_iter()
             .map(|to| {
                 let by = self.relay.local(to, by);
+                let sunk = self.ships_sunk.get(&id).copied();
                 let body = match (kind, self.vehicles.get(&id)) {
+                    (UnitKind::Ship, _) => {
+                        let mut b = vec![68];
+                        b.extend((sunk.unwrap_or(0) as i64).to_be_bytes());
+                        b.extend(by.to_be_bytes());
+                        b
+                    }
                     (UnitKind::Vehicle, Some(v)) => {
                         let mut b = vec![68];
                         b.extend(vehicle_pose(&v.0));
@@ -1917,6 +1944,9 @@ pub trait Link {
     fn vehicles(&mut self, _states: &[VehicleState]) {}
     /// The actor ids that are vehicles (a client: their `73` carries a pose).
     fn set_vehicles(&mut self, _ids: &[u16]) {}
+    /// The actor ids that are small ships (`ShipGeneric`; `relay.md`, "Ships"): their deaths
+    /// are shared.
+    fn set_ships(&mut self, _ids: &[u16]) {}
 }
 
 /// A shared vehicle as the game has it.
@@ -1992,6 +2022,11 @@ pub fn read_vehicle_move(body: &[u8]) -> Option<([f64; 3], f64)> {
 }
 
 impl Link for Server {
+    fn set_ships(&mut self, ids: &[u16]) {
+        for &id in ids {
+            self.ground_kinds.insert(id, UnitKind::Ship);
+        }
+    }
     fn vehicles(&mut self, states: &[VehicleState]) {
         let now = self.ms();
         let to: Vec<ClientId> = self

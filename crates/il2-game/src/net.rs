@@ -1792,7 +1792,10 @@ impl Net {
         for (e, &id) in plan.iter().zip(&ids) {
             if let crate::net_actors::Entry::Unit(kind) = e {
                 if let Some((_, Some(cu))) = ground.actors.get(k) {
-                    if matches!(kind, UnitKind::Static | UnitKind::Gun | UnitKind::Vehicle) {
+                    let small_ship = *kind == UnitKind::Ship && ground.is_small_ship(cu.0, cu.1);
+                    if small_ship
+                        || matches!(kind, UnitKind::Static | UnitKind::Gun | UnitKind::Vehicle)
+                    {
                         o.ground.insert(*cu, (id, *kind));
                         o.ground_rev.insert(id, *cu);
                     }
@@ -1808,6 +1811,13 @@ impl Net {
             .map(|v| v.0)
             .collect();
         o.server.set_vehicles(&vehicles);
+        let ships: Vec<u16> = o
+            .ground
+            .values()
+            .filter(|v| v.1 == UnitKind::Ship)
+            .map(|v| v.0)
+            .collect();
+        o.server.set_ships(&ships);
     }
 
     /// Over the original protocol: tells the link where the shared vehicles are (a host sends

@@ -808,6 +808,14 @@ impl Ground {
         }
     }
 
+    /// Whether unit (`col`, `unit`) is a small ship (`ShipGeneric`: no parts).
+    pub fn is_small_ship(&self, col: usize, unit: usize) -> bool {
+        self.columns
+            .get(col)
+            .and_then(|c| c.units.get(unit))
+            .is_some_and(|u| self.classes[u.class].ship && self.classes[u.class].parts.is_empty())
+    }
+
     /// Whether unit (`col`, `unit`) is a tank.
     pub fn is_tank(&self, col: usize, unit: usize) -> bool {
         self.columns

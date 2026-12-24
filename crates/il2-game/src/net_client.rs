@@ -79,6 +79,8 @@ pub struct Client {
     actor_msgs: Vec<(u16, Vec<u8>)>,
     /// The mission's vehicles (`relay.md`, "Columns").
     vehicle_ids: std::collections::HashSet<u16>,
+    /// The mission's small ships (`relay.md`, "Ships").
+    ship_ids: std::collections::HashSet<u16>,
     bound: bool,
     houses_id: Option<u16>,
     /// Co-op (`docs/network/coop.md`): the server says so; its parameters object; the place
@@ -200,6 +202,7 @@ impl Client {
             actor_set: HashSet::new(),
             actor_msgs: Vec::new(),
             vehicle_ids: Default::default(),
+            ship_ids: Default::default(),
             bound: false,
             houses_id: None,
             coop: false,
@@ -433,6 +436,30 @@ impl Client {
                         n,
                         by: if r & 0x8000 != 0 { r & 0x7fff } else { 0 },
                     });
+                }
+                continue;
+            }
+            if self.ship_ids.contains(&id) {
+                // Small ships: `68` sunk (time, killer), `73` the time of death (−1 afloat).
+                let t = body
+                    .get(1..9)
+                    .map_or(-1, |b| i64::from_be_bytes(b.try_into().unwrap()));
+                match body.first() {
+                    Some(68) if t >= 0 => {
+                        let r = ref_at(&body);
+                        let by = if body.len() >= 11 && r & 0x8000 != 0 {
+                            r & 0x7fff
+                        } else {
+                            0
+                        };
+                        say!(self, "ship {id} sunk by {by}");
+                        self.events.push(GameEvent::GroundDead { id, by });
+                    }
+                    Some(73) if t >= 0 => {
+                        say!(self, "ship {id} already sunk");
+                        self.events.push(GameEvent::GroundDead { id, by: 0 });
+                    }
+                    _ => {}
                 }
                 continue;
             }
@@ -769,6 +796,9 @@ impl Client {
 impl Link for Client {
     fn set_vehicles(&mut self, ids: &[u16]) {
         self.vehicle_ids = ids.iter().copied().collect();
+    }
+    fn set_ships(&mut self, ids: &[u16]) {
+        self.ship_ids = ids.iter().copied().collect();
     }
     fn bind_actors(&mut self, houses: Option<u16>) {
         self.houses_id = houses;
