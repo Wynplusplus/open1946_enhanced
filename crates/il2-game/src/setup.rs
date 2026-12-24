@@ -25,7 +25,7 @@ pub struct Setup {
     /// The simple page's common level 0–4, or `None` when set one by one (Custom).
     pub common: Option<u8>,
     /// Misc Settings (`GUISetupMisc`), by `MISC` order.
-    pub misc: [bool; 8],
+    pub misc: [bool; 9],
     /// Network (`GUISetupNet`): the connection's speed in bytes per second, and skin download.
     pub net_speed: u32,
     pub net_skins: bool,
@@ -51,7 +51,7 @@ pub const NET_SPEEDS: [(u32, &str, &str); 7] = [
 
 /// The Misc Settings switches: their `misc.*` label, file key, default, and page (0 General,
 /// 1 HUD).
-pub const MISC: [(&str, &str, bool, u8); 8] = [
+pub const MISC: [(&str, &str, bool, u8); 9] = [
     ("misc.Chatter", "chatter", true, 0),
     ("misc.SmallMapWPLabels", "map_wp_labels", true, 0),
     ("misc.SaveTrk", "save_tracks", true, 0),
@@ -60,6 +60,7 @@ pub const MISC: [(&str, &str, bool, u8); 8] = [
     ("misc.MissionInfoHud", "mission_info", true, 1),
     ("misc.KillInfoHud", "kill_info", true, 1),
     ("misc.LowInfoHud", "low_info", false, 1),
+    ("misc.ShowMorseAsText", "show_morse", false, 1),
 ];
 
 /// Indices into `Setup::misc`.
@@ -70,6 +71,8 @@ pub const HUD_LOG: usize = 4;
 pub const MISSION_INFO: usize = 5;
 pub const KILL_INFO: usize = 6;
 pub const LOW_INFO: usize = 7;
+/// `World.showMorseAsText`: the beacons' morse also as the training line.
+pub const SHOW_MORSE: usize = 8;
 
 /// The common levels' settings (`cCommon`).
 pub const COMMON: [[u8; 6]; 5] = [
@@ -273,7 +276,7 @@ mod tests {
             music_states: [true, false, true],
             video: [3, 1, 0, 2, 5, 0],
             common: None,
-            misc: [true, false, true, false, true, true, false, true],
+            misc: [true, false, true, false, true, true, false, true, true],
             net_speed: 3000,
             net_skins: false,
             icon_types: 1,

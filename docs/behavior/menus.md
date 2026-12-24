@@ -364,11 +364,11 @@ aligned at 32,96 (432 wide) with its switch at 520,120, a separator at 32,176 (5
 (General at 54, HUD at 118; the open page's lamp green), a separator at 320, the page's switches at x 368
 from y 54, 58 apart, labelled at 400, and Apply & Back (lamp 56,680, label 96,656). General: radio
 chatter, small waypoint labels on the map pad, track recording; HUD: subtitles, the control log, mission
-info, kill info and the low-info HUD (the control log in the lower right corner, 99.5 % across, 6 % up).
+info, kill info, the low-info HUD and Show Morse As Text (the control log in the lower right corner, 99.5 % across, 6 % up).
 They go to `setup.ini` `[misc]`. OpenIL2 acts on the waypoint labels, recording (flights from the
 menus are recorded unless it is off), subtitles (training), the control log and its low place, and kill info
 (the player's aircraft victories logged as "EnemyAircraftDestroyed", or "EnemyAircraftKillAssisted" when
-shared, as `ScoreCounter.enemyDestroyed`), radio chatter (docs/behavior/sound.md "Radio chatter")
+shared, as `ScoreCounter.enemyDestroyed`), radio chatter (docs/behavior/sound.md "Radio chatter"), the morse as text (docs/behavior/radio-navigation.md)
 and mission info (the control log's "PrimaryTargetComplete", "SecondaryTargetComplete",
 "SecretTargetComplete", "PrimaryTargetFailed", "SecondaryTargetFailed" as each target's outcome is
 settled: an attack, bridge or inspection target complete when met, failed when its time runs out first;

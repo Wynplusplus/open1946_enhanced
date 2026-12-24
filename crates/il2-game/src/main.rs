@@ -1793,6 +1793,8 @@ struct Game {
     /// Misc Settings' HUD Log and Kill Info.
     hud_log_on: bool,
     kill_info: bool,
+    /// Misc Settings' Show Morse As Text.
+    show_morse: bool,
     /// Misc Settings' Mission Info HUD, and when targets were last checked for it (s).
     mission_info: bool,
     mission_info_at: f64,
@@ -2564,6 +2566,10 @@ impl Game {
         self.hud.log_low = setup.misc[setup::LOW_INFO];
         self.hud_log_on = setup.misc[setup::HUD_LOG];
         self.kill_info = setup.misc[setup::KILL_INFO];
+        self.show_morse = setup.misc[setup::SHOW_MORSE];
+        self.audio.voice = setup.voice_volume();
+        self.music.settings = setup.music_settings();
+        self.music.apply(&mut self.audio);
         self.mission_info = setup.misc[setup::MISSION_INFO];
     }
 
@@ -8230,6 +8236,12 @@ impl Game {
         // The receiver's beacon tones and morse, heard in the cockpit.
         self.nav
             .play(&mut self.audio, &self.vfs, self.clock, cam.is_some());
+        // Misc Settings' Show Morse As Text (single play, or a server allowing it).
+        if let Some(t) = self.nav.morse_text.take() {
+            if self.show_morse {
+                self.subtitle = t;
+            }
+        }
         for (at, power) in std::mem::take(&mut self.combat.booms) {
             let name = if power >= 50.0 {
                 "explode.big"
@@ -11288,6 +11300,7 @@ fn main() {
         hud_log: menu::properties_vfs(&vfs, "i18n/hud_log", &menu::language()),
         hud_log_on: video_setup.misc[setup::HUD_LOG],
         kill_info: video_setup.misc[setup::KILL_INFO],
+        show_morse: video_setup.misc[setup::SHOW_MORSE],
         mission_info: video_setup.misc[setup::MISSION_INFO],
         mission_info_at: 0.0,
         orders_menu: None,

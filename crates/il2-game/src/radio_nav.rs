@@ -148,6 +148,62 @@ pub fn morse_file(c: char) -> Option<String> {
     Some(format!("Morse_{name}.wav"))
 }
 
+/// `getMorseString`: "Morse: " with the character and its dots (·) and dashes (—); none for
+/// the word space.
+pub fn morse_text(c: char) -> Option<String> {
+    const CODES: &[(char, &str)] = &[
+        ('A', ".-"),
+        ('B', "-..."),
+        ('C', "-.-."),
+        ('D', "-.."),
+        ('E', "."),
+        ('F', "..-."),
+        ('G', "--."),
+        ('H', "...."),
+        ('I', ".."),
+        ('J', ".---"),
+        ('K', "-.-"),
+        ('L', ".-.."),
+        ('M', "--"),
+        ('N', "-."),
+        ('O', "---"),
+        ('P', ".--."),
+        ('Q', "--.-"),
+        ('R', ".-."),
+        ('S', "..."),
+        ('T', "-"),
+        ('U', "..-"),
+        ('V', "...-"),
+        ('W', ".--"),
+        ('X', "-..-"),
+        ('Y', "-.--"),
+        ('Z', "--.."),
+        ('1', ".----"),
+        ('2', "..---"),
+        ('3', "...--"),
+        ('4', "....-"),
+        ('5', "....."),
+        ('6', "-...."),
+        ('7', "--..."),
+        ('8', "---.."),
+        ('9', "----."),
+        ('0', "-----"),
+        (',', "--..--"),
+        ('.', ".-.-.-"),
+        ('?', "..--.."),
+    ];
+    if c == '-' {
+        // The original's hyphen line names itself.
+        return Some("Morse: <hyphen>   — · · · · —".into());
+    }
+    let code = CODES.iter().find(|(k, _)| *k == c)?.1;
+    let signs: Vec<&str> = code
+        .chars()
+        .map(|s| if s == '.' { "·" } else { "—" })
+        .collect();
+    Some(format!("Morse: {c}  {}", signs.join(" ")))
+}
+
 /// The receiver: the tuned channel, the signal model's memory and this frame's readings.
 pub struct Radio {
     /// 0 for none, else the position in the side's beacon list plus one.
@@ -180,6 +236,10 @@ pub struct Radio {
     /// The station whose music the receiver asks for (`startListeningRadioStation`), and
     /// the music's loudness it sets (`CmdMusic.setCurrentVolume`).
     pub station_music: Option<String>,
+    /// `showMorseAsText`: the training line to show (`Some(Some)`) or clear (`Some(None)`)
+    /// this frame, and whether one is up.
+    pub morse_text: Option<Option<String>>,
+    morse_shown: bool,
     pub music_level: f32,
     statics: [f64; 2],
     yg_clear: bool,
@@ -211,6 +271,8 @@ impl Default for Radio {
             morse_level: 0.0,
             morse_until: 0.0,
             station_music: None,
+            morse_text: None,
+            morse_shown: false,
             music_level: 1.0,
             statics: [0.0; 2],
             yg_clear: true,
@@ -396,6 +458,17 @@ impl Radio {
                 let len =
                     morse_file(c).map_or(0.0, |f| audio.once_sample(vfs, &f, self.morse_level));
                 self.morse_until = clock + len.max(0.05);
+                // Each letter heard well enough (0.1) is shown with its dots and dashes.
+                if self.morse_level >= 0.1 {
+                    if let Some(t) = morse_text(c) {
+                        self.morse_text = Some(Some(t));
+                        self.morse_shown = true;
+                    }
+                }
+            } else if self.morse_shown {
+                // The sequence has ended.
+                self.morse_shown = false;
+                self.morse_text = Some(None);
             }
         }
     }
@@ -1094,6 +1167,14 @@ mod tests {
     }
 
     #[test]
+    fn morse_lines() {
+        assert_eq!(morse_text('A').unwrap(), "Morse: A  · —");
+        assert_eq!(morse_text('0').unwrap(), "Morse: 0  — — — — —");
+        assert_eq!(morse_text('?').unwrap(), "Morse: ?  · · — — · ·");
+        assert_eq!(morse_text(' '), None);
+    }
+
+    #[test]
     fn receiver_sounds() {
         let field = HeightField {
             width: 100,
@@ -1126,6 +1207,32 @@ mod tests {
         // At the top of a minute the identifier is keyed.
         r.update(&frame(60.2), &list, &[], &t);
         assert_eq!(r.morse.iter().collect::<String>(), "KX");
+        // Each letter is shown as it starts, and the line is cleared at the end.
+        let mut a = crate::audio::Audio::offline();
+        let vfs = std::env::var("IL2_ROOT")
+            .ok()
+            .and_then(|r| il2_vfs::Vfs::open_install(r).ok());
+        if let Some(vfs) = &vfs {
+            let level = r.morse_level;
+            r.morse_level = 0.5;
+            let mut shown = Vec::new();
+            for i in 0..40 {
+                r.play(&mut a, vfs, 61.0 + i as f64 * 0.1, true);
+                if let Some(t) = r.morse_text.take() {
+                    shown.push(t);
+                }
+            }
+            assert_eq!(
+                shown,
+                [
+                    Some("Morse: K  — · —".to_owned()),
+                    Some("Morse: X  — · · —".to_owned()),
+                    None
+                ]
+            );
+            r.morse_level = level;
+        }
+        r.morse = "KX".chars().collect();
         // Otherwise the carrier sounds.
         r.morse.clear();
         r.update(&frame(70.0), &list, &[], &t);

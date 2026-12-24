@@ -164,6 +164,11 @@ keeps the original's default music volume of 8. Tuning stops every sound below
   - In the first half second of every minute, when no identifier is already playing, the
     beacon's identifier is keyed in morse, one `Morse_<letter>` sample after another, at
     `v × loudness × 0.75`.
+  - **Show Morse As Text** (Misc Settings, `showMorseAsText`, off by default): each letter
+    played at 0.1 or louder is also shown as the training line, as "Morse: K  — · —" (the
+    character, two spaces, its dots `·` and dashes `—` with spaces between). The line is
+    cleared when the identifier has been keyed. A multiplayer server may forbid it
+    (`allowMorseAsText`).
   - Otherwise the carrier (`BeaconCarrier`) plays at 0.85 × `level`, with `BeaconStatic` at
     `(0.3 − level) × 3.333`. Here `level = v × loudness × 0.75 − rnd × range`.
 - **Station:** two static loops (`RadioStatic`, `RadioStatic2`) drift in level by 0.1 steps
@@ -187,7 +192,7 @@ keeps the original's default music volume of 8. Tuning stops every sound below
   - **Elsewhere:** the static stops.
 
 ## Not in OpenIL2 yet
-- Station music, and showing morse as text (`showMorseAsText`).
+- A server's `allowMorseAsText` (OpenIL2 shows the morse in multiplayer too).
 - Hayrake carrier beacons.
 - Lightning's interference.
 - Dead beacons: OpenIL2 doesn't place the beacon objects in the world, so they never die.
