@@ -1615,6 +1615,89 @@ struct PacRandomCtx<'a> {
     intensity: u8,
     blue_no_chutes: bool,
     ai: u8,
+    /// Per side, the seaplane class of the operation's `Hr` flight (Hydro flights).
+    seaplane: &'a [Option<(String, Option<String>)>; 2],
+    /// Per side, the forces files' route marks: seaplane routes (take-off, landing) and
+    /// patrol lines (two points).
+    sea_routes: &'a [Vec<((f64, f64), (f64, f64))>; 2],
+    patrols: &'a [Vec<((f64, f64), (f64, f64))>; 2],
+}
+
+/// The route marks in a side's forces file (`<files>Red.mis`, `<files>Blue.mis`): each wing's
+/// first two waypoints. A take-off followed by a landing within 10 km is a seaplane route;
+/// any other pair a patrol line. A mark belongs to the side holding the nearest town.
+pub fn route_marks(
+    texts: &[String],
+    fronts: &[(usize, (f64, f64))],
+) -> (
+    [Vec<((f64, f64), (f64, f64))>; 2],
+    [Vec<((f64, f64), (f64, f64))>; 2],
+) {
+    let mut sea: [Vec<((f64, f64), (f64, f64))>; 2] = Default::default();
+    let mut patrol: [Vec<((f64, f64), (f64, f64))>; 2] = Default::default();
+    for text in texts {
+        let mut lines = text.lines().map(str::trim);
+        while let Some(l) = lines.next() {
+            if !(l.starts_with('[') && l.ends_with("_Way]")) {
+                continue;
+            }
+            let pt = |l: Option<&str>| -> Option<(String, (f64, f64))> {
+                let f: Vec<&str> = l?.split_whitespace().collect();
+                Some((
+                    f.first()?.to_string(),
+                    (f.get(1)?.parse().ok()?, f.get(2)?.parse().ok()?),
+                ))
+            };
+            let (Some(a), Some(b)) = (pt(lines.next()), pt(lines.next())) else {
+                continue;
+            };
+            let side = fronts
+                .iter()
+                .min_by(|x, y| dist(x.1, a.1).total_cmp(&dist(y.1, a.1)))
+                .map_or(0, |f| f.0.min(1));
+            if a.0 == "TAKEOFF" && b.0 == "LANDING" && dist(a.1, b.1) < 10_000.0 {
+                sea[side].push((a.1, b.1));
+            } else if a.0 != "TAKEOFF" || b.0 != "LANDING" {
+                patrol[side].push((a.1, b.1));
+            }
+        }
+    }
+    (sea, patrol)
+}
+
+/// The Hydro route (`docs/behavior/campaign.md`): air start `far` + 1 km for each Hydro
+/// flight before from the player's start `p`, on the bearing from `p` to the landing point
+/// turned at random; then `p`, the seaplane route's take-off and its landing.
+fn hydro_route(
+    route: ((f64, f64), (f64, f64)),
+    p: (f64, f64),
+    far: f64,
+    before: usize,
+    rng: &mut Rng,
+) -> Vec<(f64, f64)> {
+    let (a, b) = route;
+    let v = turned((b.0 - p.0, b.1 - p.1), rng.below(360) as f64 - 180.0);
+    let len = if far >= 15_000.0 {
+        before as f64 * 1000.0 + far
+    } else {
+        ((before * 5 + 75) * 200) as f64
+    };
+    let s = scaled(v, len);
+    vec![(p.0 + s.0, p.1 + s.1), p, a, b]
+}
+
+/// The anti-submarine bomber's route: from patrol point `x`, a point 10 km short of the
+/// destination `d` (or halfway when nearer than 15 km), `d` (attacked), patrol point `y`, and
+/// on 100 km beyond `y` away from `d`.
+fn patrol_route(x: (f64, f64), y: (f64, f64), d: (f64, f64)) -> Vec<(f64, f64)> {
+    let near = if dist(x, d) >= 15_000.0 {
+        let s = scaled((d.0 - x.0, d.1 - x.1), 10_000.0);
+        (d.0 - s.0, d.1 - s.1)
+    } else {
+        ((x.0 + d.0) * 0.5, (x.1 + d.1) * 0.5)
+    };
+    let on = scaled((y.0 - d.0, y.1 - d.1), 100_000.0);
+    vec![x, near, d, y, (y.0 + on.0, y.1 + on.1)]
 }
 
 /// DGen's Pacific random flights (`docs/behavior/campaign.md`, "Pacific random flights").
@@ -1634,6 +1717,7 @@ fn pacific_random_flights(wings: &mut Vec<(String, String)>, rng: &mut Rng, c: &
     };
     let mut serial = 0;
     let mut airfield_flights = 0;
+    let mut hydro = 0;
     for _ in 0..20 {
         if wings.len() >= total {
             break;
@@ -1679,7 +1763,16 @@ fn pacific_random_flights(wings: &mut Vec<(String, String)>, rng: &mut Rng, c: &
         let mut kind = rng.below(8);
         let plan: Option<Plan> = loop {
             match kind {
-                0 => kind = 1, // No seaplane routes.
+                0 => match (&c.seaplane[side], c.sea_routes[side].is_empty()) {
+                    (Some(cl), false) => {
+                        let r = c.sea_routes[side][rng.below(c.sea_routes[side].len())];
+                        let pts = hydro_route(r, c.player_from, 40_000.0, hydro, rng);
+                        hydro += 1;
+                        let h = (c.perf)(&cl.0).1 + 300.0 * (hydro - 1) as f64;
+                        break Some((cl, 1, pts, Some(1), Some(h), false, None));
+                    }
+                    _ => kind = 1,
+                },
                 1 => match (carrier, cv_f) {
                     (None, _) => kind = 3,
                     (_, None) => kind = 2,
@@ -1692,7 +1785,7 @@ fn pacific_random_flights(wings: &mut Vec<(String, String)>, rng: &mut Rng, c: &
                     _ => kind = 3,
                 },
                 3 => match (c.field[side], af_f) {
-                    (None, _) => kind = 5, // No anti-submarine routes.
+                    (None, _) => kind = 8,
                     (_, None) => kind = 4,
                     (Some(f), Some(cl)) => {
                         break Some(field_route(f, d, cl, 2, false, airfield_flights));
@@ -1702,7 +1795,15 @@ fn pacific_random_flights(wings: &mut Vec<(String, String)>, rng: &mut Rng, c: &
                     (Some(f), Some(cl)) if found => {
                         break Some(field_route(f, d, cl, 3, true, airfield_flights));
                     }
-                    _ => kind = 5, // No anti-submarine routes.
+                    _ => kind = 8,
+                },
+                // The anti-submarine bomber.
+                8 => match (af_b, c.patrols[side].is_empty()) {
+                    (Some(cl), false) => {
+                        let (x, y) = c.patrols[side][rng.below(c.patrols[side].len())];
+                        break Some((cl, 3, patrol_route(x, y, d), Some(2), None, false, None));
+                    }
+                    _ => kind = 5,
                 },
                 5 => match (carrier, cv_b) {
                     (None, _) => kind = 7,
@@ -2667,6 +2768,14 @@ pub fn generate(
             .unwrap_or_else(|| home(side))
     };
     let mut op_classes: [[Option<(String, Option<String>)>; 4]; 2] = Default::default();
+    // The seaplane class of each side's `Hr` flight (for the Hydro random flights).
+    let mut op_seaplane: [Option<(String, Option<String>)>; 2] = Default::default();
+    let class_roles = dgen_roles(w.root);
+    let is_seaplane = |c: &str| {
+        class_roles
+            .get(&c.trim_start_matches("air.").to_ascii_lowercase())
+            .is_some_and(|r| r.iter().any(|r| r == "HyRecon" || r == "Hydroplane"))
+    };
     // Every carrier of each side, with a later point of its route.
     let carrier_list: [Vec<(String, (f64, f64), (f64, f64))>; 2] = [0, 1].map(|side| {
         forces[side]
@@ -2738,11 +2847,20 @@ pub fn generate(
                         p.1 == !wants_bombs || pools[side].iter().all(|q| q.1 != !wants_bombs)
                     })
                     .collect();
+                // A seaplane recon flight (`Hr`) takes a seaplane when the side has one.
+                let sea: Vec<&(String, bool, Option<String>)> = pools[side]
+                    .iter()
+                    .filter(|p| f.role.contains('H') && is_seaplane(&p.0))
+                    .collect();
+                let pool = if sea.is_empty() { pool } else { sea };
                 let Some(p) = pool.get(rng.below(pool.len())) else {
                     continue;
                 };
                 (p.0.clone(), p.2.clone().filter(|_| wants_bombs))
             };
+            if f.role.contains('H') {
+                op_seaplane[side] = Some((plane.clone(), loadout.clone()));
+            }
             // The random flights reuse the side's classes (land or carrier, fighter or bomber).
             op_classes[side][usize::from(deck.is_some()) * 2 + usize::from(wants_bombs)] =
                 Some((plane.clone(), loadout.clone()));
@@ -2888,6 +3006,21 @@ pub fn generate(
             opts.campaign_ai,
         );
     } else if pacific {
+        // The forces files' route marks, each the side's holding the nearest town.
+        let fronts: Vec<(usize, (f64, f64))> = t
+            .towns
+            .iter()
+            .zip(&owners)
+            .filter_map(|((_, n), a)| Some(((*a as usize).max(1) - 1, *towns.get(n)?)))
+            .collect();
+        let texts: Vec<String> = ["Red", "Blue"]
+            .iter()
+            .filter_map(|k| {
+                std::fs::read(w.root.join("DGen").join(format!("{}{k}.mis", t.files))).ok()
+            })
+            .map(|d| latin1(&d))
+            .collect();
+        let (sea_routes, patrols) = route_marks(&texts, &fronts);
         let mut statics: [Vec<(String, (f64, f64))>; 2] = [Vec::new(), Vec::new()];
         for (side, s) in &kept_statics {
             let f: Vec<&str> = s.split_whitespace().collect();
@@ -2919,6 +3052,9 @@ pub fn generate(
                 intensity: opts.air_intensity,
                 blue_no_chutes: no_chutes(1, date, &opts),
                 ai: opts.campaign_ai,
+                seaplane: &op_seaplane,
+                sea_routes: &sea_routes,
+                patrols: &patrols,
             },
         );
     } else {
@@ -3418,6 +3554,23 @@ mod tests {
     }
 
     #[test]
+    fn route_marks_and_their_routes() {
+        let text = "[a_Way]\n  TAKEOFF 0 0 0 0\n  LANDING 5000 0 0 0\n[b_Way]\n  NORMFLY 100000 0 500 300\n  NORMFLY 120000 0 500 300\n[c_Way]\n  TAKEOFF 0 0 0 0\n  LANDING 50000 0 0 0\n".to_string();
+        let fronts = [(0, (0.0, 1.0)), (1, (110_000.0, 1.0))];
+        let (sea, patrol) = super::route_marks(&[text], &fronts);
+        assert_eq!(sea[0], vec![((0.0, 0.0), (5000.0, 0.0))]);
+        assert!(sea[1].is_empty());
+        assert_eq!(patrol[1], vec![((100_000.0, 0.0), (120_000.0, 0.0))]);
+        assert!(patrol[0].is_empty());
+        let r = super::hydro_route(sea[0][0], (0.0, -60_000.0), 40_000.0, 2, &mut Rng(9));
+        assert_eq!(r.len(), 4);
+        assert!((dist(r[0], r[1]) - 42_000.0).abs() < 1.0);
+        let p = super::patrol_route((0.0, 0.0), (0.0, 50_000.0), (30_000.0, 0.0));
+        assert_eq!(p[1], (20_000.0, 0.0));
+        assert!((p[4].1 - (50_000.0 + 100_000.0 * 50_000.0 / 58_309.5)).abs() < 5.0);
+    }
+
+    #[test]
     fn hawaii_flight_lands_at_red_field() {
         let planes = vec![(10, "B_17D".to_string()), (100, "A6M2_21".to_string())];
         let heavy = |c: &str| (c == "B_17D").then_some((450.0, 6000.0));
@@ -3616,6 +3769,9 @@ mod tests {
             intensity: 1,
             blue_no_chutes: false,
             ai: 1,
+            seaplane: &[None, None],
+            sea_routes: &Default::default(),
+            patrols: &Default::default(),
         };
         for seed in 1..30 {
             let mut wings = vec![("r0100".to_string(), "[r0100]\n  Planes 4\n".to_string())];

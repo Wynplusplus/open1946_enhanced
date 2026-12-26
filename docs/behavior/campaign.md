@@ -476,8 +476,29 @@ The kind is drawn from 0 to 7. When it is not possible, the next one in the chai
 | 6 | CV interceptor | carrier, carrier fighter | 2 | 7 |
 | 7 | AF interceptor | airfield, land fighter | 1 | none |
 
-The airfield is the side's airfield in this sortie. OpenIL2 has no seaplane routes and no
-anti-submarine routes, so Hydro and the a/s bomber are never possible.
+The airfield is the side's airfield in this sortie.
+
+**Route marks.** The forces files (`<files>Red.mis`, `<files>Blue.mis`) hold wings that only
+mark routes. Of each such wing DGen reads the first two waypoints: a take-off followed by a
+landing less than 10 km away is a seaplane route; any other pair (a take-off without such a
+landing excepted) is an anti-submarine patrol line. A mark belongs to the side that holds the
+nearest front point; OpenIL2 takes the nearest town and its holder on the sortie's date.
+
+**The seaplane class** is the class of the operation's seaplane recon flight (`Hr`) of that
+side; without one, Hydro is not possible. OpenIL2 gives an `Hr` flight a class with the DGen
+role `HyRecon` or `Hydroplane` when the side has one.
+
+- **Hydro:** one seaplane and a seaplane route of the side drawn at random. The direction is
+  from the player's start P towards the route's landing point, turned by a random angle (−180°
+  to 179°). The flight starts in the air 40 km plus 1 km for every Hydro flight before it from
+  P in that direction, flies over P (the route's special point), on to the route's take-off
+  point, and lands at its landing point. Height: the class's height plus 300 m for every Hydro
+  flight before it.
+- **a/s bomber:** three aircraft of the land bomber class and a patrol line of the side drawn at
+  random, from its first point X to its second Y. The flight starts in the air at X, flies a
+  point 10 km short of the destination D on the way from X (halfway when X is less than 15 km
+  from D), attacks D, flies to Y and on 100 km beyond Y away from D. DGen bends the leg from D
+  to Y around threats in 5 km steps; OpenIL2 flies it straight.
 
 Routes (distances in metres; "dir" a unit vector):
 
