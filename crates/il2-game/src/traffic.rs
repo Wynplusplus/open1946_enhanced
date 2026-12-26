@@ -104,6 +104,8 @@ pub struct AiPlane {
     /// positions it has.
     stormovik: bool,
     bomber: bool,
+    /// A transport (`TypeTransport`).
+    transport: bool,
     gunners: usize,
     /// The ground target this pilot attacks (`target_ground`), by object name: it stays
     /// after the flight's waypoint moves on.
@@ -634,6 +636,7 @@ impl Traffic {
                         .collect(),
                     stormovik: a.stormovik,
                     bomber: a.bomber,
+                    transport: a.transport,
                     gunners: a.turret_arcs.as_ref().map_or(0, |t| t.len()),
                     ground_unit: None,
                     // A delayed wing waits off the map (`Mission.loadWings`: not the player's).
@@ -825,6 +828,7 @@ impl Traffic {
                 engines_pos: Vec::new(),
                 stormovik: false,
                 bomber: false,
+                transport: false,
                 gunners: 0,
                 ground_unit: None,
                 removed: false,
@@ -2327,6 +2331,11 @@ impl Traffic {
         use crate::maneuver::*;
         let ok = |id: Option<usize>| id.and_then(|i| others.iter().find(|o| o.id == i && o.ok));
         let hp = &self.planes[h];
+        // A transport has nothing to cover with.
+        if hp.transport {
+            self.cover_calls.push((h, r, 0));
+            return false;
+        }
         if let Some(hd) = ok(hp.man.danger) {
             let on_me = hd.id >= 1
                 && self
@@ -2343,7 +2352,9 @@ impl Traffic {
             }
         }
         let rp = &self.planes[r];
-        if let Some(rd) = ok(rp.man.danger).filter(|d| (d.pos - rp.sim.pos).length() <= 3000.0) {
+        if let Some(rd) =
+            ok(rp.man.danger).filter(|d| !d.transport && (d.pos - rp.sim.pos).length() <= 3000.0)
+        {
             let id = rd.id;
             let hp = &mut self.planes[h];
             hp.man.set_task(TASK_ATTACK_AIR);
@@ -2785,6 +2796,7 @@ impl Traffic {
                 crew: 1,
                 stormovik: false,
                 bomber: false,
+                transport: false,
                 bombs_out: false,
                 danger: self.player_danger.0,
                 danger_aggr: self.player_danger.1,
@@ -2818,6 +2830,7 @@ impl Traffic {
                 crew: p.sim.systems.crew.len(),
                 stormovik: p.stormovik,
                 bomber: p.bomber,
+                transport: p.transport,
                 bombs_out: p.man.bombs_out,
                 danger: p.man.danger,
                 danger_aggr: p.man.danger_aggressiveness,
@@ -5276,6 +5289,7 @@ mod defend_tests {
             crew: 1,
             stormovik,
             bomber: false,
+            transport: false,
             bombs_out: false,
             danger: None,
             danger_aggr: 0.0,

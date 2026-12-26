@@ -130,6 +130,8 @@ pub struct AircraftAssets {
     pub stormovik: bool,
     /// The class implements `TypeBomber`.
     pub bomber: bool,
+    /// The class implements `TypeTransport`.
+    pub transport: bool,
     /// What steers its course autopilot, if it has one (`TypeHasNorden`, `TypePatinAutopilot`),
     /// and whether it has a Patin unit (`AUX1` keys turn its course) or a sight that turns the
     /// autopilot (`TypeBomberAPBombSight`).
@@ -444,6 +446,7 @@ pub fn load_aircraft_look(
         toughness: [0.01; 44],
         fighter: false,
         stormovik: false,
+        transport: false,
         bomber: false,
         course: Course::None,
         patin: false,
@@ -692,6 +695,10 @@ pub fn load_aircraft_look(
             .iter()
             .any(|i| i == "TypeStormovik"),
         bomber: classes.interfaces(class).iter().any(|i| i == "TypeBomber"),
+        transport: classes
+            .interfaces(class)
+            .iter()
+            .any(|i| i == "TypeTransport"),
         course: Course::of(&classes, class),
         patin: classes
             .interfaces(class)

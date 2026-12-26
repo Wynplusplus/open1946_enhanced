@@ -153,6 +153,8 @@ pub struct Other {
     pub crew: usize,
     pub stormovik: bool,
     pub bomber: bool,
+    /// A transport (`TypeTransport`).
+    pub transport: bool,
     /// Releasing bombs (wingmen follow the leader's release).
     pub bombs_out: bool,
     /// Who threatens it and how much (`danger`, `getDangerAggressiveness`).

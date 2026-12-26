@@ -887,8 +887,9 @@ and when that one declines the wingman's wingman, or with none at skill 2+ the n
 AI fighter within 8 km; a pilot not leading asks that fighter at skill 2+. The pilot asked
 declines when an enemy fighter (not an attack aircraft or bomber) is on it within
 600 + 200 × skill m; otherwise it goes for the asking pilot's attacker (within 3 km of that
-pilot) with task attack and maneuver `ATTACK`, or finds the pilot clear. (The original also
-declines for transports; OpenIL2 does not mark transports.)
+pilot) with task attack and maneuver `ATTACK`, or finds the pilot clear. A transport
+(`TypeTransport`) asked always declines, and an attacker that is a transport is not chased (the
+pilot is found clear).
 
 A wingman already covering is left to it (`COVER`, 74, 76, or the catch-up 53 while its task
 is defending); 53 met in formation flying does not count.
