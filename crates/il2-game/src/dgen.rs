@@ -1707,7 +1707,7 @@ pub fn route_marks(
 }
 
 /// The Hydro route (`docs/behavior/campaign.md`): air start `far` + 1 km for each Hydro
-/// flight before from the player's start `p`, on the bearing from `p` to the landing point
+/// flight before from the operation's target `p`, on the bearing from `p` to the landing point
 /// turned at random; then `p`, the seaplane route's take-off and its landing.
 fn hydro_route(
     route: ((f64, f64), (f64, f64)),
@@ -1807,7 +1807,7 @@ fn pacific_random_flights(wings: &mut Vec<(String, String)>, rng: &mut Rng, c: &
                 0 => match (&c.seaplane[side], c.sea_routes[side].is_empty()) {
                     (Some(cl), false) => {
                         let r = c.sea_routes[side][rng.below(c.sea_routes[side].len())];
-                        let pts = hydro_route(r, c.player_from, 40_000.0, hydro, rng);
+                        let pts = hydro_route(r, c.target, 40_000.0, hydro, rng);
                         hydro += 1;
                         let h = (c.perf)(&cl.0).1 + 300.0 * (hydro - 1) as f64;
                         break Some((cl, 1, pts, Some(1), Some(h), false, None));

@@ -497,9 +497,9 @@ side; without one, Hydro is not possible. OpenIL2 gives an `Hr` flight a class w
 role `HyRecon` or `Hydroplane` when the side has one.
 
 - **Hydro:** one seaplane and a seaplane route of the side drawn at random. The direction is
-  from the player's start P towards the route's landing point, turned by a random angle (−180°
-  to 179°). The flight starts in the air 40 km plus 1 km for every Hydro flight before it from
-  P in that direction, flies over P (the route's special point), on to the route's take-off
+  from the operation's target P towards the route's landing point, turned by a random angle
+  (−180° to 179°). The flight starts in the air 40 km plus 1 km for every Hydro flight before it
+  from P in that direction, flies over P (the route's special point), on to the route's take-off
   point, and lands at its landing point. Height: the class's height plus 300 m for every Hydro
   flight before it.
 - **a/s bomber:** three aircraft of the land bomber class and a patrol line of the side drawn at
