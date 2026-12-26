@@ -624,8 +624,11 @@ of the approach point on the way back). A step within 5 km of an area of the oth
 and marches on, at most twice per leg. When the last such point (or the start) is still over
 20 km from the end, a point 10 km short of the end follows.
 
-DGen's way back also comes in along the runway, turning at most 120° per 5 km; OpenIL2 flies to
-the approach point behind the runway's start. DGen takes the airfield's runway
+The way back comes in along the runway: built backwards from the approach point, heading away
+from the runway (opposite to its heading), while the target lies more than 120° off, the heading
+turns 120° towards it and a point follows 5 km on. The flight goes around threats from the target
+to the last of these points (within 10 km), then flies them in reverse to the approach point and
+lands. DGen takes the airfield's runway
 points from its own airfield data; OpenIL2 uses the map's runway at the airfield (its take-off
 spot and heading).
 DGen also has routes for flights without a base (a patrol line, as the anti-submarine bomber)

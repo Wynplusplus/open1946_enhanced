@@ -2135,7 +2135,12 @@ fn op_route(s: &OpShape, rng: &mut Rng) -> (Vec<(f64, f64)>, Option<usize>, Opti
     let at = pts.len();
     pts.push(t);
     let a = (h.0 + back.0, h.1 + back.1);
-    pts.extend(around(t, a, 10_000.0, rng));
+    // The way in, built backwards from the approach point: away from the runway, turning
+    // towards the target in 5 km steps; the flight comes around threats to its end.
+    let inbound = turn_steps(a, s.heading + std::f64::consts::PI, t, 5000.0);
+    let join = inbound.last().copied().unwrap_or(a);
+    pts.extend(around(t, join, 10_000.0, rng));
+    pts.extend(inbound.iter().rev().copied());
     pts.push(a);
     pts.push(h);
     (pts, s.bombs.then_some(at), height, true)
@@ -2254,6 +2259,11 @@ fn around_threats(
 /// DGen's way out of an airfield: from `at`, heading `heading` (radians), while the target lies
 /// more than 120° off the heading, the heading turns 120° towards it and the flight flies 4 km.
 fn turn_towards(at: (f64, f64), heading: f64, t: (f64, f64)) -> Vec<(f64, f64)> {
+    turn_steps(at, heading, t, 4000.0)
+}
+
+/// `turn_towards` with steps of `step` metres.
+fn turn_steps(at: (f64, f64), heading: f64, t: (f64, f64), step: f64) -> Vec<(f64, f64)> {
     let mut out = Vec::new();
     let (mut p, mut d) = (at, (heading.cos(), heading.sin()));
     let angle = |a: (f64, f64), b: (f64, f64)| {
@@ -2264,7 +2274,7 @@ fn turn_towards(at: (f64, f64), heading: f64, t: (f64, f64)) -> Vec<(f64, f64)> 
         let (l, r) = (turned(d, 120.0), turned(d, -120.0));
         let to = (t.0 - p.0, t.1 - p.1);
         d = if angle(r, to) <= angle(l, to) { r } else { l };
-        p = (p.0 + 4000.0 * d.0, p.1 + 4000.0 * d.1);
+        p = (p.0 + step * d.0, p.1 + step * d.1);
         out.push(p);
     }
     out
