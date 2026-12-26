@@ -369,8 +369,8 @@ DGen does not write all the theater's columns into the mission, only:
 - columns whose name has `_ChiefS`;
 - at most six columns whose route ends within 2.5 km of their side's airfield in the sortie.
 
-DGen checks both of each side's airfields there; OpenIL2 the one the side flies from. With a
-high object density DGen lifts the limit of six (not ported). In the Pacific DGen also keeps the
+DGen checks both of each side's airfields there; OpenIL2 the one the side flies from. With
+`GroundIntensity` High there is no limit. In the Pacific DGen also keeps the
 columns of landing areas near the route (not ported).
 
 ### Statics in the mission

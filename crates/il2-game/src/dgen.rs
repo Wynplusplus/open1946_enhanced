@@ -2902,7 +2902,7 @@ pub fn generate(
             let keep = referenced
                 || name.contains("_ChiefS")
                 || near_target
-                || near_field && near_count < 6 && {
+                || near_field && (near_count < 6 || opts.ground_intensity == 2) && {
                     near_count += 1;
                     true
                 };
