@@ -932,6 +932,8 @@ pub struct Menu {
     net_wings: Vec<String>,
     net_wing: usize,
     net_focus: Option<u8>,
+    /// The Input page's mouse sensitivity as typed (`None` when not being edited).
+    mouse_edit: Option<String>,
     /// Multiplay: the password (to join with, or to host with), the server's name and its
     /// player limit (2–32).
     net_password: String,
@@ -1111,6 +1113,7 @@ impl Menu {
             net_wings: Vec::new(),
             net_wing: 0,
             net_focus: None,
+            mouse_edit: None,
             net_password: String::new(),
             net_search: None,
             net_lobby: None,

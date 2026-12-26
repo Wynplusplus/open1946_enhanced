@@ -1906,6 +1906,8 @@ struct Game {
     padlock_forward: bool,
     cockpit_hidden: bool,
     muted: bool,
+    /// The Setup's mouse sensitivity factor (`Setup::mouse_factor`).
+    mouse_sens: f64,
     /// The cockpit view's horizontal field of view, degrees (`Main3D.FOVX`).
     fov: f32,
     /// What the aircraft icons show (`iconTypes`, 0–3).
@@ -2600,6 +2602,7 @@ impl Game {
         let setup = setup::Setup::load(&menu::data_dir());
         self.audio.volume = setup.volume();
         self.audio.set_max_voices(setup.max_voices());
+        self.mouse_sens = setup.mouse_factor();
         // Misc Settings changed in flight take effect at once.
         self.radio.on = setup.misc[0];
         self.map_pad.wp_labels = setup.misc[setup::MAP_WP_LABELS];
@@ -9134,7 +9137,7 @@ impl ApplicationHandler for Game {
             // At a gun the mouse turns the turret (`HookGunner.mouseMove`), as the cockpit's
             // code allows.
             if self.station > 0 && self.focused && self.orbit.is_none() && self.in_cockpit {
-                let k = 0.1;
+                let k = 0.1 * self.mouse_sens;
                 let n = self.station - 1;
                 let (y, t) = self.station_aim[n];
                 let (info, cp) = &mut self.assets.stations[n];
@@ -9153,7 +9156,7 @@ impl ApplicationHandler for Game {
             }
             if self.mouse_aim && self.focused && self.orbit.is_none() {
                 // Finer when zoomed in.
-                let k = 0.0022 * (self.aim_dist / 18.0).clamp(0.6, 1.5);
+                let k = 0.0022 * (self.aim_dist / 18.0).clamp(0.6, 1.5) * self.mouse_sens;
                 match self.free_look.as_mut() {
                     Some(f) => f.turn(dx * k, dy * k),
                     None => self.aim.turn(dx * k, dy * k),
@@ -11751,6 +11754,7 @@ fn run(
         padlock_forward: false,
         cockpit_hidden: false,
         muted: false,
+        mouse_sens: setup::Setup::load(&menu::data_dir()).mouse_factor(),
         fov: 90.0,
         fly_cam: None,
         ord_view: false,

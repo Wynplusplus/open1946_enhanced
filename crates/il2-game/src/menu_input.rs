@@ -1,7 +1,7 @@
 //! The Setup's Input page (`GUISetupInput`, docs/behavior/menus.md "Input"): each stick
 //! control's response curve, dead band, filtering and mode, saved to the pilot's `input.ini`.
 
-use super::{Menu, Screen};
+use super::{data_dir, Menu, Screen};
 use crate::curves::{Curves, AXES};
 use winit::keyboard::KeyCode;
 
@@ -164,6 +164,32 @@ impl Menu {
             c.mode = if c.mode == 0 { 1 } else { 0 };
         }
         self.curves.0[axis] = c;
+        // Mouse sensitivity, 0.1–10 (`setupIn.MouseSensitivity`).
+        let t = self.s("setupIn.MouseSensitivity", "Mouse Sensitivity");
+        let (lx, ly) = at(416.0, 520.0);
+        self.label(lx, ly, x1024(336.0), y1024(32.0), 2, &t, gray);
+        let shown = format!("{:.1}", self.setup.mouse_sens as f32 / 10.0);
+        let mut text = self.mouse_edit.clone().unwrap_or(shown);
+        let (fx, fy) = at(768.0, 520.0);
+        let fh = 1.7 * lh;
+        let was = self.net_focus == Some(40);
+        self.text_field(40, fx, fy, x1024(96.0), fh, &mut text, false);
+        text.retain(|ch| ch.is_ascii_digit() || ch == '.');
+        let now = self.net_focus == Some(40);
+        let done = was && (!now || self.keys.contains(&KeyCode::Enter));
+        if done || (was && back_pressed(self)) {
+            let v = text.parse::<f32>().unwrap_or(1.0).clamp(0.1, 10.0);
+            let mut st = self.setup;
+            st.mouse_sens = (v * 10.0).round() as u8;
+            if st != self.setup {
+                self.setup = st;
+                st.save(&data_dir());
+            }
+            self.mouse_edit = None;
+            self.net_focus = None;
+        } else {
+            self.mouse_edit = now.then_some(text);
+        }
         // Back saves; Default resets every control.
         for (k, d, x, y, wd) in [
             ("setupIn.Back", "Back", 96.0, 608.0, 128.0),
@@ -197,4 +223,9 @@ impl Menu {
         }
         let _ = AXES;
     }
+}
+
+/// Whether Back or Escape is being pressed this frame (ends an edit too).
+fn back_pressed(m: &super::Menu) -> bool {
+    m.keys.contains(&KeyCode::Escape)
 }

@@ -25,6 +25,8 @@ pub struct Setup {
     pub audio: [u8; 4],
     pub audio_hardware: bool,
     pub reverse_stereo: bool,
+    /// Mouse sensitivity (`GUISetupInput`, `[rts_mouse]`) in tenths, 1–100 (0.1–10).
+    pub mouse_sens: u8,
     /// Video Options (`GUISetup3D1`): visibility 0–3, object lighting 0–2, object detail 0–3,
     /// land lighting 0–3, land detail 0–5, sky 0–2.
     pub video: [u8; 6],
@@ -107,6 +109,7 @@ impl Default for Setup {
             audio: [1, 0, 1, 0],
             audio_hardware: false,
             reverse_stereo: true,
+            mouse_sens: 10,
             video: COMMON[2],
             common: Some(2),
             misc: MISC.map(|m| m.2),
@@ -161,6 +164,7 @@ impl Setup {
                 "speakers" => s.audio[3] = v.min(4) as u8,
                 "hardware" => s.audio_hardware = v != 0,
                 "reverse_stereo" => s.reverse_stereo = v != 0,
+                "mouse_sens" => s.mouse_sens = v.clamp(1, 100) as u8,
                 "common" => s.common = (v < 5).then_some(v as u8),
                 "net_speed" => s.net_speed = v.clamp(900, 200_000),
                 "net_skins" => s.net_skins = v != 0,
@@ -189,7 +193,7 @@ impl Setup {
         let _ = std::fs::write(
             dir.join("setup.ini"),
             format!(
-                "[window]\nfull {}\nwidth {}\nheight {}\n[sound]\nmaster {}\nobjects {}\nmusic {}\nvoice {}\nmusic_play {}\nmusic_takeoff {}\nmusic_inflight {}\nmusic_crash {}\nsound_engine {}\nchannels {}\nsampling_rate {}\nspeakers {}\nhardware {}\nreverse_stereo {}\n[render]\ncommon {}\n{}",
+                "[window]\nfull {}\nwidth {}\nheight {}\n[sound]\nmaster {}\nobjects {}\nmusic {}\nvoice {}\nmusic_play {}\nmusic_takeoff {}\nmusic_inflight {}\nmusic_crash {}\nsound_engine {}\nchannels {}\nsampling_rate {}\nspeakers {}\nhardware {}\nreverse_stereo {}\nmouse_sens {}\n[render]\ncommon {}\n{}",
                 self.full as u8,
                 self.width,
                 self.height,
@@ -207,6 +211,7 @@ impl Setup {
                 self.audio[3],
                 self.audio_hardware as u8,
                 self.reverse_stereo as u8,
+                self.mouse_sens,
                 self.common.map_or(9, u32::from),
                 self.video
                     .iter()
@@ -279,6 +284,11 @@ impl Setup {
         [32, 8, 16, 32][self.audio[1] as usize % 4]
     }
 
+    /// The mouse's sensitivity factor.
+    pub fn mouse_factor(&self) -> f64 {
+        self.mouse_sens as f64 / 10.0
+    }
+
     /// The music settings.
     pub fn music_settings(&self) -> crate::music::Settings {
         crate::music::Settings {
@@ -309,6 +319,7 @@ mod tests {
             audio: [0, 2, 2, 3],
             audio_hardware: true,
             reverse_stereo: false,
+            mouse_sens: 25,
             video: [3, 1, 0, 2, 5, 0],
             common: None,
             misc: [true, false, true, false, true, true, false, true, true],

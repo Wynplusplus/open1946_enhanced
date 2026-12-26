@@ -394,9 +394,12 @@ the joystick's bound axes); the chosen control's name at 384,80; its curve as te
 x 384 + 48·i, y 128 (176 high), each 0–100, with their values in boxes at 384 + 48·i, 320 (48×32);
 Dead Band (label right-aligned at 368,364, slider 624,364 208 wide, 0–50) and Filtering (402, 0–1 in
 tenths); Symmetrical (label 368,444, switch at 672,460); Back (lamp 56,632) saves and returns to Setup,
-Default (264,632) resets every control (docs/behavior/controls.md "Stick response"). Not ported: the
-joystick profile and Load/Save, the live stick positions, mouse sensitivity, force feedback and the
-control panel button.
+Default (264,632) resets every control (docs/behavior/controls.md "Stick response"). Mouse
+Sensitivity: its label right-aligned in 416…752 at y 520 (32 high), the number in an edit box at
+768,520 (96 wide; 504 + 16 in the original's layout), 0.1–10, 1 by default; an entry outside is
+clamped and an unreadable one is 1. It is applied on leaving the box (or Enter) and scales the
+mouse's turning of the view, the mouse aim and a gunner's turret. Not ported: the joystick profile
+and Load/Save, the live stick positions, force feedback and the control panel button.
 
 ## Pilots
 The right column's Pilot lamp (664,148) opens `GUIPlayerSelect`, the roster; below it the
