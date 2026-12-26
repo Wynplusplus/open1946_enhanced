@@ -2003,7 +2003,10 @@ fn hawaii_random_flight(
 
 /// What an operation flight's route depends on (`docs/behavior/campaign.md`, "Operation
 /// routes").
-struct OpShape {
+struct OpShape<'a> {
+    /// The flight's side (0 red) and the threat areas (`threat_areas`).
+    side: usize,
+    threats: &'a [((f64, f64), usize)],
     /// The airfield's take-off spot or the carrier's position, and the carrier's later one.
     home: (f64, f64),
     /// The runway's heading (radians) at an airfield.
@@ -2075,17 +2078,87 @@ fn op_route(s: &OpShape, rng: &mut Rng) -> (Vec<(f64, f64)>, Option<usize>, Opti
     let mut pts = vec![h, (h.0 + out.0, h.1 + out.1)];
     pts.extend(turn_towards(pts[1], s.heading, t));
     let mut height = None;
+    let around = |from: (f64, f64), to: (f64, f64), stop: f64, rng: &mut Rng| {
+        around_threats(from, to, stop, s.side, s.threats, rng)
+    };
     if let (true, Some((e0, ev, eh))) = (s.attacker && s.fighter, s.escorted) {
         if (s.speed / ev.max(1.0)) * dist(e0, t) > dist(h, t) {
             pts.push(((2.0 * e0.0 + h.0) / 3.0, (2.0 * e0.1 + h.1) / 3.0));
         }
         height = Some(eh + 500.0);
     }
+    let last = *pts.last().unwrap();
+    pts.extend(around(last, t, 7500.0, rng));
     let at = pts.len();
     pts.push(t);
-    pts.push((h.0 + back.0, h.1 + back.1));
+    let a = (h.0 + back.0, h.1 + back.1);
+    pts.extend(around(t, a, 10_000.0, rng));
+    pts.push(a);
     pts.push(h);
     (pts, s.bombs.then_some(at), height, true)
+}
+
+/// DGen's dangerous areas: a static whose class has `Zenit`, `Flak` or `ships.Ship`, with at
+/// least three such statics of its side within 1 km (itself included), and no area within
+/// 3 km yet; at most 100. `statics`: (side, class, position).
+fn threat_areas(statics: &[(usize, String, (f64, f64))]) -> Vec<((f64, f64), usize)> {
+    let armed = |c: &str| c.contains("Zenit") || c.contains("Flak") || c.contains("ships.Ship");
+    let mut out: Vec<((f64, f64), usize)> = Vec::new();
+    for (side, class, p) in statics {
+        if !armed(class) || out.iter().any(|a| dist(a.0, *p) < 3000.0) {
+            continue;
+        }
+        let near = statics
+            .iter()
+            .filter(|(s2, c2, q)| s2 == side && armed(c2) && dist(*p, *q) < 1000.0)
+            .count();
+        if near > 2 && out.len() < 100 {
+            out.push((*p, *side));
+        }
+    }
+    out
+}
+
+/// DGen's leg around threats: from `from` towards `to` in 1 km steps until within `stop`; a
+/// step within 5 km of another side's area moves 10 km aside (one side, drawn once) when that
+/// point is clear, at most twice. When the last point is still over 20 km from `to`, a point
+/// 10 km short of it follows. Returns the added points (not `to`).
+fn around_threats(
+    from: (f64, f64),
+    to: (f64, f64),
+    stop: f64,
+    side: usize,
+    areas: &[((f64, f64), usize)],
+    rng: &mut Rng,
+) -> Vec<(f64, f64)> {
+    let danger = |p: (f64, f64)| areas.iter().any(|a| a.1 != side && dist(a.0, p) < 5000.0);
+    let turn = if rng.below(2) == 0 { -90.0 } else { 90.0 };
+    let mut out = Vec::new();
+    let mut p = from;
+    let mut aside = 0;
+    let mut step = scaled((to.0 - p.0, to.1 - p.1), 1000.0);
+    let mut off = turned(scaled((to.0 - p.0, to.1 - p.1), 10_000.0), turn);
+    let mut guard = 0;
+    while dist(p, to) > stop && guard < 2000 {
+        guard += 1;
+        p = (p.0 + step.0, p.1 + step.1);
+        if aside < 2 && danger(p) {
+            let c = (p.0 + off.0, p.1 + off.1);
+            if !danger(c) {
+                aside += 1;
+                out.push(c);
+                p = c;
+                step = scaled((to.0 - p.0, to.1 - p.1), 1000.0);
+                off = turned(scaled((to.0 - p.0, to.1 - p.1), 10_000.0), turn);
+            }
+        }
+    }
+    let last = out.last().copied().unwrap_or(from);
+    if dist(last, to) > 20_000.0 {
+        let v = scaled((to.0 - last.0, to.1 - last.1), 10_000.0);
+        out.push((to.0 - v.0, to.1 - v.1));
+    }
+    out
 }
 
 /// DGen's way out of an airfield: from `at`, heading `heading` (radians), while the target lies
@@ -2914,6 +2987,23 @@ pub fn generate(
             .map(|(f, _)| f)
             .unwrap_or_else(|| home(side))
     };
+    // The dangerous areas the airfield legs go around.
+    let threats = threat_areas(
+        &forces
+            .iter()
+            .enumerate()
+            .flat_map(|(side, b)| {
+                b.stationary.iter().filter_map(move |l| {
+                    let f: Vec<&str> = l.split_whitespace().collect();
+                    Some((
+                        side,
+                        f.get(1)?.to_string(),
+                        (f.get(3)?.parse().ok()?, f.get(4)?.parse().ok()?),
+                    ))
+                })
+            })
+            .collect::<Vec<_>>(),
+    );
     let mut op_classes: [[Option<(String, Option<String>)>; 4]; 2] = Default::default();
     // Per side, the first bombing flight going out (start, speed, height), which the escorts
     // meet, and how many flights took off from the side's airfield so far.
@@ -3041,6 +3131,8 @@ pub fn generate(
                         .map(|k| k.2)
                 });
                 let shape = OpShape {
+                    side,
+                    threats: &threats,
                     home: (hx, hy),
                     heading: base_for(side).2,
                     later,

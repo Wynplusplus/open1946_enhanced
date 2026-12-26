@@ -593,8 +593,20 @@ cruise height, long legs split, speeds, climb and descent limits), with the clas
 
 On the way out, from the point past the field: while the target lies more than 120° off the
 heading (at first the runway's), the heading turns 120° towards it (the side that leaves the
-smaller angle) and the flight flies 4 km. DGen then bends the legs to and back from the target
-around threats; OpenIL2 flies those straight. DGen takes the airfield's runway
+smaller angle) and the flight flies 4 km.
+
+The legs to the target and back to the approach point go around threats. The **dangerous
+areas** come from the forces files' statics: a static whose class has `Zenit`, `Flak` or
+`ships.Ship` marks an area of its side when at least three such statics of its side stand within
+1 km of it (itself included) and no area lies within 3 km yet; at most 100 areas. A leg
+marches from its start towards its end in 1 km steps until within 7.5 km of the target (10 km
+of the approach point on the way back). A step within 5 km of an area of the other side moves
+10 km aside, to one side drawn once per leg, when that point is clear; the flight turns there
+and marches on, at most twice per leg. When the last such point (or the start) is still over
+20 km from the end, a point 10 km short of the end follows.
+
+DGen's way back also comes in along the runway, turning at most 120° per 5 km; OpenIL2 flies to
+the approach point behind the runway's start. DGen takes the airfield's runway
 points from its own airfield data; OpenIL2 uses the map's runway at the airfield (its take-off
 spot and heading).
 DGen also has routes for flights without a base (a patrol line, as the anti-submarine bomber)
