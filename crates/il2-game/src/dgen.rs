@@ -1412,6 +1412,22 @@ fn plane_perf(root: &Path, class: &str) -> (f64, f64, f64) {
     (350.0, 3000.0, 3000.0)
 }
 
+/// Whether `class` is an Allied USA heavy bomber in `PacificPlanes.txt`; its speed and height.
+fn us_heavy_bomber(root: &Path, class: &str) -> Option<(f64, f64)> {
+    let short = class.trim_start_matches("air.");
+    let d = std::fs::read(root.join("DGen").join("PacificPlanes.txt")).ok()?;
+    latin1(&d).lines().find_map(|l| {
+        let t: Vec<&str> = l.split_whitespace().collect();
+        (t.len() >= 6
+            && t[0] == "Allies"
+            && t[1] == "USA"
+            && t[2] == "HBomber"
+            && t[3].eq_ignore_ascii_case(short))
+        .then(|| Some((t[4].parse().ok()?, t[5].parse().ok()?)))
+        .flatten()
+    })
+}
+
 /// DGen's height of a route for a class whose cruise height is `h`.
 fn route_height(h: f64, rng: &mut Rng) -> f64 {
     let steps = 1 + (h / 1000.0) as usize;
@@ -1777,6 +1793,70 @@ fn pacific_random_flights(wings: &mut Vec<(String, String)>, rng: &mut Rng, c: &
             ),
         ));
     }
+}
+
+/// The Hawaii random flight (`docs/behavior/campaign.md`, "Hawaii random flight"): one
+/// flight of four US heavy bombers arriving at red's airfield. `planes`: the theater's
+/// `[Planes]` (count, class); `us_heavy`: whether a class is an Allied USA `HBomber`;
+/// `field`: red's airfield (x, y, runway heading).
+fn hawaii_random_flight(
+    wings: &mut Vec<(String, String)>,
+    rng: &mut Rng,
+    planes: &[(u32, String)],
+    us_heavy: &dyn Fn(&str) -> Option<(f64, f64)>,
+    field: Option<(f64, f64, f64)>,
+    me: usize,
+    ai: u8,
+) {
+    let Some((bx, by, hd)) = field else {
+        return;
+    };
+    // The class: drawn by the number in service among the US heavy bombers.
+    let pool: Vec<(u32, &String, (f64, f64))> = planes
+        .iter()
+        .filter_map(|(n, c)| us_heavy(c).map(|p| (*n, c, p)))
+        .filter(|(n, _, _)| *n > 0)
+        .collect();
+    let total: u32 = pool.iter().map(|p| p.0).sum();
+    if total == 0 {
+        return;
+    }
+    let mut r = rng.below(total as usize) as u32;
+    let (class, (speed, height)) = pool
+        .iter()
+        .find_map(|(n, c, p)| {
+            if r < *n {
+                Some(((*c).clone(), *p))
+            } else {
+                r -= n;
+                None
+            }
+        })
+        .unwrap();
+    // The approach point 3 km before the landing point; the air start 30 km out from it,
+    // the runway's direction turned by 0–9°.
+    let (fx, fy) = (hd.cos(), hd.sin());
+    let a = (bx - 3000.0 * fx, by - 3000.0 * fy);
+    let turn = (rng.below(10) as f64).to_radians();
+    let (dx, dy) = (-fx, -fy);
+    let (rx, ry) = (
+        dx * turn.cos() - dy * turn.sin(),
+        dx * turn.sin() + dy * turn.cos(),
+    );
+    let start = (a.0 + 30_000.0 * rx, a.1 + 30_000.0 * ry);
+    let name = "r0200";
+    let way = format!(
+        "  NORMFLY {:.2} {:.2} {height:.2} {speed:.2}\n  NORMFLY {:.2} {:.2} 100.00 {speed:.2}\n  LANDING {bx:.2} {by:.2} 0 0",
+        start.0, start.1, a.0, a.1
+    );
+    wings.push((
+        name.into(),
+        format!(
+            "[{name}]\n  Planes 4\n  Skill {}\n  Class air.{}\n  Fuel 100\n  weapons default\n[{name}_Way]\n{way}\n",
+            ai_skill(1 + rng.below(2) as i32, me == 0, ai),
+            class.trim_start_matches("air."),
+        ),
+    ));
 }
 
 /// The route of a CV fighter or CV bomber (`carrier`: name, position, later position).
@@ -2795,7 +2875,19 @@ pub fn generate(
         }
     }
     let pacific = t.ops.iter().any(|o| pacific_rule(&o.name).is_some());
-    if pacific && !t.map.to_ascii_lowercase().starts_with("hawaii") {
+    if pacific && t.map.to_ascii_lowercase().starts_with("hawaii") {
+        let root = w.root;
+        let us_heavy = move |c: &str| us_heavy_bomber(root, c);
+        hawaii_random_flight(
+            &mut wings,
+            &mut rng,
+            &t.planes,
+            &us_heavy,
+            (!fields.is_empty()).then(|| base_for(0)),
+            me,
+            opts.campaign_ai,
+        );
+    } else if pacific {
         let mut statics: [Vec<(String, (f64, f64))>; 2] = [Vec::new(), Vec::new()];
         for (side, s) in &kept_statics {
             let f: Vec<&str> = s.split_whitespace().collect();
@@ -3323,6 +3415,33 @@ mod tests {
         for _ in 0..200 {
             assert!(weather("Kurland", false, false, true, &mut rng).1 <= 3);
         }
+    }
+
+    #[test]
+    fn hawaii_flight_lands_at_red_field() {
+        let planes = vec![(10, "B_17D".to_string()), (100, "A6M2_21".to_string())];
+        let heavy = |c: &str| (c == "B_17D").then_some((450.0, 6000.0));
+        let mut wings = Vec::new();
+        super::hawaii_random_flight(
+            &mut wings,
+            &mut Rng(3),
+            &planes,
+            &heavy,
+            Some((1000.0, 2000.0, 0.0)),
+            0,
+            0,
+        );
+        assert_eq!(wings.len(), 1);
+        let b = &wings[0].1;
+        assert!(
+            b.contains("Class air.B_17D") && b.contains("Planes 4"),
+            "{b}"
+        );
+        assert!(b.contains("LANDING 1000.00 2000.00"), "{b}");
+        assert!(b.contains("NORMFLY -2000.00 2000.00 100.00 450.00"), "{b}");
+        let mut none = Vec::new();
+        super::hawaii_random_flight(&mut none, &mut Rng(3), &planes, &heavy, None, 0, 0);
+        assert!(none.is_empty());
     }
 
     #[test]

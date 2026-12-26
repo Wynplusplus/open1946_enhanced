@@ -445,8 +445,8 @@ routes, and a theater flag that turns kinds 2 to 6 off, are not ported.
 
 ### Pacific random flights
 In a Pacific theater (one with Pacific operations) the random flights above are replaced. On
-maps whose name starts with `Hawaii` DGen uses a third generator, not ported (OpenIL2 uses the
-one above there).
+maps whose name starts with `Hawaii` DGen uses a third generator ("Hawaii random flight"
+below).
 
 DGen adds flights until the mission has 6, 9 or 12 wings in all (`AirIntensity` Low, Medium,
 High), with at most 20 tries. Each try:
@@ -519,6 +519,20 @@ Every route is then finished the same way:
    `floor(length × 0.08 / 100) × 100` m above the point before. Going backward from the end, a
    descent steeper than 20 % is limited the same way with 0.2. A point below 25 m is raised to
    100 m.
+
+### Hawaii random flight
+On maps whose name starts with `Hawaii` DGen adds one random flight: four US heavy bombers
+arriving at red's airfield. The class is drawn among the theater's `[Planes]` by their number,
+from those with a `PacificPlanes.txt` line of side `Allies`, country `USA` and role `HBomber`
+(on the shipped Hawaii theater, B-17D and B-17E); with none, or no red airfield, there is no
+flight. The route has three points:
+1. an air start at the class's height and speed, 30 km out from the approach point, in the
+   direction from the approach point away from the field turned by 0 to 9° (whole degrees);
+2. the approach point, at 100 m and the class's speed;
+3. landing at the airfield.
+
+DGen takes the approach and landing points from its airfield data. OpenIL2 lands at red's
+airfield (its take-off spot) and puts the approach point 3 km before it along the runway.
 
 ### Linked operations
 A theater's `.DB` may have a `[Links]` section. Its lines are
