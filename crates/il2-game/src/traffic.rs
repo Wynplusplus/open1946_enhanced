@@ -4044,6 +4044,14 @@ fn decide(
         .filter(|d| d.fighter || d.stormovik)
         .cloned();
     if let (Some(d), true) = (danger, p.man.danger_aggressiveness > thr) {
+        // A timid pilot may take to the silk instead (2 − courage in 30001 a pass).
+        let courage = p.man.sk.courage;
+        if courage <= 1 && (p.man.rnd.int(0, 30000) as i32) < 2 - courage {
+            p.man.set_busy(true);
+            p.man.bail_out = true;
+            p.man.set_task(0);
+            p.alone = true;
+        }
         // "Clear my tail" on its own clock (`speakClearTail`, 37 s), not `speakDanger`'s.
         p.shout = Some(Shout::Defending);
         if n != TASK_DEFENCE {
