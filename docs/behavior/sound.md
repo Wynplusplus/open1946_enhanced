@@ -162,8 +162,12 @@ OpenIL2 says, as the original:
   that turns to defend against a pressing fighter or attack aircraft asks for the same "clear
   my tail" call (`speakClearTail` directly, on its 37 s clock only). A timid pilot (courage
   0 or 1) bails out instead with a chance of 2 − courage in 30001 on each such pass, leaving
-  its flight (docs/behavior/ai.md). Not ported: an attack aircraft without bombs asking the
-  next of its flight to cover it ("Check your six" from the attacked pilot);
+  its flight (docs/behavior/ai.md). An attack aircraft (`TypeStormovik`) without bombs that
+  turns to defend, with two or more aircraft after it in its flight and an attacker whose own
+  place in its flight is below this flight's size, has the next of its flight take the
+  attacker on (that one covers it with the attacker as its target) and itself turns to attack
+  (task attack, `ATTACK`, busy); "Check your six" and the helper's answer follow as for the
+  leader's call below;
 - the player's gunners pick up an enemy with none in sight before (`speakRearGunEA`, docs/
   behavior/ai.md "Gunners"): actor 1 says "Attention", "Fighters" (fighters), "Bombers" (bombers
   and dive bombers) or "bandits", and its clock place (`speakTarget_O_Clock`), at most every 60 s,

@@ -149,6 +149,9 @@ pub struct AiPlane {
     bnz: bool,
     /// Left its flight to go home (`setReadyToReturn`: a flight of its own).
     alone: bool,
+    /// Turned to defend with no bombs aboard as an attack aircraft: asks the next of its
+    /// flight to cover it (`Pilot.setPriorities`; done in `cover_requests`).
+    ask_cover: bool,
     /// Control runs seen cut (aileron, elevator, rudder), for the one-off damage rolls.
     cut_seen: [bool; 3],
     /// `PILOT_DEAD` (44): the stick where the dead pilot left it (elevator, aileron).
@@ -645,6 +648,7 @@ impl Traffic {
                         .then_some(wing.start_time * 60.0),
                     parked_t: 0.0,
                     alone: false,
+                    ask_cover: false,
                     f4u: classes_db.lineage(&wing.class).iter().any(|c| c == "F4U"),
                     damagers: [None; 2],
                     credited: false,
@@ -835,6 +839,7 @@ impl Traffic {
                 starts_at: None,
                 parked_t: 0.0,
                 alone: false,
+                ask_cover: false,
                 f4u: false,
                 ga_class: false,
                 damagers: [None; 2],
@@ -2244,6 +2249,53 @@ impl Traffic {
                     && q.man.leader == Some(1 + n)
             })
         };
+        // An attack aircraft without bombs, just turned to defend, has the next of its flight
+        // (two or more after it) take its attacker on.
+        for n in 0..self.planes.len() {
+            if !std::mem::take(&mut self.planes[n].ask_cover) {
+                continue;
+            }
+            let p = &self.planes[n];
+            let Some(d) = p
+                .man
+                .danger
+                .and_then(|i| others.iter().find(|o| o.id == i && o.ok))
+            else {
+                continue;
+            };
+            let size = self
+                .planes
+                .iter()
+                .filter(|q| q.wing == p.wing && !q.removed && !q.sim.structure.destroyed)
+                .count();
+            let d_slot =
+                d.id.checked_sub(1)
+                    .and_then(|i| self.planes.get(i))
+                    .map_or(0, |q| q.slot);
+            if d_slot >= size || size < p.slot + 2 {
+                continue;
+            }
+            let Some(h) = self.planes.iter().position(|q| {
+                q.wing == p.wing
+                    && q.slot == p.slot + 1
+                    && !q.removed
+                    && !q.sim.structure.destroyed
+                    && q.human.is_none()
+            }) else {
+                continue;
+            };
+            let clock = crate::radio::your_clock(p.sim.ori, p.sim.pos, d.pos);
+            let did = d.id;
+            let q = &mut self.planes[h];
+            q.man.air_client = Some(1 + n);
+            q.man.target = Some(did);
+            let p = &mut self.planes[n];
+            p.man.set_task(TASK_ATTACK_AIR);
+            p.man.clear_stack();
+            p.man.set_maneuver(ATTACK);
+            p.man.set_busy(true);
+            self.check_six.push((h, 1 + n, clock));
+        }
         for n in 0..self.planes.len() {
             let p = &self.planes[n];
             if p.removed
@@ -4058,6 +4110,10 @@ fn decide(
             p.man.set_task(TASK_DEFENCE);
             p.man.clear_stack();
             p.man.set_maneuver(NONE);
+            let bombs = p.stores.iter().any(|s| s.trigger == 3 && s.count > 0);
+            if p.stormovik && !bombs {
+                p.ask_cover = true;
+            }
         }
         if p.man.get_maneuver() == NONE {
             defence(p, &d, fighter);
