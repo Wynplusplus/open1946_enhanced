@@ -2878,7 +2878,9 @@ pub fn generate(
     // DGen writes only some columns (`campaign.md`, "Columns in the mission").
     let target_side = if attack { 1 - initiator } else { initiator };
     let wings_text: String = wings.iter().map(|w| w.1.as_str()).collect();
-    let mut near_count = 0;
+    let gi = opts.ground_intensity;
+    let route = ((base_for(me).0, base_for(me).1), target);
+    let mut marked = 0;
     let mut kept: Vec<(usize, &String)> = Vec::new();
     for (side, b) in forces.iter().enumerate() {
         for (name, _, road) in &b.chiefs {
@@ -2899,13 +2901,17 @@ pub fn generate(
             let base = base_for(side);
             let near_field = dist(end, (base.0, base.1)) < 2500.0;
             let near_target = side == target_side && dist(end, target) < 2500.0;
+            // The 15 km mark: columns ending near the player's route to the target.
+            let mark = gi > 0
+                && segment_dist(end, route.0, route.1) < 15000.0
+                && (gi == 2 || side != me && marked < 5);
+            if mark {
+                marked += 1;
+            }
             let keep = referenced
                 || name.contains("_ChiefS")
                 || near_target
-                || near_field && (near_count < 6 || opts.ground_intensity == 2) && {
-                    near_count += 1;
-                    true
-                };
+                || (near_field || mark) && (kept.len() < 6 || gi == 2);
             if keep {
                 kept.push((side, name));
             }

@@ -367,10 +367,16 @@ DGen does not write all the theater's columns into the mission, only:
   from);
 - the columns of the target's side whose route ends within 2.5 km of the target;
 - columns whose name has `_ChiefS`;
-- at most six columns whose route ends within 2.5 km of their side's airfield in the sortie.
+- columns whose route ends within 2.5 km of their side's airfield in the sortie;
+- columns with the 15 km mark: unless `GroundIntensity` is Low, the columns whose route ends
+  within 15 km of the player's route from base to target. At High all of them are marked;
+  otherwise only the other side's, at most five, in the order of the forces files.
+
+The last two kinds are kept only while the mission has fewer than six columns (the columns
+kept so far of both sides, red first, in the order of the forces files).
 
 DGen checks both of each side's airfields there; OpenIL2 the one the side flies from. With
-`GroundIntensity` High there is no limit. In the Pacific DGen also keeps the
+`GroundIntensity` High there is no limit of six. In the Pacific DGen also keeps the
 columns of landing areas near the route (not ported).
 
 ### Statics in the mission
@@ -389,8 +395,8 @@ as it does for the bases.
 This is at DGen's `GroundIntensity` Medium (the default) and High. At Low, and with
 `NoActiveFrontline`, DGen does not read the sides' `[NStationary]` at all, so the mission has
 none of these statics (OpenIL2 does the same; its target clusters still come from them). At
-High, DGen adds back some of the light guns near the front; OpenIL2 keeps the Medium rule there. DGen also keeps a 15 km mark for columns and some other objects near
-the route. OpenIL2 writes all columns.
+High, DGen adds back some of the light guns near the front; OpenIL2 keeps the Medium rule there.
+For the columns see "Columns in the mission".
 
 ### Random flights
 After the operation's flights, DGen adds `RandomFlights` background flights (DGen options
