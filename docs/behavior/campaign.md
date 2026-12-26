@@ -372,12 +372,24 @@ DGen does not write all the theater's columns into the mission, only:
   within 15 km of the player's route from base to target. At High all of them are marked;
   otherwise only the other side's, at most five, in the order of the forces files.
 
-The last two kinds are kept only while the mission has fewer than six columns (the columns
+- in the Pacific, a carrier's escort: when a flight takes off from or lands on a carrier, the
+  columns of the carrier's side whose route starts within 15 km of the carrier's start.
+
+The last three kinds are kept only while the mission has fewer than six columns (the columns
 kept so far of both sides, red first, in the order of the forces files).
 
 DGen checks both of each side's airfields there; OpenIL2 the one the side flies from. With
-`GroundIntensity` High there is no limit of six. In the Pacific DGen also keeps the
-columns of landing areas near the route (not ported).
+`GroundIntensity` High there is no limit of six.
+
+DGen finds the escorts through its carrier groups: a ship column not within 5 km of an earlier
+group's lead ship leads a group of the ship columns of its side starting within 15 km of it.
+Only groups of three or more count; those with a carrier (classes `IJNAkagiCV`,
+`IJNShokakuCV`, `IJNZuikakuCV`, `IJNCVGeneric`, `HMSIllustriousCV`, `USSLexingtonCV2`,
+`USSEssexCV9`, `USSIntrepidCV11`, `USSSaratogaCV3`, `USSCVGeneric`, `USSCasablancaCVE55`,
+`USSKitkunBayCVE71`, `USSShamrockBayCVE84`) and at most four landing craft (`LVT_2WAT`,
+`LCVP`, `DUKW_WAT`, `DaihatsuLC`) are carrier groups. DGen draws one carrier group per side and
+marks the escorts when a flight's route point lies on one of its first two carriers. OpenIL2
+uses the carriers the flights fly from instead of a drawn group.
 
 ### Statics in the mission
 DGen does not put all of a theater's statics into the mission. The light anti-aircraft guns

@@ -2881,6 +2881,14 @@ pub fn generate(
     let gi = opts.ground_intensity;
     let route = ((base_for(me).0, base_for(me).1), target);
     let mut marked = 0;
+    // Pacific: the carriers the flights use, by side (their escorts are kept too).
+    let used_carriers: [Vec<(f64, f64)>; 2] = [0, 1].map(|side| {
+        carrier_list[side]
+            .iter()
+            .filter(|c| pacific && wings_text.contains(&format!(" {} ", c.0)))
+            .map(|c| c.1)
+            .collect()
+    });
     let mut kept: Vec<(usize, &String)> = Vec::new();
     for (side, b) in forces.iter().enumerate() {
         for (name, _, road) in &b.chiefs {
@@ -2908,10 +2916,24 @@ pub fn generate(
             if mark {
                 marked += 1;
             }
+            let start = road
+                .first()
+                .map(|l| {
+                    let v: Vec<f64> = l
+                        .split_whitespace()
+                        .take(2)
+                        .filter_map(|t| t.parse().ok())
+                        .collect();
+                    (*v.first().unwrap_or(&0.0), *v.get(1).unwrap_or(&0.0))
+                })
+                .unwrap_or((f64::MAX, f64::MAX));
+            let escort = used_carriers[side]
+                .iter()
+                .any(|&c| dist(start, c) < 15000.0);
             let keep = referenced
                 || name.contains("_ChiefS")
                 || near_target
-                || (near_field || mark) && (kept.len() < 6 || gi == 2);
+                || (near_field || mark || escort) && (kept.len() < 6 || gi == 2);
             if keep {
                 kept.push((side, name));
             }
