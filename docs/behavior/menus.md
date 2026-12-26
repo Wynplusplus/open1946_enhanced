@@ -291,8 +291,18 @@ Network (280) and Misc (328), labels at x 112, a separator at 32,368 (306 wide) 
   play-list switches (`MusState`) at x 360, y 216, 328 and 440, labelled at x 400, 24 higher
   (352×48). The sounds play at master/14 × objects/14, the music at master/14 × music/14, and
   the radio's speech at master/14 × voice/14. Defaults are Music 8, Voice 12, and all switches
-  on. The Audio page (sound devices) and the Radio page (voice chat) are not ported; their
-  lamps are greyed. Apply & Back at 56,680.
+  on. The Audio page has a separator at 304,336 (496 wide) and four drop-downs (x 416, 272
+  wide, 1.7 lines high) under labels centred in 384…720 (32 high): Sound engine (label y 80,
+  field 112; no sound or on, on by default), Playback channels (160/192; default, 8, 16, 32),
+  Audio quality (240/272; default, 22050, 44100 Hz, 22050 by default) and Speakers type
+  (352/384; default, headphones, desktop speakers, quadraphonic, surround). The items are
+  `sound.<name>` (`disable_sound`, `directx`, `default`, `8`…, `headphones`,
+  `desktop_speakers`, `quadraphonic`, `surround`). Under them the Enable hardware switch at
+  456,472 (label 480,448, 240×48; off by default) and Reverse stereo at 456,552 (label
+  480,528; on by default). In OpenIL2 no sound engine silences sounds, speech and music, and
+  the channels limit how many sounds are heard at once (the loudest; default 32); the other
+  settings are kept but change nothing. The Radio page (voice chat) is not ported; its lamp
+  is greyed. Apply & Back at 56,680.
 - A `GUISwitch16` dial's state *n* points at 135° + 18°·frame (on screen, clockwise from the
   right); a click picks the state whose direction (±9°) it falls in, otherwise the next state.
 

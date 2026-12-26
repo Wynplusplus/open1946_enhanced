@@ -145,13 +145,34 @@ struct Voice {
 struct Mixer {
     voices: Vec<Voice>,
     rate: f32,
+    /// The Setup's playback channels: only this many of the loudest sounds are heard (0: no
+    /// limit).
+    max_voices: usize,
 }
 
 impl Mixer {
     fn render(&mut self, out: &mut [i16]) {
         let frames = out.len() / 2;
         let mut acc = vec![0f32; frames];
+        // Over the channel limit the quietest sounds go on silently.
+        let mut floor = 0.0;
+        if self.max_voices > 0 && self.voices.len() > self.max_voices {
+            let mut g: Vec<f32> = self.voices.iter().map(|v| v.gain).collect();
+            g.sort_by(|a, b| b.total_cmp(a));
+            floor = g[self.max_voices - 1];
+        }
+        let limit = if self.max_voices > 0 {
+            self.max_voices
+        } else {
+            usize::MAX
+        };
+        let mut heard = 0;
         for v in &mut self.voices {
+            let audible = v.gain >= floor && heard < limit;
+            if audible {
+                heard += 1;
+            }
+            let gain = if audible { v.gain } else { 0.0 };
             let step = (v.clip.rate / self.rate * v.pitch) as f64;
             let n = v.clip.data.len();
             if n == 0 {
@@ -175,7 +196,7 @@ impl Mixer {
                 } else {
                     i
                 }];
-                *a += (s0 + (s1 - s0) * f) * v.gain;
+                *a += (s0 + (s1 - s0) * f) * gain;
                 v.pos += step;
             }
         }
@@ -336,6 +357,7 @@ impl Audio {
                 let m = Arc::new(Mutex::new(Mixer {
                     voices: Vec::new(),
                     rate: pcm.rate as f32,
+                    max_voices: 0,
                 }));
                 let mm = m.clone();
                 std::thread::spawn(move || {
@@ -361,7 +383,15 @@ impl Audio {
         Self::with_mixer(Some(Arc::new(Mutex::new(Mixer {
             voices: Vec::new(),
             rate: 44_100.0,
+            max_voices: 0,
         }))))
+    }
+
+    /// The Setup's playback channels (`Setup::max_voices`).
+    pub fn set_max_voices(&mut self, n: usize) {
+        if let Some(m) = &self.mixer {
+            m.lock().unwrap().max_voices = n;
+        }
     }
 
     /// The music voices: key (the playing piece or the one fading out), gain, looping, frames

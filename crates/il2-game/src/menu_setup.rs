@@ -333,7 +333,13 @@ impl Menu {
         self.sep1024(px, py, w, h, [32.0, 624.0, 768.0, 2.0]);
         self.sep1024(px, py, w, h, [272.0, 32.0, 2.0, 560.0]);
         let size48 = 48.0 * h / 768.0;
-        // The pages; Audio (devices) and Radio (voice chat) are not ported.
+        // A click while a list is open belongs to that list only.
+        let open = self.combo_open;
+        let click = self.clicked;
+        if open.is_some() {
+            self.clicked = false;
+        }
+        // The pages; Radio (voice chat) is not ported.
         for (i, (k, d, y)) in [
             ("sound.General", "General", 80.0),
             ("sound.Audio", "Audio", 144.0),
@@ -344,7 +350,7 @@ impl Menu {
         .enumerate()
         {
             let t = self.s(k, d);
-            let ported = i == 0 || i == 2;
+            let ported = i != 3;
             let c = if ported { gray } else { dim };
             self.label(
                 px + x1024(96.0),
@@ -393,7 +399,57 @@ impl Menu {
                 *on = !*on;
             }
         };
-        if self.sound_page == 2 {
+        let mut list = None;
+        if self.sound_page == 1 {
+            self.sep1024(px, py, w, h, [304.0, 336.0, 496.0, 2.0]);
+            let fh = 1.7 * lh;
+            for (i, (k, d, ly, y)) in AUDIO_COMBOS.iter().enumerate() {
+                let t = self.s(k, d);
+                self.label(
+                    px + x1024(384.0),
+                    py + y1024(*ly),
+                    x1024(336.0),
+                    y1024(32.0),
+                    1,
+                    &t,
+                    gray,
+                );
+                let items: Vec<String> = AUDIO_ITEMS[i]
+                    .iter()
+                    .map(|(k, d)| self.s(&format!("sound.{k}"), d))
+                    .collect();
+                let cur = (s.audio[i] as usize).min(items.len() - 1);
+                let (cx, cy) = (px + x1024(416.0), py + y1024(*y));
+                self.combo(30 + i, cx, cy, x1024(272.0), fh, &items[cur]);
+                if open == Some(30 + i) {
+                    list = Some((i, cx, cy, items, cur));
+                }
+            }
+            let mut on = s.audio_hardware;
+            switch(
+                self,
+                456.0,
+                472.0,
+                480.0,
+                448.0,
+                240.0,
+                ("sound.Enable_hardware", "Enable hardware"),
+                &mut on,
+            );
+            s.audio_hardware = on;
+            let mut on = s.reverse_stereo;
+            switch(
+                self,
+                456.0,
+                552.0,
+                480.0,
+                528.0,
+                240.0,
+                ("sound.Reverse_stereo", "Reverse stereo"),
+                &mut on,
+            );
+            s.reverse_stereo = on;
+        } else if self.sound_page == 2 {
             for (i, (k, d, y)) in [
                 ("sound.Play_take-off", "Play take-off playlist", 216.0),
                 ("sound.Play_in-flight", "Play in-flight playlist", 328.0),
@@ -460,6 +516,18 @@ impl Menu {
             );
             s.music_on = on;
         }
+        if let Some((i, cx, cy, items, cur)) = list {
+            let fh = 1.7 * lh;
+            let enabled = vec![true; items.len()];
+            if let Some(k) =
+                self.combo_list(cx, cy, fh, x1024(272.0), &items, &enabled, cur, click, 8, h)
+            {
+                s.audio[i] = k as u8;
+                self.combo_open = None;
+            } else if click {
+                self.combo_open = None;
+            }
+        }
         if s != self.setup {
             self.setup = s;
             s.save(&data_dir());
@@ -481,3 +549,34 @@ impl Menu {
         }
     }
 }
+
+/// The Audio page's drop-downs (`GUIComboCfgInt`): label key, fallback, label y, field y.
+const AUDIO_COMBOS: [(&str, &str, f32, f32); 4] = [
+    ("sound.Sound_engine", "Sound engine", 80.0, 112.0),
+    ("sound.Playback_channels", "Playback channels", 160.0, 192.0),
+    ("sound.Audio_quality", "Audio quality", 240.0, 272.0),
+    ("sound.Speakers_type", "Speakers type", 352.0, 384.0),
+];
+
+/// Their states (`sound.<name>`, fallback), in `Setup::audio` order.
+const AUDIO_ITEMS: [&[(&str, &str)]; 4] = [
+    &[("disable_sound", "No sound"), ("directx", "On")],
+    &[
+        ("default", "Default"),
+        ("8", "8"),
+        ("16", "16"),
+        ("32", "32"),
+    ],
+    &[
+        ("default", "Default"),
+        ("22050", "22050"),
+        ("44100", "44100"),
+    ],
+    &[
+        ("default", "Default"),
+        ("headphones", "Headphones"),
+        ("desktop_speakers", "Desktop speakers"),
+        ("quadraphonic", "Quadraphonic"),
+        ("surround", "Surround"),
+    ],
+];

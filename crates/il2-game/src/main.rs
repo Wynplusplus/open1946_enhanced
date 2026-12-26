@@ -2599,6 +2599,7 @@ impl Game {
         self.curves = curves::Curves::load(&pilots::pilot_dir());
         let setup = setup::Setup::load(&menu::data_dir());
         self.audio.volume = setup.volume();
+        self.audio.set_max_voices(setup.max_voices());
         // Misc Settings changed in flight take effect at once.
         self.radio.on = setup.misc[0];
         self.map_pad.wp_labels = setup.misc[setup::MAP_WP_LABELS];
@@ -11824,8 +11825,10 @@ fn run(
         collisions: Default::default(),
         audio: {
             let mut a = audio::Audio::start();
-            a.volume = setup::Setup::load(&menu::data_dir()).volume();
-            a.voice = setup::Setup::load(&menu::data_dir()).voice_volume();
+            let setup = setup::Setup::load(&menu::data_dir());
+            a.volume = setup.volume();
+            a.voice = setup.voice_volume();
+            a.set_max_voices(setup.max_voices());
             a
         },
         hud: hud::Hud::new(&args.root.join("lib/fonts/LucidaSansRegular.ttf")),

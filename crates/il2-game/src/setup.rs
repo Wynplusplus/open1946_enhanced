@@ -19,6 +19,12 @@ pub struct Setup {
     /// (`MusState`).
     pub music_on: bool,
     pub music_states: [bool; 3],
+    /// The Audio page (`GUISetupSound`): sound engine (0 none, 1 on), playback channels (0
+    /// default, 8, 16, 32), sampling rate (0 default, 22050, 44100), speakers (0 default,
+    /// headphones, desktop, quadraphonic, surround), hardware mixing and reverse stereo.
+    pub audio: [u8; 4],
+    pub audio_hardware: bool,
+    pub reverse_stereo: bool,
     /// Video Options (`GUISetup3D1`): visibility 0–3, object lighting 0–2, object detail 0–3,
     /// land lighting 0–3, land detail 0–5, sky 0–2.
     pub video: [u8; 6],
@@ -98,6 +104,9 @@ impl Default for Setup {
             voice: 12,
             music_on: true,
             music_states: [true; 3],
+            audio: [1, 0, 1, 0],
+            audio_hardware: false,
+            reverse_stereo: true,
             video: COMMON[2],
             common: Some(2),
             misc: MISC.map(|m| m.2),
@@ -146,6 +155,12 @@ impl Setup {
                 "music_takeoff" => s.music_states[0] = v != 0,
                 "music_inflight" => s.music_states[1] = v != 0,
                 "music_crash" => s.music_states[2] = v != 0,
+                "sound_engine" => s.audio[0] = v.min(1) as u8,
+                "channels" => s.audio[1] = v.min(3) as u8,
+                "sampling_rate" => s.audio[2] = v.min(2) as u8,
+                "speakers" => s.audio[3] = v.min(4) as u8,
+                "hardware" => s.audio_hardware = v != 0,
+                "reverse_stereo" => s.reverse_stereo = v != 0,
                 "common" => s.common = (v < 5).then_some(v as u8),
                 "net_speed" => s.net_speed = v.clamp(900, 200_000),
                 "net_skins" => s.net_skins = v != 0,
@@ -174,7 +189,7 @@ impl Setup {
         let _ = std::fs::write(
             dir.join("setup.ini"),
             format!(
-                "[window]\nfull {}\nwidth {}\nheight {}\n[sound]\nmaster {}\nobjects {}\nmusic {}\nvoice {}\nmusic_play {}\nmusic_takeoff {}\nmusic_inflight {}\nmusic_crash {}\n[render]\ncommon {}\n{}",
+                "[window]\nfull {}\nwidth {}\nheight {}\n[sound]\nmaster {}\nobjects {}\nmusic {}\nvoice {}\nmusic_play {}\nmusic_takeoff {}\nmusic_inflight {}\nmusic_crash {}\nsound_engine {}\nchannels {}\nsampling_rate {}\nspeakers {}\nhardware {}\nreverse_stereo {}\n[render]\ncommon {}\n{}",
                 self.full as u8,
                 self.width,
                 self.height,
@@ -186,6 +201,12 @@ impl Setup {
                 self.music_states[0] as u8,
                 self.music_states[1] as u8,
                 self.music_states[2] as u8,
+                self.audio[0],
+                self.audio[1],
+                self.audio[2],
+                self.audio[3],
+                self.audio_hardware as u8,
+                self.reverse_stereo as u8,
                 self.common.map_or(9, u32::from),
                 self.video
                     .iter()
@@ -239,18 +260,29 @@ impl Setup {
 
     /// The loudness factor of the flight's sounds.
     pub fn volume(&self) -> f32 {
+        if self.audio[0] == 0 {
+            return 0.0;
+        }
         self.master as f32 / 14.0 * self.objects as f32 / 14.0
     }
 
     /// The radio voices' loudness.
     pub fn voice_volume(&self) -> f32 {
+        if self.audio[0] == 0 {
+            return 0.0;
+        }
         self.master as f32 / 14.0 * self.voice as f32 / 14.0
+    }
+
+    /// The most sounds playing at once: the playback channels (32 by default).
+    pub fn max_voices(&self) -> usize {
+        [32, 8, 16, 32][self.audio[1] as usize % 4]
     }
 
     /// The music settings.
     pub fn music_settings(&self) -> crate::music::Settings {
         crate::music::Settings {
-            on: self.music_on,
+            on: self.music_on && self.audio[0] != 0,
             states: self.music_states,
             volume: self.master as f32 / 14.0 * self.music as f32 / 14.0,
         }
@@ -274,6 +306,9 @@ mod tests {
             voice: 9,
             music_on: false,
             music_states: [true, false, true],
+            audio: [0, 2, 2, 3],
+            audio_hardware: true,
+            reverse_stereo: false,
             video: [3, 1, 0, 2, 5, 0],
             common: None,
             misc: [true, false, true, false, true, true, false, true, true],
@@ -285,6 +320,11 @@ mod tests {
         };
         s.save(&dir);
         assert_eq!(Setup::load(&dir), s);
+        assert_eq!((s.volume(), s.max_voices()), (0.0, 16));
+        let s = Setup {
+            audio: [1, 0, 1, 0],
+            ..s
+        };
         assert!((s.volume() - 0.5).abs() < 1e-6);
         let _ = std::fs::remove_dir_all(&dir);
     }
