@@ -1965,6 +1965,8 @@ fn hawaii_random_flight(
 struct OpShape {
     /// The airfield's take-off spot or the carrier's position, and the carrier's later one.
     home: (f64, f64),
+    /// The runway's heading (radians) at an airfield.
+    heading: f64,
     later: Option<(f64, f64)>,
     target: (f64, f64),
     /// Of the side starting the operation; carrying bombs for the target.
@@ -2001,7 +2003,7 @@ fn op_route(s: &OpShape, rng: &mut Rng) -> (Vec<(f64, f64)>, Option<usize>, Opti
         let a = scaled(v, far);
         let b = scaled(v, 10_000.0);
         let height = ((rng.below(5) + 3) * 500) as f64;
-        let back = scaled((t.0 - h.0, t.1 - h.1), 3000.0);
+        let back = (-3000.0 * s.heading.cos(), -3000.0 * s.heading.sin());
         return (
             vec![
                 (t.0 + a.0, t.1 + a.1),
@@ -2025,8 +2027,10 @@ fn op_route(s: &OpShape, rng: &mut Rng) -> (Vec<(f64, f64)>, Option<usize>, Opti
     // From the airfield: out 9 km (400 m more for each airfield flight before), the target,
     // the approach and the landing. Escorts meet their bombers on the way when they would
     // otherwise be there first.
-    let out = scaled((t.0 - h.0, t.1 - h.1), 9000.0 + 400.0 * s.before as f64);
-    let back = scaled((t.0 - h.0, t.1 - h.1), 3000.0);
+    // Out along the runway past the field; the approach 3 km behind the runway's start.
+    let far = 9000.0 + 400.0 * s.before as f64;
+    let out = (far * s.heading.cos(), far * s.heading.sin());
+    let back = (-3000.0 * s.heading.cos(), -3000.0 * s.heading.sin());
     let mut pts = vec![h, (h.0 + out.0, h.1 + out.1)];
     let mut height = None;
     if let (true, Some((e0, ev, eh))) = (s.attacker && s.fighter, s.escorted) {
@@ -2977,6 +2981,7 @@ pub fn generate(
                 });
                 let shape = OpShape {
                     home: (hx, hy),
+                    heading: base_for(side).2,
                     later,
                     target,
                     attacker: goes,

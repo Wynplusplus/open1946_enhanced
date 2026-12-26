@@ -562,9 +562,10 @@ defends. Every route is finished as the Pacific random flights' are (heights fro
 cruise height, long legs split, speeds, climb and descent limits), with the class's
 `*Planes.txt` speed and height.
 
-- **Going, from the airfield** (DGen's airfield bomber route): take-off, a point 9 km out
-  towards the target (400 m further for each flight of the side before it from the airfield),
-  the target (attacked with bombs), an approach point 3 km out on the way back, landing.
+- **Going, from the airfield** (DGen's airfield bomber route): take-off, a point 9 km out along
+  the runway's heading past the field (400 m further for each flight of the side before it
+  from the airfield), the target (attacked with bombs), an approach point 3 km behind the
+  runway's start, landing.
 - **Escorts:** the going side's fighters fly the same way at the height of the side's first
   bombing flight plus 500 m. When, at its speed relative to the bombers', the escort would cover
   the bombers' way to the target before its own, it first flies a meeting point a third of the
@@ -584,7 +585,8 @@ cruise height, long legs split, speeds, climb and descent limits), with the clas
 
 DGen's legs out of and back to an airfield bend around threats and turn at most 120° per 4 km
 step from the runway's heading; OpenIL2 flies them straight. DGen takes the airfield's runway
-points from its own airfield data; OpenIL2 uses the take-off spot for take-off and landing.
+points from its own airfield data; OpenIL2 uses the map's runway at the airfield (its take-off
+spot and heading).
 DGen also has routes for flights without a base (a patrol line, as the anti-submarine bomber)
 and for seaplanes (as Hydro); OpenIL2 gives every flight a base.
 
