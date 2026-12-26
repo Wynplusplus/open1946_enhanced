@@ -39,6 +39,9 @@ pub struct Theater {
     pub dates: Vec<u32>,
     /// The front's movement: points per date (`[Schedule]`).
     pub schedule: Vec<(u32, i32)>,
+    /// Pacific theaters: the sorties flown on each `dates` entry (`[Schedule]`'s third
+    /// number, at least 1).
+    pub per_day: Vec<u32>,
     /// Planes in service: (count, class without `air.`).
     pub planes: Vec<(u32, String)>,
     pub ops: Vec<Op>,
@@ -257,6 +260,7 @@ pub fn load(root: &Path, name: &str) -> Result<Theater, String> {
         towns: Vec::new(),
         dates: Vec::new(),
         schedule: Vec::new(),
+        per_day: Vec::new(),
         planes: Vec::new(),
         ops: Vec::new(),
         links: Vec::new(),
@@ -295,6 +299,8 @@ pub fn load(root: &Path, name: &str) -> Result<Theater, String> {
                     t.dates.push(d);
                     let p = tok.next().and_then(|p| p.parse().ok()).unwrap_or(0);
                     t.schedule.push((d, p));
+                    let n = tok.next().and_then(|n| n.parse().ok()).unwrap_or(1u32);
+                    t.per_day.push(n.max(1));
                 }
             }
             "Planes" => {
@@ -1022,6 +1028,59 @@ fn season_map(map: &str, month: u32) -> (String, bool) {
 }
 
 /// DGen's time (hours), cloud type and cloud height.
+/// Whether DGen runs a theater in its Pacific day mode (`docs/behavior/campaign.md`,
+/// "Pacific days").
+fn pacific_days(theater: &str) -> bool {
+    [
+        "Hawaii",
+        "Wake",
+        "Singapore",
+        "CoralSea",
+        "Midway",
+        "NewGuinea",
+        "Guadal",
+        "SantaCruz",
+        "Tarawa",
+        "Palau",
+        "Marianas",
+        "Iwo",
+        "Chichi",
+        "Okinawa",
+        "Japan1",
+    ]
+    .iter()
+    .any(|n| theater.contains(n))
+}
+
+/// The date index of a sortie in a Pacific theater, the sorties already flown that date and
+/// the date's sorties.
+fn pacific_day(per_day: &[u32], sortie: u32) -> (usize, u32, u32) {
+    let mut left = sortie;
+    for (i, &n) in per_day.iter().enumerate() {
+        let n = n.max(1);
+        if left < n {
+            return (i, left, n);
+        }
+        left -= n;
+    }
+    let i = per_day.len().saturating_sub(1);
+    let n = per_day.last().copied().unwrap_or(1).max(1);
+    (i, n - 1, n)
+}
+
+/// The Pacific day mode's time of a sortie: `flown` of the date's `n` sorties gone.
+fn pacific_time(flown: u32, n: u32, op: &str, rng: &mut Rng) -> f64 {
+    let n = n.max(1);
+    let spread = (10 / n).max(1) as usize;
+    let r = rng.below(spread) as u32;
+    let quarter = rng.below(4) as f64 * 0.25;
+    match op {
+        "oJpAttackPearlHarbor" | "oJpBombPearlHarbor" => 5.9,
+        "oUsScramblePearlHarbor" => 8.0,
+        _ => (7 + flown * 10 / n + r) as f64 + quarter,
+    }
+}
+
 fn weather(
     map: &str,
     winter: bool,
@@ -2105,11 +2164,17 @@ pub fn generate(
     let mut rng = Rng(seed | 1);
     let opts = Options::read(w.root);
     let me = (army as usize).clamp(1, 2) - 1;
-    let date = t
-        .dates
-        .get((sortie as usize / 2).min(t.dates.len().saturating_sub(1)))
-        .copied()
-        .unwrap_or(10622);
+    let pac_days = pacific_days(&t.name) && t.per_day.len() == t.dates.len();
+    let pac_day = if pac_days {
+        pacific_day(&t.per_day, sortie)
+    } else {
+        (
+            (sortie as usize / 2).min(t.dates.len().saturating_sub(1)),
+            0,
+            1,
+        )
+    };
+    let date = t.dates.get(pac_day.0).copied().unwrap_or(10622);
     // Operations where our side has the player's flight, running on the day (DGen drops the
     // lines whose `start:end` leaves the date out).
     let ops: Vec<&Op> = t
@@ -2787,7 +2852,11 @@ pub fn generate(
         c.contains("TB_3") || c.contains("HE_111") && (date > 30000 || rng.below(2) == 1)
     };
     let no_bad = opts.no_bad_weather;
-    let (time, cloud, cloud_height) = weather(&t.map, winter, night, no_bad, &mut rng);
+    let (mut time, mut cloud, cloud_height) = weather(&t.map, winter, night, no_bad, &mut rng);
+    if pac_days {
+        time = pacific_time(pac_day.1, pac_day.2, &op.name, &mut rng);
+        cloud = cloud.min(2);
+    }
     let hour = time as usize;
     let mut m = String::new();
     m += &format!("[MAIN]\n  MAP {map_ini}\n  TIME {time:.2}\n  CloudType {cloud}\n  CloudHeight {cloud_height:.1}\n  army {}\n  playerNum 0\n  player {player_wing}\n", me + 1);
@@ -2928,6 +2997,7 @@ mod front_tests {
             towns: vec![(10, "A".into()), (20, "B".into()), (5, "C".into())],
             dates: vec![10701, 10702, 10703],
             schedule: vec![(10701, 15), (10702, 20), (10703, -10)],
+            per_day: Vec::new(),
             planes: Vec::new(),
             ops: Vec::new(),
             links: Vec::new(),
@@ -3225,6 +3295,27 @@ mod tests {
         for _ in 0..200 {
             assert!(weather("Kurland", false, false, true, &mut rng).1 <= 3);
         }
+    }
+
+    #[test]
+    fn pacific_days_spread_the_sorties() {
+        assert!(super::pacific_days("Guadal1") && !super::pacific_days("Kursk"));
+        let per = [3, 5];
+        assert_eq!(super::pacific_day(&per, 0), (0, 0, 3));
+        assert_eq!(super::pacific_day(&per, 2), (0, 2, 3));
+        assert_eq!(super::pacific_day(&per, 3), (1, 0, 5));
+        assert_eq!(super::pacific_day(&per, 99), (1, 4, 5));
+        let mut rng = Rng(5);
+        for _ in 0..50 {
+            let t = super::pacific_time(2, 3, "oUsBomb", &mut rng);
+            assert!((13.0..16.0).contains(&t), "{t}");
+            let t = super::pacific_time(0, 1, "oUsBomb", &mut rng);
+            assert!((7.0..17.0).contains(&t), "{t}");
+        }
+        assert_eq!(
+            super::pacific_time(0, 5, "oUsScramblePearlHarbor", &mut rng),
+            8.0
+        );
     }
 
     #[test]

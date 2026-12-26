@@ -155,7 +155,7 @@ A sortie (own design except where marked DGen):
    fighters for fighter roles and others otherwise. Bombing roles take the class's first loadout
    with bombs and attack the target (`GATTACK`). The starter's flights fly to it and back, the
    defenders patrol four points 3 km around it, 500 m higher. Altitude 1500–3500 m, hour 7–16.
-   The date follows the schedule, one day every two sorties.
+   The date follows the schedule, one day every two sorties (in the Pacific, see "Pacific days").
 4. Both sides' ground forces are included. The player's objective: destroy half the target column
    or the objects around the target when attacking, defend them when defending, otherwise fly
    over it.
@@ -337,8 +337,23 @@ The cloud type (0 clear to 6 thunderstorm) is drawn from a table of 40 for the m
 | Moscow, Berlin, Smolensk, summer | 12 | 14 | 8 | 2 | 2 | 1 | 1 |
 
 The cloud height is 500 to 1500 m in steps of 100. On Hawaii the sky is clear, with the cloud
-height at 1500 m. With the `NoBadWeather` option (below) cloud types above 3 become 3. DGen
-also has a mode, not ported, that sets the time by the number of sorties flown that day.
+height at 1500 m. With the `NoBadWeather` option (below) cloud types above 3 become 3.
+
+### Pacific days
+DGen has a day mode for the Pacific: theaters whose name contains `Hawaii`, `Wake`,
+`Singapore`, `CoralSea`, `Midway`, `NewGuinea`, `Guadal`, `SantaCruz`, `Tarawa`, `Palau`,
+`Marianas`, `Iwo`, `Chichi`, `Okinawa` or `Japan1`. A `[Schedule]` line there has a third number,
+the sorties flown on that date (`20807 155 3`; missing or below 1 counts as 1). The campaign
+stays on a date for that many sorties, then moves to the next date.
+
+DGen first draws the time and weather as above, then replaces them:
+- The time (hours) is `7 + ⌊10·f / n⌋ + r + q`, with `n` the date's sorties, `f` the sorties
+  already flown on it (0 to `n − 1`), `r` a whole number below `⌊10 / n⌋` (0 when that is 0 or
+  1), and `q` a quarter hour from 0 to 0.75. So the day's sorties spread from 7:00 to the
+  afternoon.
+- Operations `oJpAttackPearlHarbor` and `oJpBombPearlHarbor` start at 5.9 (5:54),
+  `oUsScramblePearlHarbor` at 8:00.
+- Cloud types above 2 become 2.
 
 ### Airfields
 The player's side flies from the player's base. The other side flies from its airfield
