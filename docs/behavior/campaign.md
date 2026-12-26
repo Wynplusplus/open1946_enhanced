@@ -591,8 +591,10 @@ cruise height, long legs split, speeds, climb and descent limits), with the clas
   landing on the carrier).
 - Defending flights with bombs fly the going route without attacking.
 
-DGen's legs out of and back to an airfield bend around threats and turn at most 120° per 4 km
-step from the runway's heading; OpenIL2 flies them straight. DGen takes the airfield's runway
+On the way out, from the point past the field: while the target lies more than 120° off the
+heading (at first the runway's), the heading turns 120° towards it (the side that leaves the
+smaller angle) and the flight flies 4 km. DGen then bends the legs to and back from the target
+around threats; OpenIL2 flies those straight. DGen takes the airfield's runway
 points from its own airfield data; OpenIL2 uses the map's runway at the airfield (its take-off
 spot and heading).
 DGen also has routes for flights without a base (a patrol line, as the anti-submarine bomber)

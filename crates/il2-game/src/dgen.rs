@@ -2073,6 +2073,7 @@ fn op_route(s: &OpShape, rng: &mut Rng) -> (Vec<(f64, f64)>, Option<usize>, Opti
     let out = (far * s.heading.cos(), far * s.heading.sin());
     let back = (-3000.0 * s.heading.cos(), -3000.0 * s.heading.sin());
     let mut pts = vec![h, (h.0 + out.0, h.1 + out.1)];
+    pts.extend(turn_towards(pts[1], s.heading, t));
     let mut height = None;
     if let (true, Some((e0, ev, eh))) = (s.attacker && s.fighter, s.escorted) {
         if (s.speed / ev.max(1.0)) * dist(e0, t) > dist(h, t) {
@@ -2085,6 +2086,25 @@ fn op_route(s: &OpShape, rng: &mut Rng) -> (Vec<(f64, f64)>, Option<usize>, Opti
     pts.push((h.0 + back.0, h.1 + back.1));
     pts.push(h);
     (pts, s.bombs.then_some(at), height, true)
+}
+
+/// DGen's way out of an airfield: from `at`, heading `heading` (radians), while the target lies
+/// more than 120° off the heading, the heading turns 120° towards it and the flight flies 4 km.
+fn turn_towards(at: (f64, f64), heading: f64, t: (f64, f64)) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    let (mut p, mut d) = (at, (heading.cos(), heading.sin()));
+    let angle = |a: (f64, f64), b: (f64, f64)| {
+        let c = (a.0 * b.0 + a.1 * b.1) / (a.0.hypot(a.1) * b.0.hypot(b.1)).max(1e-9);
+        c.clamp(-1.0, 1.0).acos().to_degrees()
+    };
+    while out.len() < 3 && angle(d, (t.0 - p.0, t.1 - p.1)) > 120.0 {
+        let (l, r) = (turned(d, 120.0), turned(d, -120.0));
+        let to = (t.0 - p.0, t.1 - p.1);
+        d = if angle(r, to) <= angle(l, to) { r } else { l };
+        p = (p.0 + 4000.0 * d.0, p.1 + 4000.0 * d.1);
+        out.push(p);
+    }
+    out
 }
 
 /// The route of a CV fighter or CV bomber (`carrier`: name, position, later position).
