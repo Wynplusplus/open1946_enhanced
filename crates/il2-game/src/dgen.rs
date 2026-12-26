@@ -1960,6 +1960,88 @@ fn hawaii_random_flight(
     ));
 }
 
+/// What an operation flight's route depends on (`docs/behavior/campaign.md`, "Operation
+/// routes").
+struct OpShape {
+    /// The airfield's take-off spot or the carrier's position, and the carrier's later one.
+    home: (f64, f64),
+    later: Option<(f64, f64)>,
+    target: (f64, f64),
+    /// Of the side starting the operation; carrying bombs for the target.
+    attacker: bool,
+    bombs: bool,
+    fighter: bool,
+    /// The side's first bombing flight going out: start, speed, height.
+    escorted: Option<((f64, f64), f64, f64)>,
+    speed: f64,
+    /// Flights that took off from this side's airfield before.
+    before: usize,
+}
+
+/// An operation flight's route points, the attacked point, the height when the shape sets
+/// one, and whether it starts on the ground.
+fn op_route(s: &OpShape, rng: &mut Rng) -> (Vec<(f64, f64)>, Option<usize>, Option<f64>, bool) {
+    let (h, t) = (s.home, s.target);
+    // Defending fighters intercept: an air start 15–20 km out from the target on a random
+    // bearing, 10 km out, the target, and home.
+    if !s.attacker && s.fighter {
+        if let Some(l) = s.later {
+            let v = turned((l.0 - t.0, l.1 - t.1), 200.0);
+            let a = scaled(v, 20_000.0);
+            let b = scaled(v, 10_000.0);
+            return (
+                vec![(t.0 + a.0, t.1 + a.1), (t.0 + b.0, t.1 + b.1), t, l],
+                None,
+                None,
+                false,
+            );
+        }
+        let v = turned((h.0 - t.0, h.1 - t.1), rng.below(360) as f64 - 180.0);
+        let far = 15_000.0 + rng.below(5000) as f64;
+        let a = scaled(v, far);
+        let b = scaled(v, 10_000.0);
+        let height = ((rng.below(5) + 3) * 500) as f64;
+        let back = scaled((t.0 - h.0, t.1 - h.1), 3000.0);
+        return (
+            vec![
+                (t.0 + a.0, t.1 + a.1),
+                (t.0 + b.0, t.1 + b.1),
+                t,
+                (h.0 + back.0, h.1 + back.1),
+                h,
+            ],
+            None,
+            Some(height),
+            false,
+        );
+    }
+    // From a carrier: the carrier route (three turning points out when the target is far).
+    if let Some(l) = s.later {
+        let cv = (String::new(), h, l);
+        let cl = (String::new(), None);
+        let (_, _, pts, attack, height, ground, _) = carrier_route(&cv, t, &cl, 1, s.bombs);
+        return (pts, attack, height, ground);
+    }
+    // From the airfield: out 9 km (400 m more for each airfield flight before), the target,
+    // the approach and the landing. Escorts meet their bombers on the way when they would
+    // otherwise be there first.
+    let out = scaled((t.0 - h.0, t.1 - h.1), 9000.0 + 400.0 * s.before as f64);
+    let back = scaled((t.0 - h.0, t.1 - h.1), 3000.0);
+    let mut pts = vec![h, (h.0 + out.0, h.1 + out.1)];
+    let mut height = None;
+    if let (true, Some((e0, ev, eh))) = (s.attacker && s.fighter, s.escorted) {
+        if (s.speed / ev.max(1.0)) * dist(e0, t) > dist(h, t) {
+            pts.push(((2.0 * e0.0 + h.0) / 3.0, (2.0 * e0.1 + h.1) / 3.0));
+        }
+        height = Some(eh + 500.0);
+    }
+    let at = pts.len();
+    pts.push(t);
+    pts.push((h.0 + back.0, h.1 + back.1));
+    pts.push(h);
+    (pts, s.bombs.then_some(at), height, true)
+}
+
 /// The route of a CV fighter or CV bomber (`carrier`: name, position, later position).
 fn carrier_route<'p>(
     carrier: &'p (String, (f64, f64), (f64, f64)),
@@ -2768,6 +2850,10 @@ pub fn generate(
             .unwrap_or_else(|| home(side))
     };
     let mut op_classes: [[Option<(String, Option<String>)>; 4]; 2] = Default::default();
+    // Per side, the first bombing flight going out (start, speed, height), which the escorts
+    // meet, and how many flights took off from the side's airfield so far.
+    let mut lead: [Option<((f64, f64), f64, f64)>; 2] = [None, None];
+    let mut field_flights = [0usize; 2];
     // The seaplane class of each side's `Hr` flight (for the Hydro random flights).
     let mut op_seaplane: [Option<(String, Option<String>)>; 2] = Default::default();
     let class_roles = dgen_roles(w.root);
@@ -2879,58 +2965,54 @@ pub fn generate(
                     player_wing = name.clone();
                     player_from = (hx, hy);
                 }
-                let goes = side == initiator;
-                let (tx, ty) = target;
-                let mut way: Vec<String> = vec![format!("TAKEOFF {hx:.2} {hy:.2} 0 0{deck_ref}")];
-                let dx = tx - hx;
-                let dy = ty - hy;
-                let d = dx.hypot(dy).max(1.0);
-                let (ux, uy) = (dx / d, dy / d);
-                way.push(format!(
-                    "NORMFLY {:.2} {:.2} {:.0} 300",
-                    hx + ux * 3000.0,
-                    hy + uy * 3000.0,
-                    alt * 0.5
-                ));
-                if goes {
-                    way.push(format!(
-                        "NORMFLY {:.2} {:.2} {alt:.0} 330",
-                        tx - ux * 8000.0,
-                        ty - uy * 8000.0
-                    ));
-                    if loadout.is_some() {
-                        let tgt = target_chief
-                            .as_ref()
-                            .filter(|c| !c.starts_with("Bridge"))
-                            .map(|c| format!(" {c} 0"))
-                            .unwrap_or_default();
-                        way.push(format!("GATTACK {tx:.2} {ty:.2} {alt:.0} 330{tgt}"));
-                    } else {
-                        way.push(format!("NORMFLY {tx:.2} {ty:.2} {alt:.0} 330"));
-                    }
-                    way.push(format!(
-                        "NORMFLY {:.2} {:.2} {alt:.0} 330",
-                        tx + uy * 5000.0,
-                        ty - ux * 5000.0
-                    ));
-                } else {
-                    // Defenders patrol over the target.
-                    for a in 0..4 {
-                        let ang = a as f64 * std::f64::consts::FRAC_PI_2 + rng.unit();
-                        way.push(format!(
-                            "NORMFLY {:.2} {:.2} {:.0} 330",
-                            tx + ang.cos() * 3000.0,
-                            ty + ang.sin() * 3000.0,
-                            alt + 500.0
-                        ));
-                    }
+                // The side whose target it is not goes to it; the other defends.
+                let goes = side != if attack { 1 - initiator } else { initiator };
+                let perf = plane_perf(w.root, &plane);
+                let fighter_role = !wants_bombs;
+                let later = deck.and_then(|(c, _)| {
+                    carrier_list[side]
+                        .iter()
+                        .find(|k| k.0 == format!("{}{c}", ["r", "b"][side]) || k.0 == *c)
+                        .map(|k| k.2)
+                });
+                let shape = OpShape {
+                    home: (hx, hy),
+                    later,
+                    target,
+                    attacker: goes,
+                    bombs: loadout.is_some() && goes,
+                    fighter: fighter_role,
+                    escorted: lead[side],
+                    speed: perf.0,
+                    before: field_flights[side],
+                };
+                let (pts, special, height, ground) = op_route(&shape, &mut rng);
+                if deck.is_none() && ground {
+                    field_flights[side] += 1;
                 }
-                way.push(format!(
-                    "NORMFLY {:.2} {:.2} 600 300",
-                    hx + ux * 4000.0,
-                    hy + uy * 4000.0
-                ));
-                way.push(format!("LANDING {hx:.2} {hy:.2} 0 0{deck_ref}"));
+                let (route, special) = finish_route(&pts, special, perf, height, ground, &mut rng);
+                if wants_bombs && goes && lead[side].is_none() {
+                    let h = route.get(1).map_or(alt, |q| q.z);
+                    lead[side] = Some(((hx, hy), perf.0, h));
+                }
+                let tgt = target_chief
+                    .as_ref()
+                    .filter(|c| !c.starts_with("Bridge"))
+                    .map(|c| format!(" {c} 0"))
+                    .unwrap_or_default();
+                let way: Vec<String> = route
+                    .iter()
+                    .enumerate()
+                    .map(|(i, q)| match q.kind {
+                        0 => format!("TAKEOFF {:.2} {:.2} 0 0{deck_ref}", q.x, q.y),
+                        2 => format!("LANDING {:.2} {:.2} 0 0{deck_ref}", q.x, q.y),
+                        3 if special == Some(i) => {
+                            format!("GATTACK {:.2} {:.2} {:.2} {:.2}{tgt}", q.x, q.y, q.z, q.v)
+                        }
+                        3 => format!("GATTACK {:.2} {:.2} {:.2} {:.2}", q.x, q.y, q.z, q.v),
+                        _ => format!("NORMFLY {:.2} {:.2} {:.2} {:.2}", q.x, q.y, q.z, q.v),
+                    })
+                    .collect();
                 let skill = if player {
                     2
                 } else {

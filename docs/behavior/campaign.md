@@ -153,8 +153,8 @@ A sortie (own design except where marked DGen):
    (`TAKEOFF … <chief> 0`). The player's flight
    flies the chosen aircraft; others take aircraft from the theater's `[Planes]` of their side,
    fighters for fighter roles and others otherwise. Bombing roles take the class's first loadout
-   with bombs and attack the target (`GATTACK`). The starter's flights fly to it and back, the
-   defenders patrol four points 3 km around it, 500 m higher. Altitude 1500–3500 m, hour 7–16.
+   with bombs and attack the target (`GATTACK`). The routes follow "Operation routes" below.
+   Hour 7–16.
    The date follows the schedule, one day every two sorties (in the Pacific, see "Pacific days").
 4. Both sides' ground forces are included. The player's objective: destroy half the target column
    or the objects around the target when attacking, defend them when defending, otherwise fly
@@ -554,6 +554,39 @@ flight. The route has three points:
 
 DGen takes the approach and landing points from its airfield data. OpenIL2 lands at red's
 airfield (its take-off spot) and puts the approach point 3 km before it along the runway.
+
+### Operation routes
+The side whose target it is not goes to it (the starter in attack operations, the other side
+when the starter defends its own ground); its flights with bombs attack it. The other side
+defends. Every route is finished as the Pacific random flights' are (heights from the class's
+cruise height, long legs split, speeds, climb and descent limits), with the class's
+`*Planes.txt` speed and height.
+
+- **Going, from the airfield** (DGen's airfield bomber route): take-off, a point 9 km out
+  towards the target (400 m further for each flight of the side before it from the airfield),
+  the target (attacked with bombs), an approach point 3 km out on the way back, landing.
+- **Escorts:** the going side's fighters fly the same way at the height of the side's first
+  bombing flight plus 500 m. When, at its speed relative to the bombers', the escort would cover
+  the bombers' way to the target before its own, it first flies a meeting point a third of the
+  way from the bombers' start to its own (DGen: two thirds of the bombers' start plus a third of
+  its own).
+- **Going, from a carrier:** the carrier route of "Pacific random flights" (three turning points
+  out when the target is over 15 km away, a point 10 km short for bombers, the target, the
+  midpoint to the carrier's later position, landing on the carrier there).
+- **Defending fighters, from the airfield:** an air start 15 to 20 km from the target in the
+  direction from the target to the airfield turned by a random angle (−180° to 179°), a point
+  10 km out on that line, the target, the approach and landing at the airfield, at 1500 to
+  3500 m in 500 m steps.
+- **Defending fighters, from a carrier:** the CV interceptor route (air start 20 km from the
+  target, away from the carrier's later position turned 200°, a point 10 km out, the target,
+  landing on the carrier).
+- Defending flights with bombs fly the going route without attacking.
+
+DGen's legs out of and back to an airfield bend around threats and turn at most 120° per 4 km
+step from the runway's heading; OpenIL2 flies them straight. DGen takes the airfield's runway
+points from its own airfield data; OpenIL2 uses the take-off spot for take-off and landing.
+DGen also has routes for flights without a base (a patrol line, as the anti-submarine bomber)
+and for seaplanes (as Hydro); OpenIL2 gives every flight a base.
 
 ### Linked operations
 A theater's `.DB` may have a `[Links]` section. Its lines are
