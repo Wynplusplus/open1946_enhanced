@@ -438,10 +438,18 @@ The classes are drawn among the side's aircraft in the theater with one of the r
 has 2 to 4 aircraft (the staff plane 1), at 1000 to 3000 m in 500 m steps; an escort flies
 500 m higher.
 
-This is a simplified port. DGen also has two kinds drawn before the 11: when the player's side
-has fewer aircraft, half the time its fighters meet the nearest enemy flight; and in one of
-five sorties a kind not decoded. Both apply to the first random flight only. DGen's exact
-routes, and a theater flag that turns kinds 2 to 6 off, are not ported.
+Before the 11 kinds, for the first random flight only:
+- **Meeting the player:** when the player's side has more aircraft in the mission than the
+  enemy, half the time: the first enemy airfield found within 10 km of the player's way from
+  its airfield to the target sends 2 or 4 fighters (a class of the enemy's fighters). They take
+  off, fly to the point halfway between the player's airfield and theirs, and land back home.
+  Their `StartTime` is the distance from the player's airfield to theirs in whole km × 60 ÷
+  the class's speed (km/h), in whole minutes. With no such airfield the draw goes on as below.
+- In one of five sorties DGen also tries a kind of its own on two particular theaters; it is
+  not ported.
+
+DGen's exact routes for the 11 kinds, and a mission flag that turns kinds 2 to 6 off, are not
+ported; OpenIL2 flies the routes above.
 
 ### Pacific random flights
 In a Pacific theater (one with Pacific operations) the random flights above are replaced. On

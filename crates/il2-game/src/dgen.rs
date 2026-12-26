@@ -1205,6 +1205,8 @@ struct RandomCtx<'a> {
     blue_no_chutes: bool,
     /// `CampaignAI`.
     ai: u8,
+    /// A class's speed, cruise height and attack height (`plane_perf`).
+    perf: &'a dyn Fn(&str) -> (f64, f64, f64),
 }
 
 /// DGen's wings of the blue side have no parachutes (`Parachute 0`) in missions before 1 July
@@ -1281,6 +1283,45 @@ fn random_flights(wings: &mut Vec<(String, String)>, rng: &mut Rng, c: &RandomCt
     let mut serial = 0;
     for i in 1..=c.count {
         let weaker_is_me = planes_of(me, wings) < planes_of(enemy, wings);
+        // The first random flight, when the player's side has more aircraft, half the time: an
+        // enemy airfield within 10 km of the player's way to the target sends fighters to meet
+        // it halfway, starting when the player could have flown that far.
+        if i == 1 && planes_of(me, wings) > planes_of(enemy, wings) && rng.below(2) == 1 {
+            let home = c.base[me];
+            let field = c
+                .fields
+                .iter()
+                .map(|f| (f.0, f.1))
+                .filter(|f| dist(*f, c.centre[enemy]) < dist(*f, c.centre[me]))
+                .find(|f| segment_dist(*f, home, c.target) < 10_000.0);
+            if let Some(f) = field {
+                if let Some((class, _)) = pick_class(c, rng, enemy, FIGHTERS) {
+                    let speed = (c.perf)(&class).0.max(1.0);
+                    let km = (dist(home, f) as i64 / 1000) as f64;
+                    let start = (km * 60.0 / speed) as i64;
+                    let m = ((home.0 + f.0) * 0.5, (home.1 + f.1) * 0.5);
+                    let alt = 1000.0 + 500.0 * rng.below(5) as f64;
+                    let n = 2 + 2 * rng.below(2);
+                    let name = format!("{}{}{}", ["r02", "g02"][enemy], serial / 4, serial % 4);
+                    serial += 1;
+                    let way = [
+                        format!("TAKEOFF {:.2} {:.2} 0 0", f.0, f.1),
+                        format!("NORMFLY {:.2} {:.2} {alt:.0} {speed:.0}", m.0, m.1),
+                        format!("LANDING {:.2} {:.2} 0 0", f.0, f.1),
+                    ];
+                    wings.push((
+                        name.clone(),
+                        format!(
+                            "[{name}]\n  Planes {n}\n{}  Skill {}\n  Class {class}\n  Fuel 100\n  weapons default\n  StartTime {start}\n[{name}_Way]\n{}\n",
+                            parachute_line(enemy == 1 && c.blue_no_chutes),
+                            ai_skill(1 + rng.below(2) as i32, false, c.ai),
+                            way.iter().map(|w| format!("  {w}")).collect::<Vec<_>>().join("\n")
+                        ),
+                    ));
+                    continue;
+                }
+            }
+        }
         // (side, roles, from, to, lands at `to`, attack at `to`, escort roles)
         let plan: Option<(
             usize,
@@ -3159,6 +3200,7 @@ pub fn generate(
                 count: opts.random_flights,
                 blue_no_chutes: no_chutes(1, date, &opts),
                 ai: opts.campaign_ai,
+                perf: &|c: &str| plane_perf(w.root, c),
             },
         );
     }
@@ -3771,6 +3813,7 @@ mod tests {
             count: 2,
             blue_no_chutes: false,
             ai: 1,
+            perf: &|c: &str| plane_perf(std::path::Path::new("/nonexistent"), c),
         };
         let mut added = 0;
         for seed in 1..40 {
