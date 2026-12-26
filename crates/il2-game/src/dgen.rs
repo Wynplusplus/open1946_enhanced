@@ -1207,6 +1207,8 @@ struct RandomCtx<'a> {
     ai: u8,
     /// A class's speed, cruise height and attack height (`plane_perf`).
     perf: &'a dyn Fn(&str) -> (f64, f64, f64),
+    /// Flights of the operation that took off from an airfield (DGen counts on from there).
+    before: usize,
 }
 
 /// DGen's wings of the blue side have no parachutes (`Parachute 0`) in missions before 1 July
@@ -1279,8 +1281,8 @@ fn random_flights(wings: &mut Vec<(String, String)>, rng: &mut Rng, c: &RandomCt
             })
             .sum()
     };
-    let mut transfers = 0;
     let mut serial = 0;
+    let mut field_flights = 0;
     for i in 1..=c.count {
         let weaker_is_me = planes_of(me, wings) < planes_of(enemy, wings);
         // The first random flight, when the player's side has more aircraft, half the time: an
@@ -1332,11 +1334,16 @@ fn random_flights(wings: &mut Vec<(String, String)>, rng: &mut Rng, c: &RandomCt
             bool,
             Option<&[&str]>,
         )> = match rng.below(11) {
-            0 | 5 if i == 1 => Some((enemy, FIGHTERS, c.base[enemy], c.target, false, false, None)),
-            1 => {
-                transfers += 1;
-                Some((me, TRANSPORT, c.base[me], second(me), true, false, None))
-            }
+            0 | 5 if i == 1 => Some((
+                enemy,
+                FIGHTERS,
+                c.base[me],
+                c.base[enemy],
+                true,
+                false,
+                None,
+            )),
+            1 => Some((me, TRANSPORT, c.base[me], second(me), true, false, None)),
             2 => Some((enemy, RECON, c.base[enemy], c.base[me], false, false, None)),
             3 => Some((me, RECON, c.base[me], c.base[enemy], false, false, None)),
             4 => Some((me, STAFF, c.base[me], second(me), true, false, None)),
@@ -1377,44 +1384,77 @@ fn random_flights(wings: &mut Vec<(String, String)>, rng: &mut Rng, c: &RandomCt
         let Some(main) = pick_class(c, rng, side, roles) else {
             continue;
         };
-        let alt = 1000.0 + 500.0 * rng.below(5) as f64;
-        // The route goes by a point a third of the way, set aside 5 km per transfer before.
-        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-        let d = dx.hypot(dy);
-        let side_off = 5000.0 * transfers.max(1) as f64 - 5000.0;
-        let via = (
-            from.0 + dx / 3.0 - dy / d * side_off,
-            from.1 + dy / 3.0 + dx / d * side_off,
-        );
+        let sweep = roles == FIGHTERS && from == c.base[me] && side == enemy && lands_there;
+        let heading_of = |p: (f64, f64)| {
+            c.fields
+                .iter()
+                .min_by(|a, b| dist((a.0, a.1), p).total_cmp(&dist((b.0, b.1), p)))
+                .map_or(0.0, |f| f.2)
+        };
         let mut flights = vec![(main, attacks)];
         if let Some(e) = escort.and_then(|r| pick_class(c, rng, side, r)) {
             flights.push((e, false));
         }
+        let mut lead_alt = None;
         for (k, ((class, bombs), attacking)) in flights.into_iter().enumerate() {
             let name = format!("{}{}{}", ["r02", "g02"][side], serial / 4, serial % 4);
             serial += 1;
-            let n = if k == 0 && roles == STAFF {
+            let n = if sweep {
+                2
+            } else if k == 0 && roles == STAFF {
                 1
             } else {
                 2 + rng.below(3)
             };
-            let a = alt + 500.0 * k as f64;
-            let mut way = vec![
-                format!("TAKEOFF {:.2} {:.2} 0 0", from.0, from.1),
-                format!("NORMFLY {:.2} {:.2} {a:.0} 300", via.0, via.1),
-            ];
-            if lands_there {
-                way.push(format!("LANDING {:.2} {:.2} 0 0", to.0, to.1));
+            let perf = (c.perf)(&class);
+            let behind = |p: (f64, f64)| {
+                let h = heading_of(p);
+                (p.0 - 3000.0 * h.cos(), p.1 - 3000.0 * h.sin())
+            };
+            let (pts, special, height, ground) = if sweep {
+                // Enemy fighters over the player's airfield: an air start 11–16 km past it
+                // along its runway, home to their own airfield.
+                let h = heading_of(from);
+                let far = 11_000.0 + rng.below(5000) as f64;
+                let start = (from.0 + far * h.cos(), from.1 + far * h.sin());
+                let alt = ((rng.below(5) + 1) * 500) as f64;
+                (vec![start, from, behind(to), to], None, Some(alt), false)
             } else {
-                let kind = if attacking && bombs.is_some() {
-                    "GATTACK"
+                let h = heading_of(from);
+                let far = 9000.0 + 400.0 * (c.before + field_flights) as f64;
+                field_flights += 1;
+                let out = (from.0 + far * h.cos(), from.1 + far * h.sin());
+                let mut pts = vec![from, out];
+                pts.extend(turn_towards(out, h, to));
+                let special = if lands_there {
+                    pts.push(behind(to));
+                    pts.push(to);
+                    None
                 } else {
-                    "NORMFLY"
+                    let at = pts.len();
+                    pts.push(to);
+                    pts.push(behind(from));
+                    pts.push(from);
+                    (attacking && bombs.is_some()).then_some(at)
                 };
-                way.push(format!("{kind} {:.2} {:.2} {a:.0} 330", to.0, to.1));
-                way.push(format!("NORMFLY {:.2} {:.2} {a:.0} 330", via.0, via.1));
-                way.push(format!("LANDING {:.2} {:.2} 0 0", from.0, from.1));
+                (pts, special, lead_alt.map(|a: f64| a + 500.0), true)
+            };
+            let (route, special) = finish_route(&pts, special, perf, height, ground, rng);
+            if k == 0 {
+                lead_alt = route.get(2).map(|q| q.z);
             }
+            let way: Vec<String> = route
+                .iter()
+                .enumerate()
+                .map(|(i, q)| match q.kind {
+                    0 => format!("TAKEOFF {:.2} {:.2} 0 0", q.x, q.y),
+                    2 => format!("LANDING {:.2} {:.2} 0 0", q.x, q.y),
+                    3 if special == Some(i) => {
+                        format!("GATTACK {:.2} {:.2} {:.2} {:.2}", q.x, q.y, q.z, q.v)
+                    }
+                    _ => format!("NORMFLY {:.2} {:.2} {:.2} {:.2}", q.x, q.y, q.z, q.v),
+                })
+                .collect();
             let weapons = bombs
                 .filter(|_| attacking)
                 .unwrap_or_else(|| "default".into());
@@ -3383,6 +3423,7 @@ pub fn generate(
                 blue_no_chutes: no_chutes(1, date, &opts),
                 ai: opts.campaign_ai,
                 perf: &|c: &str| plane_perf(w.root, c),
+                before: field_flights[0] + field_flights[1],
             },
         );
     }
@@ -3999,6 +4040,7 @@ mod tests {
             blue_no_chutes: false,
             ai: 1,
             perf: &|c: &str| plane_perf(std::path::Path::new("/nonexistent"), c),
+            before: 0,
         };
         let mut added = 0;
         for seed in 1..40 {
@@ -4007,7 +4049,9 @@ mod tests {
             for (name, body) in &wings {
                 added += 1;
                 assert!(name.len() == 5 && (name.starts_with("r02") || name.starts_with("g02")));
-                assert!(body.contains("TAKEOFF") && body.contains("LANDING"));
+                // Every flight lands; only the enemy's sweep over the airfield starts in the air.
+                assert!(body.contains("LANDING"));
+                assert!(body.contains("TAKEOFF") || name.starts_with("g"));
                 // Red flies the fighter or the bomber, blue only the fighter.
                 if name.starts_with("g") {
                     assert!(body.contains("air.BF109"));

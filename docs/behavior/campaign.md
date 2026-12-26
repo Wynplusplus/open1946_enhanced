@@ -417,13 +417,21 @@ For each one it draws one of 11 kinds at random. A kind marked "first" is only p
 the first random flight; otherwise that flight is not added.
 
 Each side has the airfield it flies from in this sortie (see Airfields) and a second one, its
-other airfield nearest the first. A flight goes from its airfield to a destination, by way of a
-point a third of the way there. For each transfer before it, that point is moved 5 km aside.
-Then it turns back over the same point and lands at home, unless it is a transfer.
+other airfield nearest the first. A flight takes off and flies the airfield route of "Operation
+routes": a point 9 km out along its runway past the field (400 m further for every flight
+before it, the operation's included, that took off from an airfield), the turns towards the
+destination, then the destination (attacked by flights with bombs), the approach point 3 km
+behind the home runway's start and landing at home. A transfer instead lands at its
+destination (approach point behind that runway's start, then landing). An escort flies 500 m
+above the flight it escorts.
+
+Kinds 0 and 5 are DGen's sweep over the player's airfield: two enemy fighters start in the air
+11 to 16 km past the player's airfield along its runway (a random whole number of metres),
+fly over it and home to land at their own airfield, at 500 to 2500 m in 500 m steps.
 
 | Draw | Side | Aircraft (DGen roles) | Destination |
 |---|---|---|---|
-| 0, 5 (first) | enemy | fighters | over the player's target |
+| 0, 5 (first) | enemy | fighters, two | over the player's airfield (air start, see above) |
 | 1 | player's | transport (transfer) | lands at its second field |
 | 2 | enemy | reconnaissance | over the player's airfield |
 | 3 | player's | reconnaissance | over the enemy's airfield |
@@ -448,8 +456,9 @@ Before the 11 kinds, for the first random flight only:
 - In one of five sorties DGen also tries a kind of its own on two particular theaters; it is
   not ported.
 
-DGen's exact routes for the 11 kinds, and a mission flag that turns kinds 2 to 6 off, are not
-ported; OpenIL2 flies the routes above.
+DGen also has a mission flag that turns kinds 2 to 6 off, and kind 0 needs another flag; both
+are not decoded, and OpenIL2 allows those kinds always. DGen's legs here go around turns of at
+most 120° per 4 or 5 km step and loiter rules OpenIL2 does not have; it flies them straight.
 
 ### Pacific random flights
 In a Pacific theater (one with Pacific operations) the random flights above are replaced. On
