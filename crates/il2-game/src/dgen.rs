@@ -2098,6 +2098,53 @@ fn op_route(s: &OpShape, rng: &mut Rng) -> (Vec<(f64, f64)>, Option<usize>, Opti
     (pts, s.bombs.then_some(at), height, true)
 }
 
+/// The decoy points: the theater's `Topo.mis` `[NStationary]` entries whose class has `Ship`.
+fn decoy_points(topo: &str) -> Vec<(f64, f64)> {
+    let mut on = false;
+    let mut out = Vec::new();
+    for l in topo.lines().map(str::trim) {
+        if l.starts_with('[') {
+            on = l.eq_ignore_ascii_case("[NStationary]");
+            continue;
+        }
+        let f: Vec<&str> = l.split_whitespace().collect();
+        if on && f.get(1).is_some_and(|c| c.contains("Ship")) {
+            if let (Some(x), Some(y)) = (
+                f.get(3).and_then(|v| v.parse().ok()),
+                f.get(4).and_then(|v| v.parse().ok()),
+            ) {
+                out.push((x, y));
+            }
+        }
+    }
+    out
+}
+
+/// DGen's decoy ship for `side` (0 red) when it has no statics: a decoy point within 40 km of
+/// the target drawn at random, the ship up to 10 km from it in a random direction, with a random
+/// heading; red's a tramp, tanker or destroyer, blue's a tramp, tanker or motor boat.
+fn decoy(
+    marks: &[(f64, f64)],
+    target: (f64, f64),
+    side: usize,
+    rng: &mut Rng,
+) -> Option<(&'static str, (f64, f64), f64)> {
+    let near: Vec<&(f64, f64)> = marks
+        .iter()
+        .filter(|m| dist(**m, target) < 40_000.0)
+        .collect();
+    let m = **near.get(rng.below(near.len().max(1)))?;
+    let heading = rng.below(360) as f64 - 180.0;
+    let off = scaled(turned((1000.0, 0.0), heading), rng.below(10_000) as f64);
+    let class = match (side, rng.below(3)) {
+        (_, 0) => "ships.Ship$Tramp",
+        (_, 1) => "ships.Ship$Tanker",
+        (0, _) => "ships.Ship$Destroyer_USSR_Type7_44",
+        _ => "ships.Ship$MBoat",
+    };
+    Some((class, (m.0 + off.0, m.1 + off.1), heading))
+}
+
 /// DGen's dangerous areas: a static whose class has `Zenit`, `Flak` or `ships.Ship`, with at
 /// least three such statics of its side within 1 km (itself included), and no area within
 /// 3 km yet; at most 100. `statics`: (side, class, position).
@@ -3199,6 +3246,8 @@ pub fn generate(
     }
     // The statics the mission includes (written to `[NStationary]` below).
     let mut kept_statics: Vec<(usize, &String)> = Vec::new();
+    // Decoy ships DGen adds for a side without statics (Pacific random flights).
+    let mut decoys: Vec<(usize, String)> = Vec::new();
     {
         let mut heavy_aa = 0;
         // `GroundIntensity=Low` and `NoActiveFrontline`: DGen reads none of the sides' statics.
@@ -3261,6 +3310,10 @@ pub fn generate(
             .map(|d| latin1(&d))
             .collect();
         let (sea_routes, patrols) = route_marks(&texts, &fronts);
+        let topo = std::fs::read(w.root.join("DGen").join(format!("{}Topo.mis", t.files)))
+            .map(|d| latin1(&d))
+            .unwrap_or_default();
+        let marks = decoy_points(&topo);
         let mut statics: [Vec<(String, (f64, f64))>; 2] = [Vec::new(), Vec::new()];
         for (side, s) in &kept_statics {
             let f: Vec<&str> = s.split_whitespace().collect();
@@ -3272,6 +3325,23 @@ pub fn generate(
                 // The class goes with the name, for the smoke, campfire and siren test.
                 let class = f.get(1).copied().unwrap_or("");
                 statics[*side].push((format!("{}{n} {class}", ["r", "b"][*side]), (x, y)));
+            }
+        }
+        for side in 0..2 {
+            if statics[side].is_empty() {
+                if let Some((class, p, heading)) = decoy(&marks, target, side, &mut rng) {
+                    let name = format!("{}_Static", 900 + side);
+                    statics[side].push((format!("{}{name} {class}", ["r", "b"][side]), p));
+                    decoys.push((
+                        side,
+                        format!(
+                            "{name} {class} {} {:.2} {:.2} {heading:.2} 0.0 0 2",
+                            side + 1,
+                            p.0,
+                            p.1
+                        ),
+                    ));
+                }
             }
         }
         let root = w.root;
@@ -3429,6 +3499,9 @@ pub fn generate(
     }
     m += "[NStationary]\n";
     for (side, s) in &kept_statics {
+        m += &format!("  {}{s}\n", ["r", "b"][*side]);
+    }
+    for (side, s) in &decoys {
         m += &format!("  {}{s}\n", ["r", "b"][*side]);
     }
     // The player's objective.

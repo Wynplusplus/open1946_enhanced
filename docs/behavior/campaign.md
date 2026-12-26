@@ -461,9 +461,16 @@ High), with at most 20 tries. Each try:
 
 - **Side:** the side with fewer aircraft in the mission so far; on a tie, blue.
 - **Destination:** a random static object of the other side that the mission includes
-  (Statics in the mission), but for smoke, campfires and sirens. When there is none, DGen
-  places a decoy ship of the other side near the player's start; OpenIL2 takes the mission's
-  target instead, and kinds that need a destination (marked "dest" below) are not possible.
+  (Statics in the mission), but for smoke, campfires and sirens. When the other side has none,
+  DGen adds a **decoy ship** of that side: the decoy points are the theater's `Topo.mis`
+  `[NStationary]` entries whose class has `Ship`; among those within 40 km of the operation's
+  target one is drawn at random, and the ship stands up to 10 km (a random whole number of
+  metres) from it in a random direction, with a random heading (−180° to 179°). Red's is a
+  tramp, tanker or destroyer (`ships.Ship$Tramp`, `$Tanker`, `$Destroyer_USSR_Type7_44`), blue's
+  a tramp, tanker or motor boat (`$MBoat`), each a time in three. With no decoy point that
+  near, the destination is the target, and kinds that need a destination (marked "dest" below)
+  are not possible. OpenIL2 adds the decoy before the random flights, for each side without
+  statics.
 - **Aircraft:** a flight reuses a class the operation's own flights of that side use: the
   land-based fighter, land-based bomber, carrier fighter or carrier bomber (the last flight of
   each kind wins). A kind whose class the side has none of is not possible.
