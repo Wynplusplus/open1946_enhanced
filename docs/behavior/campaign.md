@@ -323,7 +323,10 @@ The time (hours) is `5 + w + a + q`, with `w` 2 in winter and 0 otherwise, `a` a
 number from 0 below `2·(6 − w)`, and `q` a quarter hour from 0 to 0.75. So summer sorties start
 between 5:00 and 16:45, winter ones between 7:00 and 14:45. A night sortie starts at `a + q`
 with `a` from 0 to 4. Sorties are at night for the player's aircraft classes `TB_3`, and
-`HE_111` from 1943 on, or half the time before.
+`HE_111` from 1943 on, or half the time before, and `JU_87D5` on the Ardennes and Normandy maps.
+In the Pacific day mode the day's last sortie is at night for a player in `G4M1_11`; that sortie
+keeps the night time (not the day mode's), and the player's flight has at most three aircraft.
+At night the random flights' kinds 2 to 6 add no flight.
 
 The cloud type (0 clear to 6 thunderstorm) is drawn from a table of 40 for the map:
 
@@ -456,8 +459,8 @@ Before the 11 kinds, for the first random flight only:
 - In one of five sorties DGen also tries a kind of its own on two particular theaters; it is
   not ported.
 
-DGen also has a mission flag that turns kinds 2 to 6 off, and kind 0 needs another flag; both
-are not decoded, and OpenIL2 allows those kinds always. DGen's legs here go around turns of at
+At night (see "Map, time and weather") kinds 2 to 6 add no flight. Kind 0 also needs a flag of
+DGen's that is not decoded; OpenIL2 allows it always. DGen's legs here go around turns of at
 most 120° per 4 or 5 km step and loiter rules OpenIL2 does not have; it flies them straight.
 
 ### Pacific random flights

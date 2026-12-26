@@ -1209,6 +1209,8 @@ struct RandomCtx<'a> {
     perf: &'a dyn Fn(&str) -> (f64, f64, f64),
     /// Flights of the operation that took off from an airfield (DGen counts on from there).
     before: usize,
+    /// A night sortie: kinds 2 to 6 add no flight.
+    night: bool,
 }
 
 /// DGen's wings of the blue side have no parachutes (`Parachute 0`) in missions before 1 July
@@ -1334,6 +1336,7 @@ fn random_flights(wings: &mut Vec<(String, String)>, rng: &mut Rng, c: &RandomCt
             bool,
             Option<&[&str]>,
         )> = match rng.below(11) {
+            2..=6 if c.night => None,
             0 | 5 if i == 1 => Some((
                 enemy,
                 FIGHTERS,
@@ -2663,6 +2666,20 @@ pub fn generate(
         )
     };
     let date = t.dates.get(pac_day.0).copied().unwrap_or(10622);
+    // DGen's night sorties (`campaign.md`, "Map, time and weather").
+    let pac_night = pac_days
+        && pac_day.1 + 1 == pac_day.2
+        && class
+            .trim_start_matches("air.")
+            .eq_ignore_ascii_case("G4M1_11");
+    let night = {
+        let c = class.trim_start_matches("air.").to_ascii_uppercase();
+        let map = t.map.to_ascii_lowercase();
+        c.contains("TB_3")
+            || c.contains("HE_111") && (date > 30000 || rng.below(2) == 1)
+            || c == "JU_87D5" && (map.contains("ardennes") || map.contains("normandy"))
+            || pac_night
+    };
     // Operations where our side has the player's flight, running on the day (DGen drops the
     // lines whose `start:end` leaves the date out).
     let ops: Vec<&Op> = t
@@ -3193,7 +3210,13 @@ pub fn generate(
             op_classes[side][usize::from(deck.is_some()) * 2 + usize::from(wants_bombs)] =
                 Some((plane.clone(), loadout.clone()));
             // DGen splits the count into flights of up to four (`split_flight`).
-            for (j, &n) in split_flight(f.n, opts.air_intensity).iter().enumerate() {
+            // A Pacific night sortie flies at most three of the player's flight's aircraft.
+            let count = if pac_night && player_op {
+                f.n.min(3)
+            } else {
+                f.n
+            };
+            for (j, &n) in split_flight(count, opts.air_intensity).iter().enumerate() {
                 if slot >= 16 {
                     break;
                 }
@@ -3424,17 +3447,16 @@ pub fn generate(
                 ai: opts.campaign_ai,
                 perf: &|c: &str| plane_perf(w.root, c),
                 before: field_flights[0] + field_flights[1],
+                night,
             },
         );
     }
-    let night = {
-        let c = class.trim_start_matches("air.").to_ascii_uppercase();
-        c.contains("TB_3") || c.contains("HE_111") && (date > 30000 || rng.below(2) == 1)
-    };
     let no_bad = opts.no_bad_weather;
     let (mut time, mut cloud, cloud_height) = weather(&t.map, winter, night, no_bad, &mut rng);
-    if pac_days {
+    if pac_days && !pac_night {
         time = pacific_time(pac_day.1, pac_day.2, &op.name, &mut rng);
+    }
+    if pac_days {
         cloud = cloud.min(2);
     }
     let hour = time as usize;
@@ -4041,6 +4063,7 @@ mod tests {
             ai: 1,
             perf: &|c: &str| plane_perf(std::path::Path::new("/nonexistent"), c),
             before: 0,
+            night: false,
         };
         let mut added = 0;
         for seed in 1..40 {
